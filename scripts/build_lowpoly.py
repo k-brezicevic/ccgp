@@ -194,9 +194,18 @@ wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
 # the hand cage includes a forearm stub (FOREARM hand lengths below the wrist crease): cut the arm above it
 MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
 hands["wrist_t"] = lm.get("wrist_w_front", 0.2 * lm["hand_len"]) / lm["hand_len"]
-kill = [f for f in bm.faces if (f.calc_center_median() - wrist).dot(d) < MARGIN
-        and f.calc_center_median().x > wrist.x - 0.15]
+# planar cut of the forearm (deleting whole faces by centre leaves a 2 cm zigzag edge -> notch at the join)
+def near_arm(co):
+    q = co - wrist
+    s_ = q.dot(d)
+    return s_ < MARGIN + 0.04 and (q - d * s_).length < 0.07 and co.x > wrist.x - 0.15
+arm_faces = [f for f in bm.faces if all(near_arm(v.co) for v in f.verts)]
+geom = list({g for f in arm_faces for g in list(f.verts) + list(f.edges)}) + arm_faces
+bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=wrist + d * MARGIN, plane_no=d, clear_inner=True)
+kill = [f for f in bm.faces if (f.calc_center_median() - wrist).dot(d) < MARGIN - 1e-4
+        and f.calc_center_median().x > wrist.x - 0.15 and (f.calc_center_median() - wrist - d * (f.calc_center_median() - wrist).dot(d)).length < 0.07]
 bmesh.ops.delete(bm, geom=kill, context="FACES")
+bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=2e-4)
 arm_loop_verts = {v for v in bm.verts if v.is_boundary and (v.co - (wrist + d * MARGIN)).length < 0.08}
 
 # ---- 4. hand (left hand on +X), subdivided cage
@@ -211,6 +220,51 @@ T = W.cross(Lw)                          # dorsal = outward
 M = Matrix((W, Lw, T)).transposed()      # columns W, L, T
 hme = hob.data
 off = len(bm.verts)
+# ---- 4b. fit the hand's forearm stub to the arm it joins.
+# The stub is built from the hand photo (centred on the straight arm axis, photo forearm width, guessed
+# thickness); the low-poly arm comes from the body hull, whose forearm sits ~0.4-0.7 cm dorsal of that axis and
+# is a different size. Bridging the two as-is leaves a step + bulge just above the wrist. Morph the stub from the
+# photo shape at the wrist crease (y=0) into the arm loop's centre and size at the stub end (smoothstep blend).
+AQ = []
+for v in arm_loop_verts:
+    q = (v.co - wrist) * 100.0
+    AQ.append((q.dot(W), q.dot(T)))
+AQ = np.array(AQ)
+a_cw, a_ct = (AQ[:, 0].max() + AQ[:, 0].min()) / 2, (AQ[:, 1].max() + AQ[:, 1].min()) / 2
+a_hw, a_ht = (AQ[:, 0].max() - AQ[:, 0].min()) / 2, (AQ[:, 1].max() - AQ[:, 1].min()) / 2
+HV = np.array([v.co[:] for v in hme.vertices])
+y_end = HV[:, 1].min()                                   # stub end (cm, negative)
+endsel = HV[:, 1] < y_end + 0.3
+h_cw, h_ct = (HV[endsel, 0].max() + HV[endsel, 0].min()) / 2, (HV[endsel, 2].max() + HV[endsel, 2].min()) / 2
+h_hw, h_ht = (HV[endsel, 0].max() - HV[endsel, 0].min()) / 2, (HV[endsel, 2].max() - HV[endsel, 2].min()) / 2
+# stub end matches the arm loop it is bridged to
+SHRINK = 1.0   # stub end = arm loop size exactly (tested: 1.04 leaves a ledge)
+import math as _m
+def polar_radius(P, cw, ct):
+    """radius-vs-angle of a closed loop of points (columns w,t) around (cw, ct): linear interpolation in angle
+    between the loop's vertices (periodic)."""
+    ang = np.arctan2(P[:, 1] - ct, P[:, 0] - cw)
+    rad = np.hypot(P[:, 0] - cw, P[:, 1] - ct)
+    o = np.argsort(ang); A, Rr = ang[o], rad[o]
+    A = np.concatenate([A - 2 * np.pi, A, A + 2 * np.pi]); Rr = np.concatenate([Rr, Rr, Rr])
+    return lambda th: float(np.interp(th, A, Rr))
+r_arm = polar_radius(AQ, a_cw, a_ct)
+EP = HV[endsel][:, [0, 2]]
+r_end = polar_radius(EP, h_cw, h_ct)
+for v in hme.vertices:
+    y = v.co.y
+    if y >= 0:
+        continue
+    u = min(max(y / y_end, 0.0), 1.0)
+    u = u * u * (3 - 2 * u)                              # smoothstep: no kink at the wrist crease
+    dw, dt = v.co.x - h_cw, v.co.z - h_ct
+    th = _m.atan2(dt, dw); r = _m.hypot(dw, dt)
+    k = r_arm(th) * SHRINK / max(r_end(th), 1e-6)       # end ring lands exactly on the arm loop outline
+    r_new = r * (1 + u * (k - 1))
+    v.co.x = h_cw + u * (a_cw - h_cw) + r_new * _m.cos(th)
+    v.co.z = h_ct + u * (a_ct - h_ct) + r_new * _m.sin(th)
+print("stub fit: centre W %+.2f->%+.2f T %+.2f->%+.2f | half W %.2f->%.2f T %.2f->%.2f cm" %
+      (h_cw, a_cw, h_ct, a_ct, h_hw, a_hw, h_ht, a_ht), flush=True)
 hand_verts = []
 for v in hme.vertices:
     p = wrist + M @ (Vector(v.co) * 0.01)
@@ -228,6 +282,7 @@ hand_edges = [e for e in bm.edges if e.is_boundary and e.verts[0] in hand_set an
 res = bmesh.ops.bridge_loops(bm, edges=arm_edges + hand_edges, use_pairs=False, use_cyclic=False,
                              use_merge=False, merge_factor=0.5, twist_offset=0)
 print("bridge faces", len(res["faces"]), "arm edges", len(arm_edges), "hand edges", len(hand_edges), flush=True)
+# (no smoothing of the bridge band: Laplacian relax shrinks the coarse arm loop and pinches the join)
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 for v in bm.verts:   # only true seam verts may sit on x=0, or the mirror merge welds inner surfaces
     if not v.is_boundary and v.co.x < 0.002:
