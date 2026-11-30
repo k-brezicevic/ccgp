@@ -1,0 +1,9 @@
+# Reference photos of real people: kept local, never pushed
+References/
+# Intermediate, regenerable pipeline output (masks, hulls, renders - renders contain the photos)
+work/
+# Blender backups / Python cache
+*.blend1
+*.blend2
+__pycache__/
+*.pyc

@@ -1,0 +1,347 @@
+"""Build a smooth high-res 'visual hull' target mesh per character from front+side silhouettes.
+
+Run: blender -b --factory-startup -P scripts/build_hull.py -- [male|female ...]
+Out: work/<sex>_hull.blend, work/<sex>_landmarks.json
+"""
+import sys, os, json, math
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bpy
+import numpy as np
+import common as C
+import imgutil as iu
+import head
+
+R = 0.5  # voxel size, cm
+
+
+def superellipse_inside(X, Y, xc, yc, hx, hy, p):
+    hx = max(hx, 1e-3)
+    hy = max(hy, 1e-3)
+    return (np.abs(X - xc) / hx) ** p + (np.abs(Y - yc) / hy) ** p <= 1.0
+
+
+def blur3(a, r):
+    """Separable 3D box blur with edge clamping."""
+    k = 2 * r + 1
+    for ax in range(3):
+        pad = [(0, 0)] * 3
+        pad[ax] = (r + 1, r)
+        c = np.cumsum(np.pad(a, pad, mode="edge"), axis=ax, dtype=np.float32)
+        hi = [slice(None)] * 3; lo = [slice(None)] * 3
+        hi[ax] = slice(k, None); lo[ax] = slice(0, -k)
+        a = (c[tuple(hi)] - c[tuple(lo)]) / k
+    return a
+
+
+def largest_run(row):
+    rr = C.runs_1d(row)
+    if not rr:
+        return None
+    return max(rr, key=lambda ab: ab[1] - ab[0])
+
+
+def analyse(sex):
+    H = C.HEIGHT[sex]
+    F = C.RefView(sex, "front")
+    S = C.RefView(sex, "side")
+    zs = np.arange(0, H + 2, R) + R / 2
+    xs = np.arange(0, 70, R) + R / 2                      # positive half
+    xs_full = np.concatenate([-xs[::-1], xs])
+    ys = np.arange(-40, 40, R) + R / 2
+
+    Ff = F.resample(zs, xs_full).astype(np.float32)
+    a = iu.box_blur(Ff, 1)
+    Fs = (a + a[:, ::-1]) / 2 > 0.5                       # symmetrised front
+    Fp = Fs[:, len(xs):]                                  # x >= 0 half
+    Sw = S.resample(zs, ys)
+
+    # crotch: highest z below 60% stature where the midline is empty
+    mid_empty = ~Fp[:, 0]
+    cand = np.nonzero(mid_empty & (zs < 0.6 * H) & (zs > 0.3 * H))[0]
+    crotch_i = cand.max()
+    z_crotch = zs[crotch_i]
+
+    # arm runs: outer run on +x side that is not the central/leg run
+    arm = {}
+    for i, z in enumerate(zs):
+        rr = C.runs_1d(Fp[i])
+        if not rr:
+            continue
+        if z > z_crotch:
+            others = rr[1:] if rr[0][0] == 0 else rr
+        else:
+            others = rr[1:]
+        if others and z > 0.35 * H:
+            a0, a1 = others[-1]
+            arm[i] = (xs[a0] - R / 2, xs[a1 - 1] + R / 2)
+    arm_rows = sorted(arm)
+    z_armpit = zs[max(arm_rows)]
+    z_tip = zs[min(arm_rows)]
+    tip_x = np.mean(arm[min(arm_rows)])
+    hand_len = C.HAND_LEN_RATIO * H
+
+    # arm axis from rows between armpit and (tip + hand)
+    pts = [(np.mean(arm[i]), zs[i]) for i in arm_rows
+           if z_tip + hand_len * 1.1 < zs[i] < z_armpit - 3]
+    pts = np.array(pts)
+    a_, b_ = np.polyfit(pts[:, 1], pts[:, 0], 1)          # x = a z + b
+    d = np.array([a_, 1.0]) / math.hypot(a_, 1.0)          # (dx, dz) pointing up the arm
+    cos_al = d[1]
+    # wrist = point on the arm axis, hand_len up from fingertip
+    tip = np.array([a_ * z_tip + b_, z_tip])
+    wrist = tip + d * hand_len
+    # shoulder joint: on the axis at armpit height + ~ 0.04H
+    z_sh = z_armpit + 0.045 * H
+    shoulder = np.array([a_ * z_sh + b_, z_sh])
+
+    # arm depth centre: centre of side silhouette at armpit height
+    i_ap = int(np.argmin(np.abs(zs - z_armpit)))
+    lr = largest_run(Sw[i_ap])
+    y_arm = (ys[lr[0]] + ys[lr[1] - 1]) / 2
+
+    # neck: narrowest central width between armpit and head top
+    cw = np.array([xs[C.runs_1d(Fp[i])[0][1] - 1] if Fp[i, 0] else 0 for i in range(len(zs))])
+    sel = np.nonzero((zs > z_armpit) & (zs < H * 0.93))[0]
+    i_neck = sel[np.argmin(cw[sel])]
+    z_neck = zs[i_neck]
+
+    lm = dict(sex=sex, H=H, crotch=float(z_crotch), armpit=float(z_armpit),
+              neck=float(z_neck), fingertip=[float(tip[0]), float(z_tip)],
+              wrist=[float(wrist[0]), float(wrist[1])], shoulder=[float(shoulder[0]), float(shoulder[1])],
+              arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
+              front_scale=F.s, side_scale=S.s, front_cx=F.cx, side_cx=S.cx)
+    # wrist width (front) for the hand builder
+    i_w = int(np.argmin(np.abs(zs - wrist[1])))
+    if i_w in arm:
+        lm["wrist_w_front"] = float((arm[i_w][1] - arm[i_w][0]) * cos_al)
+    return lm, zs, xs, ys, Fp, Sw, arm
+
+
+def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
+    H = lm["H"]
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    vox = np.zeros((len(xs), len(ys), len(zs)), dtype=bool)
+    feat = np.zeros_like(vox)
+    d = np.array(lm["arm_dir"])
+    cos_al = d[1]
+    z_sh, z_w = lm["shoulder"][1], lm["wrist"][1]
+    # torso half-width just below the armpit and arm size there, for the merged shoulder rows
+    i_ap = int(np.argmin(np.abs(zs - lm["armpit"])))
+    hx_torso_ap = xs[C.runs_1d(Fp[i_ap - 2])[0][1] - 1] + R / 2
+    ax0, ax1 = arm[i_ap]
+    hy_delt = (ax1 - ax0) / 2 * cos_al * 1.05
+    hm = head.head_model(lm["sex"], lm)
+    z_head = hm["z_men"] - 3.0
+    et, eb, eout, ey = hm["ear"]
+    ez, ehz, ehy = (et + eb) / 2, (et - eb) / 2, (et - eb) / 2 * 0.55
+    for i, z in enumerate(zs):
+        if z >= z_head:
+            if z > lm["H"]:
+                continue
+            g = lambda key: float(np.interp(z, hm["zs"], hm[key]))
+            hx, yf, yb, ft, fw, yfr = g("hx"), g("yf"), g("yb"), g("feat"), g("feat_w"), g("yf_raw")
+            if hx <= 0.2 or yb - yf <= 0.2:
+                continue
+            ycH = (yf + yb) / 2
+            front = Y < ycH
+            inside = np.where(front,
+                              superellipse_inside(X, Y, 0, ycH, hx, (yb - yf) / 2, 2.6),
+                              superellipse_inside(X, Y, 0, ycH, hx, (yb - yf) / 2, 2.2))
+            ff = np.zeros_like(inside)
+            if ft > 0.05 and fw > 0:
+                if hm["dbg"]["z_sub"] < z < hm["dbg"]["z_nas"]:      # nose: wedge
+                    u = (Y - yfr) / ft
+                    ff |= (u >= 0) & (u <= 1.6) & (np.abs(X) <= fw * np.clip(u, 0, 1) ** 0.8)
+                else:                                               # lips / chin: half-ellipse bump
+                    ff |= (((X / fw) ** 2 + ((Y - yf) / ft) ** 2) <= 1) & (Y <= yf + 1.0)
+            vox[:, :, i] = inside
+            feat[:, :, i] = ff
+            continue
+        if not Fp[i].any():
+            continue
+        lr = largest_run(Sw[i])
+        if lr is None:
+            continue
+        y0, y1 = ys[lr[0]] - R / 2, ys[lr[1] - 1] + R / 2
+        yc, hy = (y0 + y1) / 2, (y1 - y0) / 2
+        inside = np.zeros_like(X, dtype=bool)
+        rr = C.runs_1d(Fp[i])
+        if z > lm["crotch"]:
+            if rr[0][0] == 0:   # central torso/neck/head
+                hx = xs[rr[0][1] - 1] + R / 2
+                p = 2.2 if z > lm["neck"] else 2.5
+                if lm["armpit"] < z < lm["neck"] and hx > hx_torso_ap:
+                    # merged torso+shoulder row: torso keeps armpit width, rest is deltoid
+                    x_in = hx_torso_ap - 3.0
+                    inside |= superellipse_inside(X, Y, (x_in + hx) / 2, lm["arm_y"],
+                                                  (hx - x_in) / 2, min(hy_delt, hy), 2.0)
+                    hx = hx_torso_ap
+                inside |= superellipse_inside(X, Y, 0.0, yc, hx, hy, p)
+        else:
+            a0, a1 = rr[0]      # leg / foot
+            x0, x1 = xs[a0] - R / 2, xs[a1 - 1] + R / 2
+            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, yc, (x1 - x0) / 2, hy, 2.2)
+            if z > lm["crotch"] - 7:
+                # blend zone under the crotch: pelvis-like section, clipped to the leg columns
+                pel = superellipse_inside(X, Y, 0.0, yc, x1, hy, 2.5) & (X >= x0)
+                inside |= pel
+        if i in arm:
+            x0, x1 = arm[i]
+            t = np.clip((z_sh - z) / max(z_sh - z_w, 1), 0, 1)
+            k = np.interp(t, [0, 0.45, 0.75, 1.0], [1.0, 1.0, 1.15, 1.45])
+            hxa = (x1 - x0) / 2
+            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, lm["arm_y"], hxa, hxa * cos_al * k, 2.0)
+        vox[:, :, i] = inside
+    # mirror to full width, smooth the body volume (rounds section transitions), add crisp features
+    orig = np.concatenate([vox[::-1], vox], axis=0)
+    full = orig.astype(np.float32)
+    for _ in range(2):
+        full = blur3(full, 3)
+    full = full > 0.5
+    # keep the head sharp (brow ridge / nose / chin profile): no volume blur above the jaw line
+    k_head = int(np.searchsorted(zs, z_head + 2.0))
+    full[:, :, k_head:] = orig[:, :, k_head:]
+    full |= np.concatenate([feat[::-1], feat], axis=0)
+    # cut hands off along the plane perpendicular to the arm axis through the wrist
+    xs_f = np.concatenate([-xs[::-1], xs])
+    Xg, Zg = np.meshgrid(np.abs(xs_f), zs, indexing="ij")
+    w = np.array(lm["wrist"])
+    below = ((Xg - w[0]) * d[0] + (Zg - w[1]) * d[1]) < 0
+    below &= Xg > w[0] - 15     # only near the arm, never legs/torso
+    full[below[:, None, :].repeat(len(ys), 1)] = False
+    x_origin = -xs[-1] - R / 2
+    return full, np.array([x_origin, ys[0] - R / 2, zs[0] - R / 2])
+
+
+def voxels_to_mesh(name, vox, origin, res):
+    nx, ny, nz = vox.shape
+    P = np.pad(vox, 1)
+    L = lambda i, j, k: (i * (ny + 1) + j) * (nz + 1) + k
+    quads = []
+    # x faces at lattice i (0..nx), cell j,k
+    A = P[1:, 1:-1, 1:-1]; B = P[:-1, 1:-1, 1:-1]
+    for sign, m in ((1, B & ~A), (-1, A & ~B)):
+        i, j, k = np.nonzero(m)
+        q = np.stack([L(i, j, k), L(i, j + 1, k), L(i, j + 1, k + 1), L(i, j, k + 1)], 1)
+        quads.append(q if sign > 0 else q[:, ::-1])
+    A = P[1:-1, 1:, 1:-1]; B = P[1:-1, :-1, 1:-1]
+    for sign, m in ((1, B & ~A), (-1, A & ~B)):
+        i, j, k = np.nonzero(m)
+        q = np.stack([L(i, j, k), L(i, j, k + 1), L(i + 1, j, k + 1), L(i + 1, j, k)], 1)
+        quads.append(q if sign > 0 else q[:, ::-1])
+    A = P[1:-1, 1:-1, 1:]; B = P[1:-1, 1:-1, :-1]
+    for sign, m in ((1, B & ~A), (-1, A & ~B)):
+        i, j, k = np.nonzero(m)
+        q = np.stack([L(i, j, k), L(i + 1, j, k), L(i + 1, j + 1, k), L(i, j + 1, k)], 1)
+        quads.append(q if sign > 0 else q[:, ::-1])
+    quads = np.concatenate(quads)
+    used, inv = np.unique(quads, return_inverse=True)
+    faces = inv.reshape(-1, 4)
+    k = used % (nz + 1); t = used // (nz + 1); j = t % (ny + 1); i = t // (ny + 1)
+    co = (np.stack([i, j, k], 1) * res + origin) * 0.01      # -> metres
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(co.tolist(), [], faces.tolist())
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def apply_all(ob):
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = me
+    bpy.data.meshes.remove(old)
+
+
+def fit_profile(ob, lm, passes=2):
+    """Voxelising + smoothing rounds the nose tip and fills the corner under the nose. Measure the hull's
+    centre-line profile and push the front of the face onto the reference profile (head_side), fading out
+    sideways over the nose width (wider elsewhere)."""
+    import bmesh
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    hm = head.head_model(lm["sex"], lm)
+    d = hm["dbg"]
+    z0, z1 = hm["z_men"] - 1.5, d["z_nas"] + 3.0
+    zg = np.arange(z0, z1, 0.1)
+    ref = np.interp(zg, hm["zs"], hm["yf_raw"])
+    nose = (zg > d["z_sub"] - 0.6) & (zg < d["z_nas"] + 0.3)
+    w = np.where(nose, np.maximum(np.interp(zg, hm["zs"], hm["feat_w"]) * 1.35, 0.9), 2.6)
+    w = np.convolve(np.pad(w, 5, mode="edge"), np.ones(11) / 11, mode="valid")     # smooth width changes
+    for it in range(passes):
+        bm = bmesh.new(); bm.from_mesh(ob.data)
+        tree = BVHTree.FromBMesh(bm)
+        cur = np.array([(tree.ray_cast(Vector((0.0, 0.0, z * 0.01)), Vector((0, -1, 0)))[0] or Vector((0, np.nan, 0))).y * 100
+                        for z in zg])
+        delta = np.nan_to_num(ref - cur)                       # + = push back, - = pull forward
+        delta = np.convolve(np.pad(delta, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+        moved = 0
+        for v in bm.verts:
+            zc = v.co.z * 100
+            if not (z0 < zc < z1):
+                continue
+            yc = v.co.y * 100
+            r = float(np.interp(zc, zg, ref))
+            if yc > r + 3.0:                                   # only the front surface of the face
+                continue
+            ww = float(np.interp(zc, zg, w))
+            f = max(0.0, 1.0 - (abs(v.co.x * 100) / ww) ** 2) ** 1.5
+            if f <= 0:
+                continue
+            tz = min(1.0, (zc - z0) / 1.0, (z1 - zc) / 1.0)    # fade at the ends of the z band
+            v.co.y += float(np.interp(zc, zg, delta)) * f * max(tz, 0) * 0.01
+            moved += 1
+        bm.to_mesh(ob.data); bm.free()
+        i_tip = int(np.argmin(np.abs(zg - d["z_nose"])))
+        print(f"profile fit pass {it}: moved {moved} verts, tip error before {delta[i_tip] * 10:+.1f} mm", flush=True)
+
+
+def keep_largest_island(ob):
+    """Delete every loose part except the largest (QuadriFlow hangs on tiny islands)."""
+    import bmesh
+    bm = bmesh.new(); bm.from_mesh(ob.data)
+    seen, islands = set(), []
+    for v0 in bm.verts:
+        if v0 in seen:
+            continue
+        stack, isl = [v0], []
+        seen.add(v0)
+        while stack:
+            v = stack.pop(); isl.append(v)
+            for e in v.link_edges:
+                o = e.other_vert(v)
+                if o not in seen:
+                    seen.add(o); stack.append(o)
+        islands.append(isl)
+    islands.sort(key=len, reverse=True)
+    drop = [v for isl in islands[1:] for v in isl]
+    if drop:
+        bmesh.ops.delete(bm, geom=drop, context="VERTS")
+    print("islands:", len(islands), "dropped verts:", len(drop), flush=True)
+    bm.to_mesh(ob.data); bm.free()
+
+
+def build(sex):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    lm, zs, xs, ys, Fp, Sw, arm = analyse(sex)
+    vox, origin = voxelise(lm, zs, xs, ys, Fp, Sw, arm)
+    ob = voxels_to_mesh(f"{sex}_hull", vox, origin, R)
+    m = ob.modifiers.new("remesh", "REMESH"); m.mode = "VOXEL"; m.voxel_size = 0.006
+    m = ob.modifiers.new("smooth", "SMOOTH"); m.factor = 0.8; m.iterations = 6
+    apply_all(ob)
+    keep_largest_island(ob)
+    fit_profile(ob, lm)
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    print(sex, "hull faces:", len(ob.data.polygons), "landmarks:", json.dumps(lm), flush=True)
+    json.dump(lm, open(os.path.join(C.WORK, f"{sex}_landmarks.json"), "w"), indent=1)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(C.WORK, f"{sex}_hull.blend"))
+
+
+if __name__ == "__main__":
+    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else ["male", "female"]
+    for s in args:
+        build(s)

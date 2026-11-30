@@ -1,0 +1,278 @@
+"""Low-poly base mesh: half-hull QuadriFlow + procedural hands, mirrored.
+
+Run: blender -b work/<sex>_hull.blend --factory-startup -P scripts/build_lowpoly.py -- <sex> [half_quads]
+Out: output/<sex>_base.blend, output/<sex>_base.fbx
+"""
+import sys, os, json, math
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bpy, bmesh
+import numpy as np
+from mathutils import Vector, Matrix
+import common as C
+import hand_build
+import head
+
+args = sys.argv[sys.argv.index("--") + 1:]
+sex = args[0]
+HALF_QUADS = int(args[1]) if len(args) > 1 else 1150
+lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
+hands = json.load(open(os.path.join(C.WORK, "hands.json")))[sex]
+
+
+def op_on(ob, fn, **kw):
+    bpy.context.view_layer.objects.active = ob
+    for o in bpy.context.scene.objects:
+        o.select_set(o is ob)
+    with bpy.context.temp_override(active_object=ob, object=ob, selected_objects=[ob],
+                                   selected_editable_objects=[ob]):
+        return fn(**kw)
+
+
+def apply_mods(ob):
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = me
+    bpy.data.meshes.remove(old)
+
+
+hull = bpy.data.objects[f"{sex}_hull"]
+hull.hide_render = True
+hull.hide_set(True)
+hmod = head.head_model(sex, lm)
+FACE = hmod["face"]
+PD = hmod["dbg"]
+Z_HEAD = (hmod["z_men"] - 3.0) * 0.01          # head/neck split height
+NECK_GAP = 0.008
+HEAD_QUADS = int(args[2]) if len(args) > 2 else 1000
+SEED = int(os.environ.get("QF_SEED", "1"))
+
+
+def half_piece(name, zmin=None, zmax=None):
+    ob = hull.copy(); ob.data = hull.data.copy(); ob.name = name
+    bpy.context.scene.collection.objects.link(ob)
+    ob.hide_set(False); ob.hide_render = False
+    bm = bmesh.new(); bm.from_mesh(ob.data)
+    cuts = [((0, 0, 0), (1, 0, 0), True)]
+    if zmin is not None:
+        cuts.append(((0, 0, zmin), (0, 0, 1), True))
+    if zmax is not None:
+        cuts.append(((0, 0, zmax), (0, 0, 1), False))
+    for co, no, inner in cuts:
+        bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
+                               plane_co=co, plane_no=no, clear_inner=inner, clear_outer=not inner)
+    # crossing cuts leave slivers that QuadriFlow rejects as non-manifold
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=2e-4)
+    bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=2e-4)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(ob.data); bm.free()
+    return ob
+
+
+# ---- 1-2. half body (below the neck split) and half head, each QuadriFlow'd with open boundaries
+body = half_piece(f"{sex}_base", zmax=Z_HEAD - NECK_GAP)
+headob = half_piece("head_tmp", zmin=Z_HEAD)
+for ob, q in ((body, HALF_QUADS), (headob, HEAD_QUADS)):
+    r = op_on(ob, bpy.ops.object.quadriflow_remesh, target_faces=q, use_mesh_symmetry=False,
+              use_preserve_sharp=False, use_preserve_boundary=True, smooth_normals=False, mode="FACES", seed=SEED)
+    print("quadriflow", ob.name, r, len(ob.data.polygons), flush=True)
+
+# ---- 2b. head: profile, mouth, eyes, ears
+from mathutils.bvhtree import BVHTree
+import face_build
+_hbm = bmesh.new(); _hbm.from_mesh(hull.data)
+bvh = BVHTree.FromBMesh(_hbm)
+
+
+def surf_y(x, z):
+    # cast from inside the head forward: first hit is the skin here, never the nose overhang
+    loc, n, i, d = bvh.ray_cast(Vector((x, 0.0, z)), Vector((0, -1, 0)))
+    if loc is None:
+        loc = bvh.find_nearest(Vector((x, 0, z)))[0]
+    return loc.y
+
+
+def proj(p, v):
+    loc = bvh.find_nearest(p)[0]
+    if loc is None:
+        return p
+    if v.is_boundary and abs(v.co.x) < 1e-6:
+        loc = Vector((0.0, loc.y, loc.z))
+    return loc
+
+
+hb = bmesh.new(); hb.from_mesh(headob.data)
+for v in hb.verts:
+    if v.is_boundary and abs(v.co.x) < 0.01:
+        v.co.x = 0.0
+z_lo_prof, z_hi_prof = hmod["z_men"] - 1.0, FACE["brow"] + 5.0
+
+
+def prof_y(z):
+    zc = z / 0.01
+    if not (z_lo_prof < zc < z_hi_prof):
+        return None
+    return float(np.interp(zc, hmod["zs"], hmod["yf_raw"])) * 0.01
+
+
+face_build.snap_profile(hb, prof_y, [x * 0.01 for x in (FACE["brow"] - 0.3, PD["z_nas"], PD["z_nose"],
+                                                        PD["z_sub"], PD["z_pog"], PD["z_men"])])
+# full head (mirror across the seam) so the mouth gets closed rings; cut back to the +x half afterwards
+bmesh.ops.mirror(hb, geom=hb.verts[:] + hb.edges[:] + hb.faces[:], axis="X", merge_dist=0.0005)
+bmesh.ops.recalc_face_normals(hb, faces=hb.faces[:])
+centre = {v for v in hb.verts if abs(v.co.x) < 1e-6}
+
+
+def proj_full(p, v):
+    if v.is_boundary:            # neck boundary stays put
+        return v.co.copy()
+    loc = bvh.find_nearest(p)[0]
+    loc = loc if loc is not None else p
+    if v in centre:              # centre line stays on x = 0
+        loc = Vector((0.0, loc.y, loc.z))
+    return loc
+
+
+nose_loops, nose_inner = face_build.build_nose(hb, FACE, PD, prof_y, bvh, proj_full)
+nose_feat = set()
+if nose_loops:
+    print("nose loops", [len(l) for l in nose_loops], "inner", len(nose_inner), flush=True)
+    nose_feat = set().union(*map(set, nose_loops), nose_inner)
+mouth_loops, mouth_inner = face_build.build_mouth(hb, FACE, surf_y, PD, proj_full,
+                                                  avoid=face_build.NOSE_ZONE.get('zone'))
+eye_loops, eye_inner = face_build.build_eye(hb, FACE, surf_y, proj_full)
+hx_at = lambda zc: float(np.interp(zc, hmod["zs"], hmod["hx"]))
+face_build.build_ear(hb, FACE, hx_at, proj_full)
+print("head faces (full)", len(hb.faces), "eye loops", [len(l) for l in eye_loops],
+      "mouth loops", [len(l) for l in mouth_loops], flush=True)
+for v in hb.verts:                      # intended centre-line verts -> exactly x = 0
+    if abs(v.co.x) < 0.0015:
+        v.co.x = 0.0
+# final profile pass: front centre-line verts sit exactly on the head_side profile (lip line excluded)
+lipline = set(mouth_loops[-1]) | set(mouth_loops[-2]) | set(mouth_inner)
+for v in hb.verts:
+    if v.co.x == 0.0 and v not in lipline:
+        y = prof_y(v.co.z)
+        if y is not None and abs(y - v.co.y) < 0.01:
+            v.co.y = y
+bmesh.ops.bisect_plane(hb, geom=hb.verts[:] + hb.edges[:] + hb.faces[:], dist=1e-6,
+                       plane_co=(0, 0, 0), plane_no=(1, 0, 0), clear_inner=True)
+bmesh.ops.remove_doubles(hb, verts=[v for v in hb.verts if abs(v.co.x) < 1e-5], dist=4e-4)
+bmesh.ops.dissolve_degenerate(hb, edges=hb.edges[:], dist=2e-4)
+print("head faces (half)", len(hb.faces), flush=True)
+
+# ---- 2c. merge head into body and bridge the neck
+bm = bmesh.new(); bm.from_mesh(body.data)
+for v in bm.verts:
+    if v.is_boundary and abs(v.co.x) < 0.01:
+        v.co.x = 0.0
+vmap = {}
+for v in hb.verts:
+    vmap[v] = bm.verts.new(v.co)
+for f in hb.faces:
+    bm.faces.new([vmap[v] for v in f.verts])
+head_set = set(vmap.values())
+hb.free(); _hbm.free()
+bpy.data.objects.remove(headob)
+bm.edges.ensure_lookup_table()
+zb = Z_HEAD - NECK_GAP
+def is_seam(e):
+    return all(abs(v.co.x) < 1e-6 for v in e.verts)
+neck_b = [e for e in bm.edges if e.is_boundary and not is_seam(e) and e.verts[0] not in head_set
+          and all(v.co.z > zb - 0.03 for v in e.verts)]
+neck_h = [e for e in bm.edges if e.is_boundary and not is_seam(e) and e.verts[0] in head_set
+          and all(v.co.z < Z_HEAD + 0.03 for v in e.verts)]
+res = bmesh.ops.bridge_loops(bm, edges=neck_b + neck_h, use_pairs=False, use_cyclic=False,
+                             use_merge=False, merge_factor=0.5, twist_offset=0)
+print("neck bridge faces", len(res["faces"]), "body edges", len(neck_b), "head edges", len(neck_h), flush=True)
+
+# ---- 3. remove the arm stump beyond (wrist plane - margin)
+d2 = lm["arm_dir"]
+d = Vector((d2[0], 0, d2[1]))           # up the arm (toward shoulder), +X side
+wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
+MARGIN = 0.015
+kill = [f for f in bm.faces if (f.calc_center_median() - wrist).dot(d) < MARGIN
+        and f.calc_center_median().x > wrist.x - 0.15]
+bmesh.ops.delete(bm, geom=kill, context="FACES")
+arm_loop_verts = {v for v in bm.verts if v.is_boundary and (v.co - wrist).length < 0.08}
+
+# ---- 4. hand (left hand on +X), subdivided cage
+hbm, wrist_loop = hand_build.build_hand(hands, lm["hand_len"], sex)
+hme = bpy.data.meshes.new("hand"); hbm.to_mesh(hme); hbm.free()
+hob = bpy.data.objects.new("hand", hme); bpy.context.scene.collection.objects.link(hob)
+m = hob.modifiers.new("sub", "SUBSURF"); m.levels = 1; m.render_levels = 1
+apply_mods(hob)
+Lw = -d                                  # toward fingertips
+W = Vector((0, -1, 0))                   # thumb side = forward
+T = W.cross(Lw)                          # dorsal = outward
+M = Matrix((W, Lw, T)).transposed()      # columns W, L, T
+hme = hob.data
+off = len(bm.verts)
+hand_verts = []
+for v in hme.vertices:
+    p = wrist + M @ (Vector(v.co) * 0.01)
+    hand_verts.append(bm.verts.new(p))
+bm.verts.ensure_lookup_table()
+for p in hme.polygons:
+    bm.faces.new([hand_verts[i] for i in p.vertices])
+bpy.data.objects.remove(hob)
+hand_set = set(hand_verts)
+
+# ---- 5. bridge arm stump with hand wrist
+bm.edges.ensure_lookup_table()
+arm_edges = [e for e in bm.edges if e.is_boundary and e.verts[0] in arm_loop_verts and e.verts[1] in arm_loop_verts]
+hand_edges = [e for e in bm.edges if e.is_boundary and e.verts[0] in hand_set and e.verts[1] in hand_set]
+res = bmesh.ops.bridge_loops(bm, edges=arm_edges + hand_edges, use_pairs=False, use_cyclic=False,
+                             use_merge=False, merge_factor=0.5, twist_offset=0)
+print("bridge faces", len(res["faces"]), "arm edges", len(arm_edges), "hand edges", len(hand_edges), flush=True)
+bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+for v in bm.verts:   # only true seam verts may sit on x=0, or the mirror merge welds inner surfaces
+    if not v.is_boundary and v.co.x < 0.002:
+        v.co.x = 0.002
+bm.to_mesh(body.data); bm.free()
+
+# ---- 6. relax the bridge zone a bit, mirror
+for p in body.data.polygons:
+    p.use_smooth = True
+mm = body.modifiers.new("mirror", "MIRROR"); mm.use_clip = True; mm.use_mirror_merge = True
+mm.merge_threshold = 0.0005
+apply_mods(body)
+for p in body.data.polygons:
+    p.use_smooth = True
+
+me = body.data
+tris = sum(len(p.vertices) - 2 for p in me.polygons)
+import collections
+sizes = collections.Counter(len(p.vertices) for p in me.polygons)
+bm = bmesh.new(); bm.from_mesh(me)
+nonman = sum(1 for e in bm.edges if not e.is_manifold)
+for e in bm.edges:
+    if not e.is_manifold:
+        c = (e.verts[0].co + e.verts[1].co) / 2
+        print("  non-manifold edge at", tuple(round(x, 3) for x in c), "faces", len(e.link_faces), flush=True)
+bm.free()
+print(f"STATS {sex}: verts={len(me.vertices)} faces={len(me.polygons)} tris={tris} sizes={dict(sizes)} non-manifold-edges={nonman}", flush=True)
+
+# ---- 7. reference image empties (front/side) for manual work in Blender
+for view, rot in (("front", (math.pi / 2, 0, 0)), ("side", (math.pi / 2, 0, math.pi / 2))):
+    rv = C.RefView(sex, view)
+    img = bpy.data.images.load(os.path.join(C.REF, sex, view + ".png"))
+    e = bpy.data.objects.new(f"ref_{view}", None)
+    e.empty_display_type = "IMAGE"; e.data = img
+    e.empty_display_size = max(rv.w_px, rv.h_px) * rv.s * 0.01
+    e.empty_image_offset = (-0.5, -0.5)
+    u = rv.u_of_col((rv.w_px - 1) / 2) * 0.01
+    z = rv.z_of_row((rv.h_px - 1) / 2) * 0.01
+    e.location = (u, 1.0, z) if view == "front" else (-1.0, u, z)
+    e.rotation_euler = rot
+    e.show_empty_image_perspective = False
+    e.show_empty_image_only_axis_aligned = True
+    e.use_empty_image_alpha = True; e.color[3] = 0.5
+    bpy.context.scene.collection.objects.link(e)
+
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(C.OUTPUT, f"{sex}_base.blend"))
+for o in bpy.context.scene.objects:
+    o.select_set(o is body)
+bpy.ops.export_scene.fbx(filepath=os.path.join(C.OUTPUT, f"{sex}_base.fbx"), use_selection=True,
+                         apply_scale_options="FBX_SCALE_ALL", mesh_smooth_type="FACE")
