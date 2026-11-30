@@ -199,6 +199,19 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     for _ in range(2):
         full = blur3(full, 3)
     full = full > 0.5
+    # keep the legs apart: the blur closes thigh gaps narrower than ~2 cm (fused inner thighs + an enclosed
+    # window under the crotch). Re-open the gap between the legs at every height where the front photo shows one.
+    nxh = full.shape[0] // 2                      # index of the first x >= 0 column
+    for i in range(len(zs)):
+        if zs[i] >= lm["crotch"] or Fp[i, 0] or not Fp[i].any():
+            continue
+        first = int(np.argmax(Fp[i]))             # first solid column on the +x side = inner edge of the leg
+        # half gap (cm) from the photo, at least ~9 mm (eased in over 2.5 cm below the crotch) so the crotch
+        # underside arches smoothly into the inner thighs instead of a pinched slot
+        ease = min(max((lm["crotch"] - zs[i]) / 2.5, 0.0), 1.0)
+        hg = max(xs[first] - R / 2, 0.45, 0.9 * ease ** 0.5)
+        ncol = int(np.ceil(hg / R))
+        full[nxh - ncol:nxh + ncol, :, i] = False
     # head: a gentler volume blur (r=2) instead of none - removes the slice-to-slice ripples / dips of the
     # per-height sections. Profile (fit_profile) and width (fit_width) are restored on the hull afterwards,
     # and nose/lip/chin feature voxels are added after this step, so they stay sharp.
