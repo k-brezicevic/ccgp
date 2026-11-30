@@ -104,4 +104,25 @@ if do_head:
     c2, i2 = shot(os.path.join(C.REF, sex, "head_side.png"), ms, s, cu,
                   H - ((sm["Hpx"] - 1) / 2 - sm["top"]) * s, "left" if sm["flipped"] else "right")
     strip([c1, c2], os.path.join(OUT, f"{sex}_{tag}_head.png"))
+    # full-res ear crops with a 20 px grid (labels every 100 px in the crop corner text-free: thicker lines)
+    FL = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarks.json")))[sex]
+    def grid_crop(img, c0, c1_, r0, r1_):
+        c0, r0 = max(0, c0), max(0, r0)
+        cr = img[r0:r1_, c0:c1_].copy()
+        for c in range(c0 - c0 % 20 + 20, c1_, 20):
+            cr[:, c - c0] = cr[:, c - c0] * 0.6 + (0.3 if c % 100 else 0.9) * 0.4
+        for r in range(r0 - r0 % 20 + 20, r1_, 20):
+            cr[r - r0, :] = cr[r - r0, :] * 0.6 + (0.3 if r % 100 else 0.9) * 0.4
+        return cr
+    s_ = FL["side"]
+    cs = [s_["ear_back"][0], s_["ear_front"][0]]; rs = [s_["ear_top"][1], s_["ear_bottom"][1]]
+    ear_side = grid_crop(c2, min(cs) - 60, max(cs) + 60, min(rs) - 60, max(rs) + 60)
+    f_ = FL["front"]
+    ear_front = grid_crop(c1, max(f_["ear_outer_col"]) - 160, max(f_["ear_outer_col"]) + 50,
+                          f_["ear_top_row"] - 60, f_["ear_bottom_row"] + 60)
+    h = max(ear_side.shape[0], ear_front.shape[0])
+    pad = lambda a: np.pad(a, ((0, h - a.shape[0]), (0, 10), (0, 0)))
+    iu.save_rgb(os.path.join(OUT, f"{sex}_{tag}_ears.png"), np.concatenate([pad(ear_side), pad(ear_front)], 1))
+    print("EARCROP", sex, "side origin", (min(cs) - 60, min(rs) - 60), "front origin",
+          (max(f_["ear_outer_col"]) - 160, f_["ear_top_row"] - 60), flush=True)
     print("IOU-head", sex, tag, f"front={i1:.3f} side={i2:.3f}", flush=True)

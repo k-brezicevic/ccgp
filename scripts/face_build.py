@@ -289,14 +289,22 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
     y_tip, y_sub = prof_y(z_tip), prof_y(z_sub + 0.001)
 
     def underside(x, y):
-        loc = bvh.ray_cast(Vector((x, y, z_sub - 0.004)), Vector((0, 0, 1)))[0]
+        # cast DOWN from inside the nose: the first exit hit is the underside skin (never the lip below)
+        loc = bvh.ray_cast(Vector((x, y, z_sub + 0.012)), Vector((0, 0, -1)))[0]
+        if loc is None or loc.z < z_sub - 0.003:      # missed the nose (fell through to the lip/chest)
+            return None
         return loc
 
     # nostril centre: on the underside, ~55% out to the wing, 35% of the way from subnasale to the tip
-    xn, yn = xa * 0.55, y_sub + 0.38 * (y_tip - y_sub)
-    hit = underside(xn, yn)
-    zn = hit.z if hit is not None else z_sub + 0.002
-    Pn = Vector((xn, yn, zn))
+    # patch centre (stable, keeps clear of the mouth) and the actual nostril centre (tucked further back)
+    def under_pt(xf, yf):
+        x, y = xa * xf, y_sub + yf * (y_tip - y_sub)
+        hit = underside(x, y)
+        return Vector((x, y, hit.z if hit is not None else z_sub + 0.002))
+    Pn = under_pt(0.55, 0.38)
+    # tucked nostril centre: slide from Pn back toward the subnasale and slightly inward, snap to the skin
+    Pr = under_pt(0.45, 0.24)
+    yn = Pr.y
     # wing centre: on the side of the nose, just inside the outer wing edge
     ya = bvh.ray_cast(Vector((xa * 0.8, 0.0, za + 0.003)), Vector((0, -1, 0)))[0]
     Pa = Vector((xa * 0.8, ya.y if ya is not None else yn, za + 0.003))
@@ -341,10 +349,13 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
         cu, cv = (c - C).dot(U), (c - C).dot(V)
         return lambda t: (cu + a * math.cos(t), cv + b * math.sin(t))
 
-    def to_surface(u, v, push=0.0):
+    Nd = Vector((0.1, -0.15, -0.98)).normalized()       # nostril rings: project straight onto the underside
+    def to_surface(u, v, push=0.0, nrm=None):
+        nrm = nrm or N
         p = C + U * u + V * v
-        loc = bvh.ray_cast(p + N * 0.02, -N)[0]
-        if loc is None:
+        off = 0.02 if nrm is N else 0.006          # short ray under the nose: never start inside the lip
+        loc = bvh.ray_cast(p + nrm * off, -nrm)[0]
+        if loc is None or (loc - p).length > 0.008:
             loc = bvh.find_nearest(p)[0]
         return loc - N * push
 
@@ -352,93 +363,129 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
     s0 = fit_scale(loops[0], tmap, fn0, 0.0, 0.0, coords=pl)
     shapes = [(scaled(fn0, s0, 0.0, 0.0), 0.0),
               (onplane(C.lerp(Pn, 0.25), R * 0.72, R * 0.7), 0.0008),     # alar crease (wing outline)
-              (onplane(Pn, 0.235 * xa, 0.31 * xa), 0.0),                 # nostril rim (scaled to nose width)
-              (onplane(Pn, 0.145 * xa, 0.20 * xa), 0.0012)]              # nostril opening
-    for loop, (fn, push) in zip(loops, shapes):
+              (onplane(Pr, 0.22 * xa, 0.26 * xa), 0.0),                  # nostril rim (scaled to nose width)
+              (onplane(Pr, 0.135 * xa, 0.17 * xa), 0.0012)]              # nostril opening
+    nost = {2: (0.22 * xa, 0.26 * xa, 0.0), 3: (0.135 * xa, 0.17 * xa, 0.0012)}
+    for k, (loop, (fn, push)) in enumerate(zip(loops, shapes)):
         for v in loop:
-            u, w = fn(tmap[v])
-            v.co = to_surface(u, w, push)
+            if k >= 2:   # nostril rings: horizontal ellipse at the nostril height, snapped to the underside
+                a_, b_, pu_ = nost[k]
+                t = tmap[v]
+                hit, k_ = None, 1.0
+                while k_ > 0.2:   # slide toward the nostril centre until the point lands on the nose underside
+                    hit = underside(Pr.x + k_ * a_ * math.cos(t), Pr.y - k_ * b_ * math.sin(t))
+                    if hit is not None and abs(hit.z - Pr.z) < 0.004:
+                        break
+                    hit = None; k_ -= 0.1
+                loc = hit if hit is not None else Pr + Vector((0.3 * a_ * math.cos(t), -0.3 * b_ * math.sin(t), 0))
+                v.co = loc + Vector((0, 0, pu_))
+            else:        # outer + wing rings: nearest skin point (a grazing ray along N can overshoot up the nose)
+                u, w = fn(tmap[v])
+                q = C + U * u + V * w
+                loc = bvh.find_nearest(q)[0] or q
+                v.co = loc - N * push
+            if k >= 2:   # tilt the nostril: front edge lower than the back edge, hides the opening from the front
+                fr = min(max((yn - v.co.y) / (0.3 * xa), -1.0), 1.0)
+                v.co.z -= 0.0012 * fr
     inner = interior_verts(region, loops[-1])
     relax(inner, iters=10, factor=0.6, fixed=loops[-1])
     rim_c = sum((v.co for v in loops[-1]), Vector()) / len(loops[-1])
-    up = Vector((0.0, 0.25, 1.0)).normalized()            # nostril cavity goes up into the nose
+    up = Vector((0.0, 0.55, 0.83)).normalized()            # nostril cavity goes up and back into the nose
     for v in inner:
         d = (v.co - rim_c).length
-        v.co = rim_c.lerp(v.co, 0.6) + up * (0.0055 * max(0.2, 1 - d / 0.004))
+        v.co = rim_c.lerp(v.co, 0.6) + up * (min(0.0045, 0.22 * xa) * max(0.2, 1 - d / 0.004))
     feat = set().union(*map(set, loops), inner)
     relax(list(ring_neighbours(loops[0], feat | exc, 1)), iters=2, factor=0.3, project=project)
     return loops, inner
 
 
-def build_ear(bm, face, hx_at, project):
-    yt, zt = face["ear_top"]; yb, zb = face["ear_bottom"]
-    ybk, _ = face["ear_back"]; yf, _ = face["ear_front"]
-    cy, cz = (ybk + yf) / 2 * CM, (zt + zb) / 2 * CM
-    hz, hy = (zt - zb) / 2 * CM, (ybk - yf) / 2 * CM
-    tilt = math.atan2((yt - yb) * CM, (zt - zb) * CM)       # top leans back (+y)
-    ct, st = math.cos(tilt), math.sin(tilt)
-    def local(y, z):   # -> (u across (+back), w up)
-        dy, dz = y - cy, z - cz
-        return dy * ct - dz * st, dy * st + dz * ct
-    def world(u, w):
-        return cy + u * ct + w * st, cz - u * st + w * ct
+def build_ear(bm, face, hx_at, project, bvh=None):
+    """Ear flap on the +x side.
+    Side outline: traced contour (face['ear_contour'], world y,z) -> rim follows it exactly.
+    Protrusion: per height from the front close-up silhouette (face['ear_out_z']); the back rim reaches the
+    silhouette, the front (attached, tragus side) stays close to the head, so the lobe lies near the head."""
+    cont = face.get("ear_contour")
+    if not cont:
+        return None
+    P = np.array([(y * CM, z * CM) for y, z in cont])
+    cy, cz = P[:, 0].mean(), P[:, 1].mean()
+    hy = (P[:, 0].max() - P[:, 0].min()) / 2
+    hz = (P[:, 1].max() - P[:, 1].min()) / 2
+    y_front, y_back = P[:, 0].min(), P[:, 0].max()     # face side is -y
+
+    # radius of the outline as a function of angle around (cy, cz), measured in (y, z)
+    ang_p = np.arctan2(P[:, 1] - cz, P[:, 0] - cy)
+    order = np.argsort(ang_p)
+    ap, rp = ang_p[order], np.hypot(P[order, 0] - cy, P[order, 1] - cz)
+    ap = np.concatenate([ap - 2 * np.pi, ap, ap + 2 * np.pi]); rp = np.concatenate([rp, rp, rp])
+    def outline(th, s=1.0):
+        r = float(np.interp(th, ap, rp)) * s
+        return cy + r * math.cos(th), cz + r * math.sin(th)
+    lc = lambda v: (v.co.y, v.co.z)
+    def th_of(v):
+        return math.atan2(v.co.z - cz, v.co.y - cy)
+
     def inside(p):
-        u, w = local(p.y, p.z)
-        return p.x > 0.02 and (u / (hy * 0.9)) ** 2 + (w / (hz * 0.92)) ** 2 < 1
+        th = math.atan2(p.z - cz, p.y - cy)
+        r = float(np.interp(th, ap, rp))
+        return p.x > 0.02 and math.hypot(p.y - cy, p.z - cz) < r * 0.9
     region = fill_region([f for f in bm.faces if inside(f.calc_center_median())])
     if not region:
         return None
     loops = inset_loops(bm, region, 1, 0.0015)
-    lc = lambda v: local(v.co.y, v.co.z)
-    def eshape(t, s):   # ear outline: egg shape, wide helix at the top, narrower lobe
-        c, sn = math.cos(t), math.sin(t)
-        return hy * s * c * (1.0 if sn > 0 else 0.72 + 0.28 * (1 + sn)), hz * s * sn
-    # patch boundary and root ring onto ellipses on the head surface
-    tmap = loop_params(loops, 0, 0, coords=lc)
-    for loop, sc in ((loops[0], 0.95), (loops[1], 0.82)):
+    # parameter = angle of the outer-loop vertex (evenly spaced), inner loop inherits through the radial edges
+    tmap = loop_params(loops, cy, cz, coords=lc)
+
+    def surface_x(y, z, x_guess):
+        if bvh is not None:
+            hit = bvh.ray_cast(Vector((x_guess + 0.05, y, z)), Vector((-1, 0, 0)))[0]
+            if hit is not None:
+                return hit.x
+        return x_guess
+    for loop, sc in ((loops[0], 0.97), (loops[1], 0.84)):
         for v in loop:
-            t = tmap[v]
-            y, z = world(*eshape(t, sc))
-            v.co = project(Vector((v.co.x + 0.01, y, z)), v)
+            y, z = outline(tmap[v], sc)
+            v.co = Vector((surface_x(y, z, v.co.x), y, z))
     root = loops[1]
+    rs = set(root)
     ext = bmesh.ops.extrude_face_region(bm, geom=region)
     bmesh.ops.delete(bm, geom=region, context="FACES")
-    rs = set(root)
     cap = [g for g in ext["geom"] if isinstance(g, bmesh.types.BMFace) and all(v not in rs for v in g.verts)]
     rim = region_boundary(cap)
-    x_base = sum(v.co.x for v in root) / len(root)
-    p_back = max(face["ear_out"] * CM - hx_at(cz / CM) * CM, 0.008)
-    p_front = 0.003
-    def protr(u):
-        t = min(max((u / hy + 1) / 2, 0), 1)
-        return p_front + (p_back - p_front) * t ** 1.3
-    for v in rim:     # inherit t from the root vertex it was extruded from
+    for v in rim:     # inherit the angle from the root vertex it was extruded from
         src = [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in rs]
-        tmap[v] = tmap[src[0]] if src else math.atan2(lc(v)[1] / hz, lc(v)[0] / hy)
+        tmap[v] = tmap[src[0]] if src else th_of(v)
+
+    ez, ex = face["ear_out_z"]
+    def x_out(z):                                   # silhouette outer x at this height (m)
+        return float(np.interp(z / CM, ez, ex)) * CM
+    def back_w(y):                                  # 0 at the attached front edge, 1 at the back rim
+        t = min(max((y - y_front) / max(y_back - y_front, 1e-6), 0.0), 1.0)
+        return (1 - t) ** 0 * (t ** 0.8) * 0.88 + 0.12
+    def rim_x(y, z, xs):
+        p = max(x_out(z) - xs, 0.002)
+        return xs + p * back_w(y)
     for v in rim:
-        t = tmap[v]
-        u, w = eshape(t, 1.0)
-        y, z = world(u, w)
-        v.co = Vector((x_base + protr(u), y, z))
-    rim_outer, ring2 = inset_loops(bm, cap, 1, 0.0035)
-    for v in rim_outer:   # rim is on the ear ellipse already: recover t from its position
-        u, w = lc(v)
-        tmap[v] = math.atan2(w / hz, u / hy)
-    rim_s = set(rim_outer)
-    rim = rim_outer
+        y, z = outline(tmap[v], 1.0)
+        xs = surface_x(y, z, v.co.x)
+        v.co = Vector((rim_x(y, z, xs), y, z))
+    rim_outer, ring2 = inset_loops(bm, cap, 1, 0.0032)
+    for v in rim_outer:
+        tmap[v] = th_of(v)
+    ro = set(rim_outer)
     for v in ring2:
-        src = [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in rim_s]
-        t = tmap[src[0]] if src else math.atan2(lc(v)[1] / hz, lc(v)[0] / hy)
-        u, w = eshape(t, 0.73)
-        y, z = world(u, w)
-        v.co = Vector((x_base + protr(eshape(t, 1.0)[0]) * 0.8 + 0.001, y, z))
+        src = [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in ro]
+        t = tmap[src[0]] if src else th_of(v)
+        y, z = outline(t, 0.74)
+        xs = surface_x(y, z, v.co.x)
+        v.co = Vector((xs + (rim_x(y, z, xs) - xs) * 0.8 + 0.001, y, z))
     bowl = interior_verts(cap, ring2)
     relax(bowl, iters=8, factor=0.6, fixed=ring2)
-    for v in bowl:
-        u, _ = local(v.co.y, v.co.z)
-        v.co.x = x_base + 0.003 + protr(u) * 0.3
-    feat = set(loops[1]) | set(rim) | set(ring2) | set(bowl)
-    relax(list(ring_neighbours(loops[0], feat, 2)), iters=4, factor=0.5, project=project)
+    for v in bowl:      # concha: a shallow bowl close to the head
+        xs = surface_x(v.co.y, v.co.z, v.co.x)
+        v.co.x = xs + 0.003 + (rim_x(v.co.y, v.co.z, xs) - xs) * 0.25
+    feat = set(root) | set(rim_outer) | set(ring2) | set(bowl)
+    relax(list(ring_neighbours(loops[0], feat, 2)), iters=3, factor=0.4, project=project)
     return root
 
 

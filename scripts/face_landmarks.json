@@ -1,37 +1,263 @@
 {
- "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify.",
+ "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed).",
  "male": {
   "front": {
-   "eye_outer": [[292, 580], [727, 576]],
-   "eye_inner": [[430, 585], [592, 583]],
-   "lid_top_row": 553, "lid_bottom_row": 600,
+   "eye_outer": [
+    [
+     292,
+     580
+    ],
+    [
+     727,
+     576
+    ]
+   ],
+   "eye_inner": [
+    [
+     430,
+     585
+    ],
+    [
+     592,
+     583
+    ]
+   ],
+   "lid_top_row": 553,
+   "lid_bottom_row": 600,
    "brow_row": 510,
-   "ala": [[438, 765], [603, 765]],
-   "mouth_corner": [[398, 905], [637, 905]],
-   "lip_top_row": 868, "lip_bottom_row": 948, "lip_line_row": 905,
-   "ear_outer_col": [108, 912], "ear_top_row": 550, "ear_bottom_row": 805
+   "ala": [
+    [
+     438,
+     765
+    ],
+    [
+     603,
+     765
+    ]
+   ],
+   "mouth_corner": [
+    [
+     398,
+     905
+    ],
+    [
+     637,
+     905
+    ]
+   ],
+   "lip_top_row": 868,
+   "lip_bottom_row": 948,
+   "lip_line_row": 905,
+   "ear_outer_col": [
+    108,
+    912
+   ],
+   "ear_top_row": 550,
+   "ear_bottom_row": 805
   },
   "side": {
-   "eye_outer": [825, 505], "eye_row": 500,
-   "mouth_corner": [893, 778], "lip_line_row": 778,
-   "ear_top": [460, 488], "ear_bottom": [500, 720], "ear_back": [388, 580], "ear_front": [548, 610]
+   "eye_outer": [
+    825,
+    505
+   ],
+   "eye_row": 500,
+   "mouth_corner": [
+    893,
+    778
+   ],
+   "lip_line_row": 778,
+   "ear_top": [
+    460,
+    488
+   ],
+   "ear_bottom": [
+    500,
+    720
+   ],
+   "ear_back": [
+    388,
+    580
+   ],
+   "ear_front": [
+    548,
+    610
+   ],
+   "ear_contour": [
+    [
+     455,
+     489
+    ],
+    [
+     408,
+     508
+    ],
+    [
+     383,
+     573
+    ],
+    [
+     390,
+     633
+    ],
+    [
+     423,
+     683
+    ],
+    [
+     493,
+     718
+    ],
+    [
+     525,
+     705
+    ],
+    [
+     533,
+     658
+    ],
+    [
+     520,
+     608
+    ],
+    [
+     493,
+     513
+    ],
+    [
+     483,
+     495
+    ]
+   ]
   }
  },
  "female": {
   "front": {
-   "eye_outer": [[322, 603], [703, 600]],
-   "eye_inner": [[440, 610], [582, 610]],
-   "lid_top_row": 580, "lid_bottom_row": 625,
+   "eye_outer": [
+    [
+     322,
+     603
+    ],
+    [
+     703,
+     600
+    ]
+   ],
+   "eye_inner": [
+    [
+     440,
+     610
+    ],
+    [
+     582,
+     610
+    ]
+   ],
+   "lid_top_row": 580,
+   "lid_bottom_row": 625,
    "brow_row": 520,
-   "ala": [[452, 765], [578, 765]],
-   "mouth_corner": [[420, 885], [612, 885]],
-   "lip_top_row": 853, "lip_bottom_row": 925, "lip_line_row": 885,
-   "ear_outer_col": [172, 850], "ear_top_row": 572, "ear_bottom_row": 800
+   "ala": [
+    [
+     452,
+     765
+    ],
+    [
+     578,
+     765
+    ]
+   ],
+   "mouth_corner": [
+    [
+     420,
+     885
+    ],
+    [
+     612,
+     885
+    ]
+   ],
+   "lip_top_row": 853,
+   "lip_bottom_row": 925,
+   "lip_line_row": 885,
+   "ear_outer_col": [
+    172,
+    850
+   ],
+   "ear_top_row": 572,
+   "ear_bottom_row": 800
   },
   "side": {
-   "eye_outer": [880, 495], "eye_row": 492,
-   "mouth_corner": [935, 745], "lip_line_row": 745,
-   "ear_top": [520, 458], "ear_bottom": [570, 685], "ear_back": [452, 560], "ear_front": [600, 590]
+   "eye_outer": [
+    880,
+    495
+   ],
+   "eye_row": 492,
+   "mouth_corner": [
+    935,
+    745
+   ],
+   "lip_line_row": 745,
+   "ear_top": [
+    520,
+    458
+   ],
+   "ear_bottom": [
+    570,
+    685
+   ],
+   "ear_back": [
+    452,
+    560
+   ],
+   "ear_front": [
+    600,
+    590
+   ],
+   "ear_contour": [
+    [
+     517,
+     475
+    ],
+    [
+     482,
+     493
+    ],
+    [
+     467,
+     553
+    ],
+    [
+     477,
+     613
+    ],
+    [
+     507,
+     663
+    ],
+    [
+     557,
+     685
+    ],
+    [
+     599,
+     668
+    ],
+    [
+     599,
+     625
+    ],
+    [
+     584,
+     583
+    ],
+    [
+     562,
+     508
+    ],
+    [
+     552,
+     483
+    ]
+   ]
   }
  }
 }

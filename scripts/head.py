@@ -205,6 +205,16 @@ def head_model(sex, lm):
             ear_back=(ys_(s["ear_back"][0]), float(zc(s["ear_back"][1]))),
             ear_front=(ys_(s["ear_front"][0]), float(zc(s["ear_front"][1]))),
         )
+        if s.get("ear_contour"):
+            face["ear_contour"] = [(ys_(c), float(zc(r))) for c, r in s["ear_contour"]]
+        # ear protrusion per height from the front close-up silhouette (outer edge, both sides averaged)
+        ez, ex = [], []
+        for r in range(int(f["ear_top_row"]) - 5, int(f["ear_bottom_row"]) + 6):
+            nz = np.nonzero(mf[r])[0]
+            if len(nz):
+                ez.append(float(zf(r)))
+                ex.append(float(((nz[-1] - cxf) + (cxf - nz[0])) / 2 * s_front))
+        face["ear_out_z"] = (ez[::-1], ex[::-1])      # ascending z
         dbg["s_front_width_based"] = float(s_front_width)
     return dict(zs=zs, hx=hx_noear, yf=yf_base, yb=yb, feat=feat, feat_w=feat_w,
                 yf_raw=yf, ear=(ear_top, ear_bot, ear_out, ear_y), z_men=z_men, dbg=dbg, face=face)

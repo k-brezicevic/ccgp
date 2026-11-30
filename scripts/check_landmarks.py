@@ -38,6 +38,11 @@ for sex in ("male", "female"):
                    ("ear_bottom", (0, 0.6, 1)), ("ear_back", (0, 1, 0)), ("ear_front", (1, 1, 0))):
         dot(B, s[k][0], s[k][1], col, 8)
     hline(B, s["eye_row"], (1, 0, 0), 700); hline(B, s["lip_line_row"], (1, 0, 1), 700)
+    pts = s.get("ear_contour", [])
+    for k in range(len(pts)):                      # closed ear outline
+        (c0, r0), (c1, r1) = pts[k], pts[(k + 1) % len(pts)]
+        for t in np.linspace(0, 1, 40):
+            dot(B, int(c0 + (c1 - c0) * t), int(r0 + (r1 - r0) * t), (0, 1, 0.3), 2)
     h = max(A.shape[0], B.shape[0])
     A = np.pad(A, ((0, h - A.shape[0]), (0, 0), (0, 0))); B = np.pad(B, ((0, h - B.shape[0]), (0, 0), (0, 0)))
     iu.save_rgb(os.path.join(C.MASKS, f"lmk_{sex}.png"), iu.downscale(np.concatenate([A, B], 1), 2))

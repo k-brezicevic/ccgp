@@ -143,7 +143,7 @@ mouth_loops, mouth_inner = face_build.build_mouth(hb, FACE, surf_y, PD, proj_ful
                                                   avoid=face_build.NOSE_ZONE.get('zone'))
 eye_loops, eye_inner = face_build.build_eye(hb, FACE, surf_y, proj_full)
 hx_at = lambda zc: float(np.interp(zc, hmod["zs"], hmod["hx"]))
-face_build.build_ear(hb, FACE, hx_at, proj_full)
+face_build.build_ear(hb, FACE, hx_at, proj_full, bvh=bvh)
 print("head faces (full)", len(hb.faces), "eye loops", [len(l) for l in eye_loops],
       "mouth loops", [len(l) for l in mouth_loops], flush=True)
 for v in hb.verts:                      # intended centre-line verts -> exactly x = 0
