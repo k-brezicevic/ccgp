@@ -13,6 +13,7 @@ import numpy as np
 from mathutils import Vector
 
 CM = 0.01
+NOSE_DEBUG = False
 NOSE_ZONE = {}   # set by build_nose: {'zone': (centre, radius)} for the mouth to avoid
 
 
@@ -314,10 +315,15 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
     V = N.cross(U).normalized()                          # roughly toward the tip / up
     R = max((Pa - Pn).length * 0.5 + 0.0042, 0.0075)
     exc = set(exclude)
-    # densify the nose area once, symmetric about x=0 so the full head stays mirror-identical
-    near = [f for f in bm.faces
-            if (Vector((abs(f.calc_center_median().x), f.calc_center_median().y, f.calc_center_median().z)) - C).length < R * 1.9]
-    if near:
+    # densify the nose area once (symmetric about x=0 so the full head stays mirror-identical).
+    # A second, tighter pass was tried: it adds star vertices / triangles and is worse on both models.
+    def mirrored_dist(f):
+        c = f.calc_center_median()
+        return (Vector((abs(c.x), c.y, c.z)) - C).length
+    for rad in (1.9,):
+        near = [f for f in bm.faces if mirrored_dist(f) < R * rad]
+        if not near:
+            break
         edges = list({e for f in near for e in f.edges})
         before = set(bm.verts)
         bmesh.ops.subdivide_edges(bm, edges=edges, cuts=1, use_grid_fill=True, use_single_edge=True,
@@ -330,6 +336,7 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
                 p = bvh.find_nearest(v.co.lerp(sum(nb, Vector()) / len(nb), 0.4))[0]
                 if p is not None:
                     v.co = Vector((0.0, p.y, p.z)) if v in mid else p
+        if NOSE_DEBUG: print("nose densify r=%.1f faces in patch: %d" % (rad, sum(1 for f in bm.faces if mirrored_dist(f) < R and f.calc_center_median().x > 0)), flush=True)
 
     def inside(f):
         c = f.calc_center_median()
@@ -365,37 +372,124 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
               (onplane(C.lerp(Pn, 0.25), R * 0.72, R * 0.7), 0.0008),     # alar crease (wing outline)
               (onplane(Pr, 0.22 * xa, 0.26 * xa), 0.0),                  # nostril rim (scaled to nose width)
               (onplane(Pr, 0.135 * xa, 0.17 * xa), 0.0012)]              # nostril opening
-    nost = {2: (0.22 * xa, 0.26 * xa, 0.0), 3: (0.135 * xa, 0.17 * xa, 0.0012)}
+    # nostril rings: horizontal ellipses at the nostril height, snapped to the nose underside.
+    # The rim decides how far each direction t can reach (slides inward where the underside ends);
+    # the opening ring uses the SAME reach factor, so it always stays inside the rim (no crossing / flips).
+    A_RIM, B_RIM = 0.22 * xa, 0.26 * xa
+    INNER = 0.6                                        # opening = 60% of the rim
+    # fit the whole nostril ellipse on the underside: shift the centre away from where the underside runs out,
+    # then shrink uniformly until every rim point lands -> clean ellipses, no per-point sliding
+    def lands(cx, cy, sc, t):
+        hit = underside(cx + sc * A_RIM * math.cos(t), cy - sc * B_RIM * math.sin(t))
+        return hit is not None and abs(hit.z - Pr.z) < 0.004
+    ts = [2 * math.pi * i / 24 for i in range(24)]
+    cx, cy = Pr.x, Pr.y
+    for _ in range(8):   # shift away from where the underside runs out, but keep clear of the columella
+        miss = [t for t in ts if not lands(cx, cy, 1.0, t)]
+        if not miss:
+            break
+        mx = sum(math.cos(t) for t in miss) / len(miss); my = sum(-math.sin(t) for t in miss) / len(miss)
+        cx = max(cx - 0.25 * A_RIM * mx, 0.4 * xa); cy -= 0.25 * B_RIM * my
+    sc = 1.0
+    while sc > 0.4 and not all(lands(cx, cy, sc, t) for t in ts):
+        sc -= 0.05
+    hit = underside(cx, cy)
+    Pr = Vector((cx, cy, hit.z if hit is not None else Pr.z))
+    A_RIM, B_RIM = A_RIM * sc, B_RIM * sc
+    yn = Pr.y
+    reach = {}
+    def rim_reach(t):
+        key = round(t, 6)
+        if key not in reach:
+            kk = 1.0
+            while kk > 0.25:
+                hit = underside(Pr.x + kk * A_RIM * math.cos(t), Pr.y - kk * B_RIM * math.sin(t))
+                if hit is not None and abs(hit.z - Pr.z) < 0.004:
+                    break
+                kk -= 0.05
+            reach[key] = max(kk, 0.25)
+        return reach[key]
+    def nostril_point(t, scale):
+        kk = rim_reach(t) * scale
+        x, y = Pr.x + kk * A_RIM * math.cos(t), Pr.y - kk * B_RIM * math.sin(t)
+        hit = underside(x, y)
+        p = hit if hit is not None else Vector((x, y, Pr.z))
+        fr = min(max((yn - p.y) / (0.3 * xa), -1.0), 1.0)      # tilt: front edge lower, hides the opening
+        return Vector((p.x, p.y, p.z - 0.0012 * fr))
     for k, (loop, (fn, push)) in enumerate(zip(loops, shapes)):
         for v in loop:
-            if k >= 2:   # nostril rings: horizontal ellipse at the nostril height, snapped to the underside
-                a_, b_, pu_ = nost[k]
-                t = tmap[v]
-                hit, k_ = None, 1.0
-                while k_ > 0.2:   # slide toward the nostril centre until the point lands on the nose underside
-                    hit = underside(Pr.x + k_ * a_ * math.cos(t), Pr.y - k_ * b_ * math.sin(t))
-                    if hit is not None and abs(hit.z - Pr.z) < 0.004:
-                        break
-                    hit = None; k_ -= 0.1
-                loc = hit if hit is not None else Pr + Vector((0.3 * a_ * math.cos(t), -0.3 * b_ * math.sin(t), 0))
-                v.co = loc + Vector((0, 0, pu_))
+            if k == 2:
+                v.co = nostril_point(tmap[v], 1.0)
+            elif k == 3:
+                v.co = nostril_point(tmap[v], INNER) + Vector((0, 0, 0.0008))
+            elif k == 1:
+                continue   # placed below, between its outer-ring and rim neighbours
             else:        # outer + wing rings: nearest skin point (a grazing ray along N can overshoot up the nose)
                 u, w = fn(tmap[v])
                 q = C + U * u + V * w
                 loc = bvh.find_nearest(q)[0] or q
                 v.co = loc - N * push
-            if k >= 2:   # tilt the nostril: front edge lower than the back edge, hides the opening from the front
-                fr = min(max((yn - v.co.y) / (0.3 * xa), -1.0), 1.0)
-                v.co.z -= 0.0012 * fr
+    # wing crease ring: between the patch boundary and the nostril rim along each radial edge, snapped to skin,
+    # so the three rings stay nested even though the rim is centred further back than the patch
+    r0, r2 = set(loops[0]), set(loops[2])
+    for v in loops[1]:
+        a_ = [e.other_vert(v).co for e in v.link_edges if e.other_vert(v) in r0]
+        b_ = [e.other_vert(v).co for e in v.link_edges if e.other_vert(v) in r2]
+        if a_ and b_:
+            q = a_[0].lerp(b_[0], 0.55)
+            v.co = bvh.find_nearest(q)[0] or q
+    # cavity: the faces inside the opening move up and back as one rigid, shrunk disk -> a clean sleeve
     inner = interior_verts(region, loops[-1])
-    relax(inner, iters=10, factor=0.6, fixed=loops[-1])
-    rim_c = sum((v.co for v in loops[-1]), Vector()) / len(loops[-1])
-    up = Vector((0.0, 0.55, 0.83)).normalized()            # nostril cavity goes up and back into the nose
+    opening = loops[-1]
+    rim_c = sum((v.co for v in opening), Vector()) / len(opening)
+    up = Vector((0.0, 0.45, 0.89)).normalized()
+    depth = min(0.004, 0.2 * xa)
+    tin = {}
+    for v in inner:   # place interior verts on a smaller copy of the opening ellipse, by angle
+        tin[v] = math.atan2(-(v.co.y - rim_c.y) / B_RIM, (v.co.x - rim_c.x) / A_RIM)
     for v in inner:
-        d = (v.co - rim_c).length
-        v.co = rim_c.lerp(v.co, 0.6) + up * (min(0.0045, 0.22 * xa) * max(0.2, 1 - d / 0.004))
+        t = tin[v]
+        kk = rim_reach(t) * INNER * 0.45
+        v.co = Vector((Pr.x + kk * A_RIM * math.cos(t), Pr.y - kk * B_RIM * math.sin(t), rim_c.z)) + up * depth
     feat = set().union(*map(set, loops), inner)
     relax(list(ring_neighbours(loops[0], feat | exc, 1)), iters=2, factor=0.3, project=project)
+    # untangle: outer-surface faces near the nose must face the same way as the skin under them
+    hole = set(loops[3]) | set(inner)
+    fixed = set(loops[2]) | hole
+    zone = set(loops[0]) | set(loops[1]) | ring_neighbours(loops[0], fixed | set(loops[1]), 2)
+    def flipped_faces():
+        out = []
+        for f in {f for v in zone | set(loops[2]) for f in v.link_faces}:
+            if all(v in hole for v in f.verts) or any(v in hole for v in f.verts):
+                continue
+            f.normal_update()
+            loc, n, i_, d_ = bvh.find_nearest(f.calc_center_median())
+            if n is not None and f.normal.dot(n) < 0.1:
+                out.append(f)
+        return out
+    for it in range(30):
+        bad = flipped_faces()
+        if not bad:
+            break
+        mv = {v for f in bad for v in f.verts if v in zone and not v.is_boundary}
+        if not mv:   # only rim verts involved: let the rim verts of bad faces relax too
+            mv = {v for f in bad for v in f.verts if v in set(loops[2])}
+        for v in mv:
+            nb = [e.other_vert(v).co for e in v.link_edges]
+            q = v.co.lerp(sum(nb, Vector()) / len(nb), 0.5)
+            v.co = bvh.find_nearest(q)[0] or q
+    if NOSE_DEBUG: print("nose untangle iters", it, "left", len(flipped_faces()), flush=True)
+    if NOSE_DEBUG:
+        ring_of = {v: i for i, l in enumerate(loops) for v in l}
+        ring_of.update({v: 9 for v in inner})
+        import collections
+        cnt = collections.Counter()
+        for f in {f for v in ring_of for f in v.link_faces}:
+            f.normal_update()
+        for e in {e for v in ring_of for e in v.link_edges}:
+            if len(e.link_faces) == 2 and e.link_faces[0].normal.dot(e.link_faces[1].normal) < -0.3:
+                cnt[tuple(sorted(ring_of.get(v, -1) for v in e.verts))] += 1
+        print("NOSEFOLDS", dict(cnt), flush=True)
     return loops, inner
 
 
