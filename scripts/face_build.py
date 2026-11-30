@@ -93,14 +93,44 @@ def relax(verts, iters=4, factor=0.5, project=None, fixed=()):
             v.co = p
 
 
+def cycle_order(loop):
+    """Order a closed ring of verts by walking its edges. Returns None if the ring isn't a simple cycle."""
+    ls = set(loop)
+    adj = {v: [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in ls] for v in loop}
+    if any(len(n) != 2 for n in adj.values()):
+        return None
+    start = loop[0]
+    out, prev, cur = [start], None, start
+    while True:
+        nxt = adj[cur][0] if adj[cur][0] is not prev else adj[cur][1]
+        if nxt is start:
+            break
+        out.append(nxt); prev, cur = cur, nxt
+        if len(out) > len(loop):
+            return None
+    return out if len(out) == len(loop) else None
+
+
 def assign_closed(loop, cx, cz, fn, coords=None, anchor_top=False):
     """Map loop verts to fn(t) (closed curve), keeping their angular order around (cx, cz) and spacing
     them evenly in t. anchor_top: the vertex nearest the top of the centre line gets t = pi/2 exactly."""
     n = len(loop)
     co = coords or (lambda v: (v.co.x, v.co.z))
+    cyc = cycle_order(loop)
+    if cyc is not None:
+        # walk order (never swaps neighbours); orient it counter-clockwise using the signed area
+        P = [co(v) for v in cyc]
+        area = sum(P[i][0] * P[(i + 1) % n][1] - P[(i + 1) % n][0] * P[i][1] for i in range(n))
+        if area < 0:
+            cyc = cyc[::-1]
+        loop = cyc
     pts = [co(v) for v in loop]
     ang = np.array([math.atan2(p[1] - cz, p[0] - cx) for p in pts])
-    order = np.argsort(ang)
+    if cyc is not None:
+        k0 = int(np.argmin(np.abs(ang)))          # vertex nearest angle 0 starts the walk
+        order = np.array([(k0 + i) % n for i in range(n)])
+    else:
+        order = np.argsort(ang)
     base = 2 * math.pi * np.arange(n) / n
     if anchor_top:
         k0 = min(range(n), key=lambda k: abs(pts[order[k]][0] - cx) + (0 if pts[order[k]][1] > cz else 1.0))
@@ -260,6 +290,23 @@ def build_mouth(bm, face, surf_y, prof, project, avoid=None):
     tmap = loop_params(loops, 0.0, zl, anchor_top=True)
     s0 = fit_scale(loops[0], tmap, shapes[0][0], 0.0, zl)
     shapes[0] = (scaled(shapes[0][0], s0, 0.0, zl), 0.0)
+    # keep the rings nested: from the vermilion border (ring 3, fixed by the landmarks) outward, every ring must
+    # lie at least 6% further from the mouth centre than the ring inside it at the same parameter t.
+    # (fit_scale can shrink the outer ring inside ring 1 at the corners on some head grids -> flipped band.)
+    def ell_xy(k, t):
+        x, z = shapes[k][0](t)
+        return x, z
+    for k in (2, 1, 0):
+        def fn_k(t, k=k, base=shapes[k][0]):
+            x, z = base(t)
+            xi, zi = ell_xy(k + 1, t)
+            ri = math.hypot(xi, zi - zl)
+            r = math.hypot(x, z - zl)
+            if r < 1.06 * ri and r > 1e-9:
+                f = 1.06 * ri / r
+                x, z = x * f, zl + (z - zl) * f
+            return x, z
+        shapes[k] = (fn_k, shapes[k][1])
     for loop, (fn, recess) in zip(loops, shapes):
         for v in loop:
             x, z = fn(tmap[v])
@@ -268,6 +315,22 @@ def build_mouth(bm, face, surf_y, prof, project, avoid=None):
             v.co = Vector((x, surf_y(x, z) + recess, z))
     inner = interior_verts(region, loops[-1])
     mid = {v for v in inner if abs(v.co.x) < 1e-5}
+    if NOSE_DEBUG:
+        import collections
+        ring_of = {v: i for i, l in enumerate(loops) for v in l}
+        ring_of.update({v: 9 for v in inner})
+        nb = ring_neighbours(loops[0], set(ring_of), 1)
+        ring_of.update({v: -1 for v in nb})
+        for f in {f for v in ring_of for f in v.link_faces}:
+            f.normal_update()
+        cnt = collections.Counter(); where = []
+        for e in {e for v in ring_of for e in v.link_edges}:
+            if len(e.link_faces) == 2 and e.link_faces[0].normal.dot(e.link_faces[1].normal) < -0.3:
+                key = tuple(sorted(ring_of.get(v, -2) for v in e.verts)); cnt[key] += 1
+                c = (e.verts[0].co + e.verts[1].co) / 2
+                if c.x > 0: where.append((key, round(c.x * 100, 2), round((c.z - zl) * 100, 2)))
+        print("MOUTHFOLDS", dict(cnt), sorted(where)[:12], flush=True)
+        print("MOUTHPATCH faces", len(region), "loops", [len(l) for l in loops], "am", round(am * 100, 2), flush=True)
     relax(inner, iters=10, factor=0.6, fixed=loops[-1])
     for v in inner:   # closed mouth: squeeze toward the lip line and tuck inward
         v.co.z = zl + (v.co.z - zl) * 0.3

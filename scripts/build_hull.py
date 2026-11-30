@@ -144,8 +144,9 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
                 continue
             ycH = (yf + yb) / 2
             front = Y < ycH
+            pf = 2.6 if z < hm["face"]["brow"] else 2.25        # rounder cranium above the brow (no boxy ridge)
             inside = np.where(front,
-                              superellipse_inside(X, Y, 0, ycH, hx, (yb - yf) / 2, 2.6),
+                              superellipse_inside(X, Y, 0, ycH, hx, (yb - yf) / 2, pf),
                               superellipse_inside(X, Y, 0, ycH, hx, (yb - yf) / 2, 2.2))
             ff = np.zeros_like(inside)
             if ft > 0.05 and fw > 0:
@@ -198,9 +199,14 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     for _ in range(2):
         full = blur3(full, 3)
     full = full > 0.5
-    # keep the head sharp (brow ridge / nose / chin profile): no volume blur above the jaw line
+    # head: a gentler volume blur (r=2) instead of none - removes the slice-to-slice ripples / dips of the
+    # per-height sections. Profile (fit_profile) and width (fit_width) are restored on the hull afterwards,
+    # and nose/lip/chin feature voxels are added after this step, so they stay sharp.
     k_head = int(np.searchsorted(zs, z_head + 2.0))
-    full[:, :, k_head:] = orig[:, :, k_head:]
+    hv = orig[:, :, k_head - 8:].astype(np.float32)
+    for _ in range(2):
+        hv = blur3(hv, 2)
+    full[:, :, k_head:] = (hv > 0.5)[:, :, 8:]
     full |= np.concatenate([feat[::-1], feat], axis=0)
     # cut hands off along the plane perpendicular to the arm axis through the wrist
     xs_f = np.concatenate([-xs[::-1], xs])
@@ -299,6 +305,47 @@ def fit_profile(ob, lm, passes=2):
         print(f"profile fit pass {it}: moved {moved} verts, tip error before {delta[i_tip] * 10:+.1f} mm", flush=True)
 
 
+def fit_width(ob, lm, passes=3):
+    """Side silhouette of the skull above the ears: measure the hull's half-width per height and scale the
+    sides (x) onto the smooth target curve head_model()['hx']. Removes the S-shaped dip/bulge that smoothing
+    leaves where the side-photo depth changes quickly (hair volume at the back)."""
+    import bmesh
+    hm = head.head_model(lm["sex"], lm)
+    d = hm["dbg"]
+    z0 = d["ear_top"] - 1.0                     # start just below the ear top (ears are not in the hull)
+    z1 = lm["H"] - 1.0                          # stop just before the top
+    zg = np.arange(z0, z1, 0.25)
+    tgt = np.interp(zg, hm["zs"], hm["hx"])
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    yfz = np.interp(zg, hm["zs"], hm["yf"]); ybz = np.interp(zg, hm["zs"], hm["yb"])
+    for it in range(passes):
+        bm = bmesh.new(); bm.from_mesh(ob.data)
+        tree = BVHTree.FromBMesh(bm)
+        cur = np.zeros_like(zg)
+        for i, z in enumerate(zg):      # widest point of the section: rays outward from the mid-plane
+            best = 0.0
+            for y in np.linspace(yfz[i], ybz[i], 24):
+                hit = tree.ray_cast(Vector((0.0, y * 0.01, z * 0.01)), Vector((1, 0, 0)))[0]
+                if hit is not None:
+                    best = max(best, hit.x * 100)
+            cur[i] = best if best > 0 else tgt[i]
+        k = np.ones(3) / 3
+        cur_s = np.convolve(np.pad(cur, 1, mode="edge"), k, mode="valid")
+        scale = np.clip(tgt / np.maximum(cur_s, 1e-3), 0.9, 1.1)
+        err = float(np.max(np.abs(cur_s - tgt))) * 10
+        for v in bm.verts:
+            zc = v.co.z * 100
+            if not (z0 - 1.5 < zc < z1 + 0.8):
+                continue
+            # fade in/out over 1.5 cm below z0 and 0.8 cm above z1 so the change never makes a new step
+            w = min(1.0, (zc - (z0 - 1.5)) / 1.5, (z1 + 0.8 - zc) / 0.8)
+            sc = float(np.interp(zc, zg, scale))
+            v.co.x *= 1.0 + (sc - 1.0) * max(w, 0.0)
+        bm.to_mesh(ob.data); bm.free()
+        print(f"width fit pass {it}: max error before {err:.1f} mm", flush=True)
+
+
 def keep_largest_island(ob):
     """Delete every loose part except the largest (QuadriFlow hangs on tiny islands)."""
     import bmesh
@@ -334,6 +381,7 @@ def build(sex):
     apply_all(ob)
     keep_largest_island(ob)
     fit_profile(ob, lm)
+    fit_width(ob, lm)
     for p in ob.data.polygons:
         p.use_smooth = True
     print(sex, "hull faces:", len(ob.data.polygons), "landmarks:", json.dumps(lm), flush=True)

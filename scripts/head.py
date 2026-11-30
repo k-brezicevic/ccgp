@@ -147,11 +147,21 @@ def head_model(sex, lm):
     ear_out = float(np.max(hx_ear[sel]))
     # crown: dark hair on a dark backdrop makes the front mask unreliable near the top;
     # replace with a superelliptic cap fitted from the skull width ~25% of head length below the top
-    z_ref = H - 0.25 * Lh
-    i_ref = int(np.argmin(np.abs(zs - z_ref)))
-    cap = zs > zs[i_ref]
-    t = np.clip((zs[cap] - zs[i_ref]) / (H - zs[i_ref]), 0, 1)
-    hx_noear[cap] = hx_noear[i_ref] * (1 - t ** 2.3) ** (1 / 2.3)
+    # Above the ears the raw silhouette still holds the top of the ear helix (a bump right at ear-top height).
+    # Skull above the ears: rise smoothly from below the ear to the widest point (measured clear of the ear),
+    # then a superelliptic cap over the crown.
+    z_a = e_lo                                          # last trusted width (below the ear)
+    i_a = int(np.argmin(np.abs(zs - z_a)))
+    clear = (zs > ear_top + 0.12 * Lh) & (zs < H - 0.2 * Lh)
+    W = float(np.max(hx[clear])) if clear.any() else float(hx_noear[i_a])
+    W = max(W, float(hx_noear[i_a]))
+    z_w = ear_top + 0.12 * Lh                           # widest point (parietal)
+    up = zs > z_a
+    t1 = np.clip((zs - z_a) / max(z_w - z_a, 1e-3), 0, 1)
+    rise = hx_noear[i_a] + (W - hx_noear[i_a]) * (1 - (1 - t1) ** 2)       # ease-out: no shoulder
+    t2 = np.clip((zs - z_w) / max(H - z_w, 1e-3), 0, 1)
+    capw = W * (1 - t2 ** 2.4) ** (1 / 2.4)
+    hx_noear[up] = np.where(zs[up] <= z_w, rise[up], capw[up])
 
     # face base front: profile with nose/lip/chin protrusions removed
     yf_base = yf.copy()
