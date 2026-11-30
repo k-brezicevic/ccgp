@@ -106,7 +106,7 @@ hb = bmesh.new(); hb.from_mesh(headob.data)
 for v in hb.verts:
     if v.is_boundary and abs(v.co.x) < 0.01:
         v.co.x = 0.0
-z_lo_prof, z_hi_prof = hmod["z_men"] - 1.0, FACE["brow"] + 5.0
+z_lo_prof, z_hi_prof = hmod["z_men"] - 1.0, FACE["brow"] + 1.0   # above: forehead outline is hairline-noisy
 
 
 def prof_y(z):

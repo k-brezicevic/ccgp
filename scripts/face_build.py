@@ -14,6 +14,10 @@ from mathutils import Vector
 
 CM = 0.01
 NOSE_DEBUG = False
+NOSTRIL_TILT = 0.0016   # back edge of the nostril raised into the nose (m): opening faces down/back
+WING_BACK_PULL = 0.0    # extra pull of the wing ring toward the rim behind the nostril (0 = off)
+NOSE_PATCH = (1.0, 1.25, 1.5)   # nose patch radius x R: widen only until the patch has enough faces
+NOSE_PATCH_MIN_FACES = 11
 NOSE_ZONE = {}   # set by build_nose: {'zone': (centre, radius)} for the mouth to avoid
 
 
@@ -401,12 +405,16 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
                     v.co = Vector((0.0, p.y, p.z)) if v in mid else p
         if NOSE_DEBUG: print("nose densify r=%.1f faces in patch: %d" % (rad, sum(1 for f in bm.faces if mirrored_dist(f) < R and f.calc_center_median().x > 0)), flush=True)
 
+    patch_k = NOSE_PATCH[0]
     def inside(f):
         c = f.calc_center_median()
-        return ((c - C).length < R and c.x > 0.0035 and c.z > z_sub - 0.0015
+        return ((c - C).length < R * patch_k and c.x > 0.0035 and c.z > z_sub - 0.0015
                 and not any(v in exc for v in f.verts))
-    region = fill_region([f for f in bm.faces if inside(f)])
-    region = [f for f in region if not any(v in exc for v in f.verts)]
+    for patch_k in NOSE_PATCH:   # small nose (male): widen the patch so the rings get room; else keep it tight
+        region = fill_region([f for f in bm.faces if inside(f)])
+        region = [f for f in region if not any(v in exc for v in f.verts)]
+        if len(region) >= NOSE_PATCH_MIN_FACES:
+            break
     if len(region) < 4:
         print("nose: patch too small", len(region), flush=True)
         return None, None
@@ -477,8 +485,10 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
         x, y = Pr.x + kk * A_RIM * math.cos(t), Pr.y - kk * B_RIM * math.sin(t)
         hit = underside(x, y)
         p = hit if hit is not None else Vector((x, y, Pr.z))
-        fr = min(max((yn - p.y) / (0.3 * xa), -1.0), 1.0)      # tilt: front edge lower, hides the opening
-        return Vector((p.x, p.y, p.z - 0.0012 * fr))
+        # tilt so the opening faces down/back (hidden from the front): RAISE the back edge into the nose rather
+        # than lowering the front edge - on a shallow nose underside a lowered front dips below the skin and folds
+        back = min(max((p.y - yn) / (0.3 * xa), 0.0), 1.0)
+        return Vector((p.x, p.y, p.z + NOSTRIL_TILT * back))
     for k, (loop, (fn, push)) in enumerate(zip(loops, shapes)):
         for v in loop:
             if k == 2:
@@ -499,14 +509,20 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
         a_ = [e.other_vert(v).co for e in v.link_edges if e.other_vert(v) in r0]
         b_ = [e.other_vert(v).co for e in v.link_edges if e.other_vert(v) in r2]
         if a_ and b_:
-            q = a_[0].lerp(b_[0], 0.55)
+            # behind the nostril (toward the lip) the skin drops away: keep the wing ring close to the rim there
+            back = min(max((b_[0].y - yn) / (0.3 * xa), 0.0), 1.0)
+            q = a_[0].lerp(b_[0], 0.55 + WING_BACK_PULL * back)
             v.co = bvh.find_nearest(q)[0] or q
     # cavity: the faces inside the opening move up and back as one rigid, shrunk disk -> a clean sleeve
     inner = interior_verts(region, loops[-1])
     opening = loops[-1]
     rim_c = sum((v.co for v in opening), Vector()) / len(opening)
-    up = Vector((0.0, 0.45, 0.89)).normalized()
-    depth = min(0.004, 0.2 * xa)
+    # cavity goes straight up (slightly forward) - going back would exit through the upper lip on a short nose -
+    # and only as deep as the nose has room: cast up from the opening to the inside of the nose's top surface
+    up = Vector((0.0, -0.15, 1.0)).normalized()
+    hit = bvh.ray_cast(rim_c + up * 0.0005, up)[0]
+    room = (hit - rim_c).length if hit is not None else 0.004
+    depth = max(0.0012, min(0.004, 0.2 * xa, 0.45 * room))
     tin = {}
     for v in inner:   # place interior verts on a smaller copy of the opening ellipse, by angle
         tin[v] = math.atan2(-(v.co.y - rim_c.y) / B_RIM, (v.co.x - rim_c.x) / A_RIM)
@@ -541,7 +557,14 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
             nb = [e.other_vert(v).co for e in v.link_edges]
             q = v.co.lerp(sum(nb, Vector()) / len(nb), 0.5)
             v.co = bvh.find_nearest(q)[0] or q
-    if NOSE_DEBUG: print("nose untangle iters", it, "left", len(flipped_faces()), flush=True)
+    if NOSE_DEBUG:
+        left = flipped_faces()
+        r_of = {v: i for i, l in enumerate(loops) for v in l}
+        print("nose untangle iters", it, "left", len(left), flush=True)
+        for f in left:
+            c = f.calc_center_median()
+            print("  FLIP rings", sorted(r_of.get(v, -1) for v in f.verts),
+                  "dx=%.2f dy=%.2f dz=%.2f mm" % ((c.x - Pr.x) * 1000, (c.y - Pr.y) * 1000, (c.z - Pr.z) * 1000), flush=True)
     if NOSE_DEBUG:
         ring_of = {v: i for i, l in enumerate(loops) for v in l}
         ring_of.update({v: 9 for v in inner})
