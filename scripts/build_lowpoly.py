@@ -193,20 +193,83 @@ d = Vector((d2[0], 0, d2[1]))           # up the arm (toward shoulder), +X side
 wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
 # the hand cage includes a forearm stub (FOREARM hand lengths below the wrist crease): cut the arm above it
 MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
+ARM_TOP = 0.70          # tube top as a fraction of wrist->shoulder (below the armpit)
 hands["wrist_t"] = lm.get("wrist_w_front", 0.2 * lm["hand_len"]) / lm["hand_len"]
-# planar cut of the forearm (deleting whole faces by centre leaves a 2 cm zigzag edge -> notch at the join)
-def near_arm(co):
+# ---- 3b. procedural arm tube. QuadriFlow lays only ~6 verts around the arms and lets them spiral (female
+# twist ~18 deg -> twisted flat faces). Replace the arm from just below the armpit down to the hand with a tube:
+# ARM_SEGS verts around, rings every ~ARM_STEP, aligned with the arm axis, each ring sampled from the smooth hull.
+ARM_SEGS = 12
+ARM_STEP = 0.022
+sh_pt = Vector((lm["shoulder"][0], lm["arm_y"], lm["shoulder"][1])) * 0.01
+L_arm = (sh_pt - wrist).dot(d)
+S_TOP = ARM_TOP * L_arm                                    # tube top: below the armpit, arm only
+def near_arm(co, s_max):
     q = co - wrist
     s_ = q.dot(d)
-    return s_ < MARGIN + 0.04 and (q - d * s_).length < 0.07 and co.x > wrist.x - 0.15
-arm_faces = [f for f in bm.faces if all(near_arm(v.co) for v in f.verts)]
+    return s_ < s_max and (q - d * s_).length < 0.08 and co.x > wrist.x - 0.25
+arm_faces = [f for f in bm.faces if all(near_arm(v.co, S_TOP + 0.04) for v in f.verts)]
 geom = list({g for f in arm_faces for g in list(f.verts) + list(f.edges)}) + arm_faces
-bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=wrist + d * MARGIN, plane_no=d, clear_inner=True)
-kill = [f for f in bm.faces if (f.calc_center_median() - wrist).dot(d) < MARGIN - 1e-4
-        and f.calc_center_median().x > wrist.x - 0.15 and (f.calc_center_median() - wrist - d * (f.calc_center_median() - wrist).dot(d)).length < 0.07]
+bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=wrist + d * S_TOP, plane_no=d, clear_inner=True)
+kill = [f for f in bm.faces if near_arm(f.calc_center_median(), S_TOP - 1e-4)]
 bmesh.ops.delete(bm, geom=kill, context="FACES")
 bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=2e-4)
-arm_loop_verts = {v for v in bm.verts if v.is_boundary and (v.co - (wrist + d * MARGIN)).length < 0.08}
+top_loop = [v for v in bm.verts if v.is_boundary and abs((v.co - wrist).dot(d) - S_TOP) < 2e-3
+            and (v.co - wrist - d * (v.co - wrist).dot(d)).length < 0.09]
+Wa = Vector((0, -1, 0)); Ta = Wa.cross(-d)                 # same frame as the hand: W across, T dorsal
+def hull_section(s_):
+    """ARM_SEGS points on the hull around the arm at distance s_ (m) up from the wrist."""
+    c = wrist + d * s_
+    for _ in range(2):                                      # re-centre once on the actual section
+        pts = []
+        for k in range(24):
+            a_ = 2 * math.pi * k / 24
+            dv = Wa * math.cos(a_) + Ta * math.sin(a_)
+            hit = bvh.ray_cast(c, dv, 0.08)[0]
+            if hit is not None:
+                pts.append(hit)
+        if len(pts) < 12:
+            break
+        q = [((p_ - c).dot(Wa), (p_ - c).dot(Ta)) for p_ in pts]
+        cw_ = (max(x for x, _ in q) + min(x for x, _ in q)) / 2
+        ct_ = (max(t for _, t in q) + min(t for _, t in q)) / 2
+        c = c + Wa * cw_ + Ta * ct_
+    ring_pts = []
+    for k in range(ARM_SEGS):
+        a_ = 2 * math.pi * (k + 0.5) / ARM_SEGS
+        dv = Wa * math.cos(a_) + Ta * math.sin(a_)
+        hit = bvh.ray_cast(c, dv, 0.08)[0]
+        ring_pts.append(hit if hit is not None else c + dv * 0.025)
+    return ring_pts
+n_r = max(3, int(round((S_TOP - MARGIN) / ARM_STEP)))
+s_list = [MARGIN + (S_TOP - MARGIN) * i / n_r for i in range(n_r + 1)]
+rings = [[bm.verts.new(p_) for p_ in hull_section(s_)] for s_ in s_list[:-1]]
+# top ring of the tube: morph the last two rings toward the body's cut outline so the shoulder join is flush
+TQ = np.array([((v.co - wrist).dot(Wa), (v.co - wrist).dot(Ta)) for v in top_loop])
+t_cw, t_ct = (TQ[:, 0].max() + TQ[:, 0].min()) / 2, (TQ[:, 1].max() + TQ[:, 1].min()) / 2
+t_ang = np.arctan2(TQ[:, 1] - t_ct, TQ[:, 0] - t_cw); t_rad = np.hypot(TQ[:, 0] - t_cw, TQ[:, 1] - t_ct)
+o_ = np.argsort(t_ang); TA = np.concatenate([t_ang[o_] - 2 * np.pi, t_ang[o_], t_ang[o_] + 2 * np.pi])
+TR = np.concatenate([t_rad[o_]] * 3)
+for j, frac in ((len(rings) - 1, 0.5), (len(rings) - 2, 0.2)):
+    for v in rings[j]:
+        q = v.co - wrist
+        sv = q.dot(d); w_ = q.dot(Wa); t_ = q.dot(Ta)
+        th = math.atan2(t_ - t_ct, w_ - t_cw)
+        tw = t_cw + float(np.interp(th, TA, TR)) * math.cos(th)
+        tt = t_ct + float(np.interp(th, TA, TR)) * math.sin(th)
+        v.co = wrist + d * sv + Wa * (w_ + frac * (tw - w_)) + Ta * (t_ + frac * (tt - t_))
+for ra, rb in zip(rings[:-1], rings[1:]):
+    for k in range(ARM_SEGS):
+        bm.faces.new((ra[k], ra[(k + 1) % ARM_SEGS], rb[(k + 1) % ARM_SEGS], rb[k]))
+bm.edges.ensure_lookup_table()
+tl = set(top_loop)
+top_edges = [e for e in bm.edges if e.is_boundary and e.verts[0] in tl and e.verts[1] in tl]
+tube_top = set(rings[-1])
+tube_edges = [e for e in bm.edges if e.verts[0] in tube_top and e.verts[1] in tube_top]
+res_sh = bmesh.ops.bridge_loops(bm, edges=top_edges + tube_edges, use_pairs=False, use_cyclic=False,
+                                use_merge=False, merge_factor=0.5, twist_offset=0)
+print("arm tube: %d rings x %d, top loop %d verts, shoulder bridge %d faces" %
+      (len(rings), ARM_SEGS, len(top_loop), len(res_sh["faces"])), flush=True)
+arm_loop_verts = set(rings[0])
 
 # ---- 4. hand (left hand on +X), subdivided cage
 hbm, wrist_loop = hand_build.build_hand(hands, lm["hand_len"], sex)
