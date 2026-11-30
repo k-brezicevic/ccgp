@@ -130,6 +130,13 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     hx_torso_ap = xs[C.runs_1d(Fp[i_ap - 2])[0][1] - 1] + R / 2
     ax0, ax1 = arm[i_ap]
     hy_delt = (ax1 - ax0) / 2 * cos_al * 1.05
+    # forearm half-width (cm, hand-width direction) from the hand photo, a little above the wrist crease
+    hw_fore = 0.0
+    hp = os.path.join(C.WORK, "hands.json")
+    if os.path.exists(hp):
+        E = np.array(json.load(open(hp))[lm["sex"]]["edges"])
+        y_f = -0.28
+        hw_fore = float(np.interp(y_f, E[:, 0], E[:, 2]) - np.interp(y_f, E[:, 0], E[:, 1])) / 2 * lm["hand_len"]
     hm = head.head_model(lm["sex"], lm)
     z_head = hm["z_men"] - 3.0
     et, eb, eout, ey = hm["ear"]
@@ -191,7 +198,11 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             t = np.clip((z_sh - z) / max(z_sh - z_w, 1), 0, 1)
             k = np.interp(t, [0, 0.45, 0.75, 1.0], [1.0, 1.0, 1.15, 1.45])
             hxa = (x1 - x0) / 2
-            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, lm["arm_y"], hxa, hxa * cos_al * k, 2.0)
+            hya = hxa * cos_al * k
+            if hw_fore > 0:   # lower forearm: ease the hand-width depth toward the hand photo's forearm width
+                ramp = float(np.clip((t - 0.55) / 0.3, 0, 1))
+                hya = max(hya, hw_fore * ramp + hya * (1 - ramp))
+            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, lm["arm_y"], hxa, hya, 2.0)
         vox[:, :, i] = inside
     # mirror to full width, smooth the body volume (rounds section transitions), add crisp features
     orig = np.concatenate([vox[::-1], vox], axis=0)

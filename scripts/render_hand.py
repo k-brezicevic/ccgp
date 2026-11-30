@@ -32,12 +32,20 @@ hl = lm["hand_len"]
 cm_per_px = hl / hm["L_px"]
 Wp, Hp = hm["img_w"], hm["img_h"]
 x = ((Wp - 1) / 2 - hm["cx_px"]) * cm_per_px * 0.01
+# the hand cage is shifted so its forearm stub is centred on the arm axis (hand_build): shift the photo too
+import hand_build
+E = np.array(hm["edges"]); F_ = hand_build.FOREARM
+fc = float(np.mean([(np.interp(y, E[:, 0], E[:, 1]) + np.interp(y, E[:, 0], E[:, 2])) / 2 for y in (-F_, -F_ / 2)]))
+if not os.environ.get("NO_FC"):
+    x -= fc * hl * 0.01
 y = (hm["wrist_row"] - (Hp - 1) / 2) * cm_per_px * 0.01
 
 cd = bpy.data.cameras.new("c"); cd.type = "ORTHO"; cd.ortho_scale = max(Wp, Hp) * cm_per_px * 0.01
 cam = bpy.data.objects.new("c", cd); sc.collection.objects.link(cam); sc.camera = cam
 cam.matrix_world = Matrix.Translation(wrist + W * x + Lw * y + T * 1.0) @ Matrix((W, Lw, T)).transposed().to_4x4()
 cd.clip_end = 3
+if os.environ.get('HAND_ONLY'):   # clip to a slab around the hand: body behind it is not rendered
+    cd.clip_start, cd.clip_end = 1.0 - 0.06, 1.0 + 0.06
 sc.render.resolution_x, sc.render.resolution_y = Wp, Hp
 p = os.path.join(C.WORK, "renders", "_h.png")
 sc.render.filepath = p
@@ -50,3 +58,7 @@ mask = C.load_mask(sex, "hand_back")
 e = mask ^ (iu.box_blur(mask.astype(np.float32), 1) > 0.99)
 comp[iu.box_blur(e.astype(np.float32), 1) > 0.2] = (1, 0.1, 0.1)
 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{tag}_hand.png"), iu.downscale(comp, 2))
+model = rgba[:, :, 3] > 0.5
+crop = slice(0, int(min(Hp, hm["wrist_row"] + 0.25 * hm["L_px"])))   # ignore the arm beyond the photo's forearm
+iou = (model[crop] & mask[crop]).sum() / max((model[crop] | mask[crop]).sum(), 1)
+print("IOU-hand", sex, tag, "%.3f" % iou, flush=True)

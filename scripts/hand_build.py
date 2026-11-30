@@ -9,6 +9,7 @@ import numpy as np
 from mathutils import Vector
 
 THUMB_ROLL = -50.0   # degrees around the thumb axis
+FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (built from the photo)
 
 
 def _interp_poly(poly, y):
@@ -42,29 +43,35 @@ def build_hand(meas, hand_len, sex):
 
     t_palm_k = 0.125 if sex == "male" else 0.115     # thickness at knuckles (fraction of L)
     t_palm_m = 0.15 if sex == "male" else 0.14
-    t_wrist = 0.20 if sex == "male" else 0.185
-    ww = meas["wrist_w"]
-    pw_lo, pw_hi = meas["palm"][0], meas["palm"][1]
-    # palm rings: y, half-thickness, x-range scale
-    rings_def = [
-        (0.00, t_wrist / 2, (-ww / 2 * 0.98, ww / 2 * 0.98)),
-        (0.12, t_palm_m / 2 * 1.08, (pw_lo * 0.95, pw_lo * 0.95 + (bx[4] - bx[0]) * 1.08)),
-        (0.30, t_palm_m / 2, (pw_lo * 1.0, bx[4] + 0.03)),
-        (None, t_palm_k / 2, None),     # knuckle ring (per-vertex y)
-    ]
+    t_w = min(max(meas.get("wrist_t", 0.20 if sex == "male" else 0.185), 0.16), 0.24)
+
+    # ---- palm / wrist / forearm rings from the photo outline (hand_back), so the silhouette matches:
+    # forearm stub (y<0), wrist crease (y=0), thenar region, and the palm up to the knuckles.
+    E = np.array(meas["edges"])                       # rows (y, left_x, right_x), y ascending
+    def edge(y):
+        return float(np.interp(y, E[:, 0], E[:, 1])), float(np.interp(y, E[:, 0], E[:, 2]))
+    th = meas["thumb"]                                # thumb track (x, y, w), tip -> web
+    y_web_th = th[-1][1]
+    rel = [(b - bx[0]) / (bx[4] - bx[0]) for b in bx]
+    GROW = 1.05                                       # Catmull-Clark pulls the cage outline in ~5%
+    ring_ys = [-FOREARM, -FOREARM / 2, 0.0, 0.10, 0.20, min(0.30, y_web_th - 0.03)]
+    ring_t = [t_w * 1.08, t_w * 1.03, t_w, (t_w + t_palm_m * 1.08) / 2, t_palm_m * 1.05, t_palm_m]
     rings = []
-    for j, (y, ht, xr) in enumerate(rings_def):
-        if y is None:
-            xs, ys = bx, by
-        else:
-            x0, x1 = xr
-            # keep the same relative column spacing as the knuckle ring
-            rel = [(b - bx[0]) / (bx[4] - bx[0]) for b in bx]
-            xs = [x0 + r * (x1 - x0) for r in rel]
-            ys = [y] * 5
-        top = [bm.verts.new((xs[i] * L, ys[i] * L, ht * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
-        bot = [bm.verts.new((xs[i] * L, ys[i] * L, -ht * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
+    for y, t in zip(ring_ys, ring_t):
+        lo, hi = edge(y)
+        if y >= 0.25:     # above the thenar the photo edge includes the thumb: use the palm's own edge
+            hi = min(hi, bx[4] + 0.06)
+        c = (lo + hi) / 2
+        lo, hi = c + (lo - c) * GROW, c + (hi - c) * GROW
+        xs = [lo + r * (hi - lo) for r in rel] if y > 0.05 else list(np.linspace(lo, hi, 5))
+        ys = [y] * 5
+        top = [bm.verts.new((xs[i] * L, ys[i] * L, t / 2 * L * (0.8 if i in (0, 4) else 1.0))) for i in range(5)]
+        bot = [bm.verts.new((xs[i] * L, ys[i] * L, -t / 2 * L * (0.8 if i in (0, 4) else 1.0))) for i in range(5)]
         rings.append(top + bot[::-1])
+    # knuckle ring (per-vertex y from the finger bases)
+    top = [bm.verts.new((bx[i] * L, by[i] * L, t_palm_k / 2 * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
+    bot = [bm.verts.new((bx[i] * L, by[i] * L, -t_palm_k / 2 * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
+    rings.append(top + bot[::-1])
     for a, b in zip(rings[:-1], rings[1:]):
         for i in range(10):
             bm.faces.new((a[i], a[(i + 1) % 10], b[(i + 1) % 10], b[i]))
@@ -72,6 +79,7 @@ def build_hand(meas, hand_len, sex):
     K = rings[-1]          # top: K[0..4] ; bottom: K[9..5] (x ascending)
     top_k = K[:5]
     bot_k = [K[9], K[8], K[7], K[6], K[5]]
+    I_TH0, I_TH1 = 4, 5    # thumb sits on the radial side face between rings y=0.20 and y=~0.30
 
     def ring_square(c, ax, az, hx, hz):
         return [bm.verts.new(c + ax * -hx + az * hz), bm.verts.new(c + ax * hx + az * hz),
@@ -115,31 +123,48 @@ def build_hand(meas, hand_len, sex):
         base_ring = [top_k[k], top_k[k + 1], bot_k[k + 1], bot_k[k]]
         tube(base_ring, cs, hw, ht, axs, azs, 1)
 
-    # ---- thumb: attaches to the +x side face between palm rings 1 and 2
-    r1, r2 = rings[1], rings[2]
-    # +x side verts: top index 4, bottom index 5 (bot reversed => index 5 is x-max bottom)
+    # ---- thumb: on the radial side face between rings I_TH0/I_TH1; its centre line follows the measured
+    # thumb track above the web and the photo's radial edge (minus half the thumb width) below it
+    r1, r2 = rings[I_TH0], rings[I_TH1]
     side_face = [f for f in bm.faces if set(f.verts) == {r1[4], r2[4], r1[5], r2[5]}][0]
     bm.faces.remove(side_face)
     base_ring = [r2[4], r1[4], r1[5], r2[5]]   # (-ax,+az) (+ax,+az) (+ax,-az) (-ax,-az)
-    th = meas["thumb"]
-    tip = Vector((th[0][0] * L, th[0][1] * L, -0.07 * L))
-    web = Vector((th[-1][0] * L, th[-1][1] * L, -0.05 * L))
-    start = (r1[4].co + r2[4].co + r1[5].co + r2[5].co) / 4
-    d = (tip - start).normalized()
     from mathutils import Quaternion
-    Y = Vector((0, 1, 0))
-    ax = (-Y - d * d.dot(-Y)).normalized()
-    az = ax.cross(d).normalized()
-    q = Quaternion(d, math.radians(THUMB_ROLL))   # pronate the thumb so the nail faces outward
-    ax, az = q @ ax, q @ az
-    cs, hw, ht = [], [], []
-    for s, wfac in ((0.28, 1.25), (0.5, 1.0), (0.66, 1.0), (0.8, 0.95), (0.93, 0.82), (1.0, 0.45)):
-        c = start.lerp(tip, s)
-        if s < 0.5:
-            c = c.lerp(web, 0.25)
-        w = th[-1][2] * 0.85 * wfac
-        cs.append(c); hw.append(w / 2 * L * 1.12); ht.append(w * 0.85 / 2 * L * 1.12)
-    tube(base_ring, cs, hw, ht, [ax] * 6, [az] * 6, 1)
+    tip_x, tip_y = th[0][0], th[0][1]
+    def th_centre(y):
+        if y >= y_web_th:
+            x, w = _interp_poly(th, y)
+        else:   # below the web: the thumb metacarpal hugs the photo's radial edge
+            w = th[-1][2]
+            x = edge(y)[1] - w / 2
+        return x, w
+    start = (r1[4].co + r2[4].co + r1[5].co + r2[5].co) / 4
+    ys_th = [y_web_th + f * (tip_y - y_web_th) for f in (0.05, 0.3, 0.55, 0.78, 0.93)]
+    pts = []
+    for k_, y in enumerate(ys_th):
+        x, w = th_centre(y)
+        z = -0.03 - 0.04 * (k_ / (len(ys_th) - 1))       # thumb turns slightly toward the palm side
+        pts.append((Vector((x * L, y * L, z * L)), w))
+    pts.append((Vector((tip_x * L, (tip_y + 0.004) * L, -0.07 * L)), pts[-1][1] * 0.5))
+    cs, hw, ht, axs, azs = [], [], [], [], []
+    Yv = Vector((0, 1, 0))
+    prev_c = start
+    for k_, (c, w) in enumerate(pts):
+        nxt = pts[k_ + 1][0] if k_ + 1 < len(pts) else c + (c - prev_c)
+        d = (nxt - prev_c).normalized()
+        ax = (Vector((1, 0, 0)) - d * d.x).normalized()
+        az = ax.cross(d).normalized() * -1 if ax.cross(d).z < 0 else ax.cross(d).normalized()
+        q = Quaternion(d, math.radians(THUMB_ROLL * min(1.0, k_ / 2)))   # pronate toward the tip
+        ax, az = q @ ax, q @ az
+        cs.append(c); hw.append(w / 2 * L * 1.12); ht.append(w * 0.8 / 2 * L * 1.12)
+        axs.append(ax); azs.append(az)
+        prev_c = c
+    tube(base_ring, cs, hw, ht, axs, azs, 1)
+
+    # centre the forearm stub on the arm axis (the photo forearm sits slightly toward the thumb)
+    fc = float(np.mean([(edge(y)[0] + edge(y)[1]) / 2 for y in (-FOREARM, -FOREARM / 2)])) * L
+    for v in bm.verts:
+        v.co.x -= fc
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     # Catmull-Clark level 1 via bmesh: subdivide + smooth approximation -> use modifier later instead

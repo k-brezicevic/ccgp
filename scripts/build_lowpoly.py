@@ -191,11 +191,13 @@ print("neck bridge faces", len(res["faces"]), "body edges", len(neck_b), "head e
 d2 = lm["arm_dir"]
 d = Vector((d2[0], 0, d2[1]))           # up the arm (toward shoulder), +X side
 wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
-MARGIN = 0.015
+# the hand cage includes a forearm stub (FOREARM hand lengths below the wrist crease): cut the arm above it
+MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
+hands["wrist_t"] = lm.get("wrist_w_front", 0.2 * lm["hand_len"]) / lm["hand_len"]
 kill = [f for f in bm.faces if (f.calc_center_median() - wrist).dot(d) < MARGIN
         and f.calc_center_median().x > wrist.x - 0.15]
 bmesh.ops.delete(bm, geom=kill, context="FACES")
-arm_loop_verts = {v for v in bm.verts if v.is_boundary and (v.co - wrist).length < 0.08}
+arm_loop_verts = {v for v in bm.verts if v.is_boundary and (v.co - (wrist + d * MARGIN)).length < 0.08}
 
 # ---- 4. hand (left hand on +X), subdivided cage
 hbm, wrist_loop = hand_build.build_hand(hands, lm["hand_len"], sex)

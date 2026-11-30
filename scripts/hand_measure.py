@@ -94,6 +94,19 @@ def measure(sex):
                palm=((pr[0] - cx) / L, (pr[1] - cx) / L, (wr - r_palm) / L),
                fingers=[poly(f)[::max(1, len(f["rows"]) // 12)] + [poly(f)[-1]] for f in fingers],
                thumb=poly(thumb)[::max(1, len(thumb["rows"]) // 12)] + [poly(thumb)[-1]])
+    # outline of the palm/wrist/forearm per height (the run that contains the palm centre column)
+    edges = []
+    for yv in np.arange(-0.34, 0.56, 0.02):
+        r = int(round(wr - yv * L))
+        if not (0 <= r < m.shape[0]):
+            continue
+        runs = C.runs_1d(m[r])
+        c = int(round(cx))
+        run = next(((a_, b_) for a_, b_ in runs if a_ <= c < b_), None)
+        if run is None:
+            continue
+        edges.append((float(yv), float((run[0] - cx) / L), float((run[1] - 1 - cx) / L)))
+    res["edges"] = edges
     # debug image
     rgb = iu.load_rgb(os.path.join(C.REF, sex, "hand_back.png")) * 0.7
     cols = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1)]
