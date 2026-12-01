@@ -488,6 +488,8 @@ ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of
 ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
 NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
 J_LIFT = 0.01           # m, shoulder joint lifted this far above the slit top
+JOIN_RINGS = 3           # edge rings either side of the cap/body join that are relaxed
+JOIN_ITERS = 12          # relax iterations (each snapped back onto the hull)
 PIT_SLIT = 0.02         # m, arm/torso slit width cut in the hull (build_hull PIT_SLIT), closed to PIT_CONTACT here
 PIT_EDGE_FADE = 0.018   # m, the contact move fades out over this distance across the slit's front/back edges
 PIT_END_SMOOTH = 4       # smoothing passes for the arm verts along the slit's front/back ends
@@ -775,11 +777,11 @@ arm_stub_guard = set(rings[0])   # the wrist ring must stay where the hand joins
 # --- blend the join: a few edge rings either side of it relax and snap onto the hull
 seam = set(LA) | set(LB)
 band, frontier = set(seam), set(seam)
-for _ in range(3):
+for _ in range(JOIN_RINGS):
     nxt = {e.other_vert(v) for v in frontier for e in v.link_edges} - band
     band |= nxt; frontier = nxt
 band_v = [v for v in band if not v.is_boundary]
-for _ in range(12):
+for _ in range(JOIN_ITERS):
     newp = {}
     for v in band_v:
         nb_ = [e.other_vert(v).co for e in v.link_edges]

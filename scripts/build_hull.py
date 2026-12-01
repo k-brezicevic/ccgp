@@ -14,6 +14,7 @@ import head
 R = 0.5  # voxel size, cm
 FRONT_TO_SHOULDER = {"male": True, "female": False}   # front extension held up through the front deltoid
 BICEPS_FRONT = 0.12      # upper-arm front pushed out by this fraction of the arm depth (peak, mid biceps)
+SHOULDER_BLUR = 2        # extra volume blur passes over the shoulder (smooth deltoid / torso union)
 PIT_BELOW = 6.0          # cm below the armpit row where the arm/torso line starts (in the open photo gap)
 PIT_CREASE_DEPTH = 0.06  # contact crease followed while it is this much darker than the skin either side
 PIT_SLIT = 2.0           # cm, width of the arm/torso slit cut through the merged rows (closed to contact in low-poly)
@@ -382,6 +383,17 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     full = orig.astype(np.float32)
     for _ in range(2):
         full = blur3(full, 3)
+    # shoulder: the deltoid block is unioned onto the torso section, and the seam between them stays a ridge
+    # (bumpy top of the shoulder join). Blend in a stronger blur there (SHOULDER_BLUR passes).
+    if SHOULDER_BLUR:
+        sm = full.copy()
+        for _ in range(SHOULDER_BLUR):
+            sm = blur3(sm, 3)
+        xf = np.abs(np.concatenate([-xs[::-1], xs]))
+        wx = np.clip((xf - (hx_torso_ap - 8.0)) / 4.0, 0, 1)
+        wz = np.clip((zs - (lm["armpit"] - 6.0)) / 4.0, 0, 1) * np.clip((lm["neck"] - 2.0 - zs) / 4.0, 0, 1)
+        wgt = wx[:, None, None] * wz[None, None, :]
+        full = full * (1 - wgt) + sm * wgt
     full = full > 0.5
     # keep the legs apart: the blur closes thigh gaps narrower than ~2 cm (fused inner thighs + an enclosed
     # window under the crotch). Re-open the gap between the legs at every height where the front photo shows one.
