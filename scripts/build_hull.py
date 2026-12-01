@@ -12,6 +12,8 @@ import imgutil as iu
 import head
 
 R = 0.5  # voxel size, cm
+FRONT_TO_SHOULDER = {"male": True, "female": False}   # front extension held up through the front deltoid
+BICEPS_FRONT = 0.12      # upper-arm front pushed out by this fraction of the arm depth (peak, mid biceps)
 PIT_BELOW = 6.0          # cm below the armpit row where the arm/torso line starts (in the open photo gap)
 PIT_CREASE_DEPTH = 0.06  # contact crease followed while it is this much darker than the skin either side
 PIT_SLIT = 2.0           # cm, width of the arm/torso slit cut through the merged rows (closed to contact in low-poly)
@@ -286,6 +288,22 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     z_head = hm["z_men"] - 3.0
     et, eb, eout, ey = hm["ear"]
     ez, ehz, ehy = (et + eb) / 2, (et - eb) / 2, (et - eb) / 2 * 0.55
+    z_el = lm["wrist"][1] + 0.45 * (z_sh - lm["wrist"][1])
+
+    def front_ext(z, hy_a):
+        """forward extension (cm) of the upper arm's front: rises from the elbow to mid upper arm; the female's
+        fades again by the armpit (biceps), the male's is held through the front deltoid to the shoulder"""
+        mid = (z_el + lm["armpit"]) / 2
+        if z <= z_el:
+            return 0.0
+        g = math.sin(math.pi / 2 * min((z - z_el) / max(mid - z_el, 1.0), 1.0))
+        if z > mid:
+            if FRONT_TO_SHOULDER[lm["sex"]]:
+                g = 1.0 if z <= z_sh else max(0.0, 1 - (z - z_sh) / 3.0)
+            else:
+                g = max(0.0, math.cos(math.pi / 2 * (z - mid) / max(lm["armpit"] + 2.0 - mid, 1.0)))
+        return BICEPS_FRONT * 2 * hy_a * g
+
     for i, z in enumerate(zs):
         if z >= z_head:
             if z > lm["H"]:
@@ -327,6 +345,8 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
                     # merged torso+shoulder row: torso keeps armpit width, rest is deltoid
                     x_in = hx_torso_ap - 3.0
                     yc_a, hy_a = arm_yc_hy(lm, z)      # deltoid: centre and depth from the side photo
+                    ext = front_ext(z, hy_a)           # front deltoid (male: held up to the shoulder)
+                    yc_a -= ext / 2; hy_a += ext / 2
                     inside |= superellipse_inside(X, Y, (x_in + hx) / 2, yc_a,
                                                   (hx - x_in) / 2, min(hy_a * 1.05, hy), 2.0)
                     hx = hx_torso_ap
@@ -345,6 +365,10 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             k = np.interp(t, [0, 0.45, 0.75, 1.0], [1.0, 1.0, 1.15, 1.45])
             hxa = (x1 - x0) / 2
             yc_a, hya = arm_yc_hy(lm, z)            # centre and depth from the side photo (wider to the shoulder)
+            # biceps: the side-photo front edge is the shadow line where the arm overlaps the chest, a bit behind
+            # the front of the biceps / front deltoid. Push the front out (front_ext)
+            ext = front_ext(z, hya)
+            yc_a -= ext / 2; hya += ext / 2
             # never thinner than the width-based estimate: the side-photo edges run inside the forearm (hip and
             # hand edges nearby), which left the forearm and wrist too thin
             hya = max(hya, hxa * cos_al * k)

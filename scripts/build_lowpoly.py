@@ -922,12 +922,41 @@ if _ze:
            + [f for f in _zt if f.is_valid])
     bmesh.ops.join_triangles(bm, faces=[f for f in set(_zt) if f.is_valid], angle_face_threshold=math.radians(30),
                              angle_shape_threshold=math.radians(45))
+# contact walls only 2 x PIT_CONTACT apart can still cross where their triangulations differ: nudge the verts of
+# crossing faces in the slit apart (arm side +x, torso side -x), 1 mm a step
+n_sep = 0
+if len(_PZ):
+    for _ in range(6):
+        def _sep_zone(co):          # around the contact line, incl. the slit's front/back ends
+            return (_PZ[0] * 0.01 <= co.z <= PIT_TOP * 0.01 + 0.02 and co.x > 1e-4
+                    and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < 0.05)
+        bm.faces.ensure_lookup_table()
+        _t = BVHTree.FromBMesh(bm)
+        _bad = set()
+        for _i, _j in _t.overlap(_t):
+            fi, fj = bm.faces[_i], bm.faces[_j]
+            near = _sep_zone(fi.calc_center_median()) or _sep_zone(fj.calc_center_median())
+            if _i < _j and near and not (set(fi.verts) & set(fj.verts)):
+                _bad |= set(fi.verts) | set(fj.verts)
+        if not _bad:
+            break
+        # unfold (smooth toward the neighbours: folds on one side of the slit, e.g. where the torso wall turns
+        # round the slit's end) and nudge apart across the contact line
+        _np = {v: v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges), 0.5)
+               for v in _bad if not v.is_boundary}
+        for v, q in _np.items():
+            xs_ = x_sep(min(q.z, PIT_TOP * 0.01))
+            q.x += 0.001 if q.x > xs_ else -0.001
+            v.co = q
+        n_sep += len(_bad)
+    print("armpit contact separation: %d vert moves" % n_sep, flush=True)
 print("armpit contact: %d slit verts moved onto the arm/torso line (z %.1f-%.1f), %d arm verts smoothed at the "
       "slit ends, %d zipper triangles beautified" % (n_ct, lm.get("pit_contact", lm["armpit"]), PIT_TOP, n_es, len(_zs)),
       flush=True)
 print("arm tube: %d tube + %d cap rings x %d, tube top %.2f, cap phi %.0f-%.0f deg, hole %d verts, join %d faces" %
       (n_r + 1, K, ARM_SEGS, S_TOP / L_arm, math.degrees(pm.min()), math.degrees(pm.max()), len(top_loop), nfaces), flush=True)
 arm_loop_verts = set(rings[0])
+
 
 # ---- 4. hand (left hand on +X), subdivided cage
 hbm, wrist_loop = hand_build.build_hand(hands, lm["hand_len"], sex)
