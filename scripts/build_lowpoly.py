@@ -492,6 +492,8 @@ JOIN_RINGS = 3           # edge rings either side of the cap/body join that are 
 JOIN_ITERS = 12          # relax iterations (each snapped back onto the hull)
 PIT_SLIT = 0.02         # m, arm/torso slit width cut in the hull (build_hull PIT_SLIT), closed to PIT_CONTACT here
 PIT_EDGE_FADE = 0.018   # m, the contact move fades out over this distance across the slit's front/back edges
+PIT_VAULT_SHARP = 0.8     # armpit vault front: verts whose face normals stray this far from their mean are smoothed
+PIT_VAULT_SMOOTH = 4      # smoothing passes there
 PIT_END_SMOOTH = 4       # smoothing passes for the arm verts along the slit's front/back ends
 PIT_CONTACT = 0.002     # m, arm and torso surfaces in the slit end up this far from the separation line
 PIT_SINK = 0.002        # free relax in the armpit untangle may sink at most this far below the hull (m)
@@ -911,6 +913,35 @@ if len(_PZ):
         for v, q in _np.items():
             v.co = q
     n_es = len(_es)
+# the front of the armpit vault (where the closed slit's front end meets its top) can fold into a sharp V notch:
+# find the sharp verts there (face normals far from their mean) and smooth them with one ring of neighbours;
+# verts off the contact walls go back onto the hull
+n_vs = 0
+if len(_PZ):
+    bm.normal_update()
+    def _vault_front(co):
+        return (PIT_TOP * 0.01 - 0.06 < co.z < PIT_TOP * 0.01 + 0.01 and co.x > 1e-4
+                and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < 0.03 and co.y < arm_c(co.z))
+    def _sharp(v):
+        fn = [f.normal for f in v.link_faces]
+        if not fn:
+            return False
+        avg = sum(fn, Vector())
+        return avg.length > 1e-9 and min(n.dot(avg.normalized()) for n in fn) < PIT_VAULT_SHARP
+    _sv = {v for v in bm.verts if not v.is_boundary and _vault_front(v.co) and _sharp(v)}
+    _vs = [v for v in _sv | {e.other_vert(v) for v in _sv for e in v.link_edges} if not v.is_boundary]
+    for _ in range(PIT_VAULT_SMOOTH):
+        _np = {}
+        for v in _vs:
+            q = v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges), 0.5)
+            if abs(q.x - x_sep(min(q.z, PIT_TOP * 0.01))) > 0.012:
+                hit = bvh.find_nearest(q)[0]
+                q = hit if hit is not None else q
+            _np[v] = q
+        for v, q in _np.items():
+            v.co = q
+    n_vs = len(_vs)
+    print("armpit vault front: %d sharp verts, %d smoothed" % (len(_sv), n_vs), flush=True)
 # the zipper leaves long thin triangles where it runs down the front/back edges of the slit: flip their shared
 # edges toward better shapes (no new connections: only diagonals between triangles that already touch) and
 # pair them back into quads
