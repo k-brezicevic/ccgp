@@ -45,6 +45,63 @@ def largest_run(row):
     return max(rr, key=lambda ab: ab[1] - ab[0])
 
 
+def arm_side_profile(sex, lm):
+    """Arm front/back edges in the side photo, [[z, y_front, y_back], ...] bottom-up, wrist to shoulder (cm).
+    The arm overlaps the torso in the side view, so its edges are luminance edges inside the silhouette: started
+    just below the armpit (front edge near the body's mid-depth, back edge the strongest dark-to-light edge
+    behind it), then followed up and down with a limited jump per step, and smoothed."""
+    rv = C.RefView(sex, "side")
+    ref = iu.load_rgb(os.path.join(C.REF, sex, "side.png"))
+    L = iu.box_blur(ref.mean(2).astype(np.float32), 2)
+    gx = np.zeros_like(L); gx[:, 1:-1] = (L[:, 2:] - L[:, :-2]) / 2
+
+    def edges(z, sign, lo, hi):
+        r = int(round(rv.row_of_z(z)))
+        c_lo, c_hi = int(rv.col_of_u(lo)), int(rv.col_of_u(hi))
+        seg = gx[r, c_lo:c_hi] * sign
+        return [(rv.u_of_col(c_lo + i), float(seg[i])) for i in range(2, len(seg) - 2)
+                if seg[i] > 0.008 and seg[i] == seg[i - 2:i + 3].max()]
+
+    def sil(z):
+        cols = np.nonzero(rv.mask[int(round(rv.row_of_z(z)))])[0]
+        return rv.u_of_col(cols[0]), rv.u_of_col(cols[-1])
+    z0 = lm["armpit"] - 3
+    s0, s1 = sil(z0)
+    fr = min(edges(z0, 1, s0 + 2, s1 - 4), key=lambda e: abs(e[0] - lm["arm_y"]) - 5 * e[1])[0]
+    bk = max(edges(z0, -1, fr + 5, s1 - 0.5), key=lambda e: e[1])[0]
+    res = {z0: (fr, bk)}
+    for direction in (1, -1):
+        f, b, z = fr, bk, z0
+        while True:
+            z += direction * R
+            if z > lm["shoulder"][1] + 2 or z < lm["wrist"][1]:
+                break
+            s0, s1 = sil(z)
+            ef = edges(z, 1, max(s0 + 1, f - 1.5), f + 1.5)
+            eb = edges(z, -1, b - 1.5, min(s1 - 0.3, b + 1.5))
+            if ef:
+                f = max(ef, key=lambda e: e[1] - 0.02 * abs(e[0] - f))[0]
+            if eb:
+                b = max(eb, key=lambda e: e[1] - 0.02 * abs(e[0] - b))[0]
+            res[z] = (max(f, s0), min(b, s1))
+    zq = sorted(res)
+    k = np.ones(7) / 7
+    Fs = np.convolve(np.pad([res[z][0] for z in zq], 3, mode="edge"), k, "valid")
+    Bs = np.convolve(np.pad([res[z][1] for z in zq], 3, mode="edge"), k, "valid")
+    out = [[float(z), float(a), float(b)] for z, a, b in zip(zq, Fs, Bs)]
+    print("arm side profile: centre %.1f -> %.1f, depth %.1f -> %.1f cm (wrist -> shoulder)" %
+          ((out[0][1] + out[0][2]) / 2, (out[-1][1] + out[-1][2]) / 2, out[0][2] - out[0][1],
+           max(b - a for _, a, b in out)), flush=True)
+    return out
+
+
+def arm_yc_hy(lm, z):
+    """arm centre y and half depth (cm) at height z from the side-photo profile (ends held)"""
+    A = np.array(lm["arm_side"])
+    f, b = np.interp(z, A[:, 0], A[:, 1]), np.interp(z, A[:, 0], A[:, 2])
+    return float((f + b) / 2), float((b - f) / 2)
+
+
 def armpit_crease(sex, F, z_armpit):
     """Arm/torso separation line in the front photo, [[z, u], ...] bottom-up (u = |x| cm, both sides averaged).
     From a few cm below the armpit the open photo gap is followed up to its top; above it the arm lies against
@@ -194,6 +251,8 @@ def analyse(sex):
               wrist=[float(wrist[0]), float(wrist[1])], shoulder=[float(shoulder[0]), float(shoulder[1])],
               arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
               front_scale=F.s, side_scale=S.s, front_cx=F.cx, side_cx=S.cx)
+    lm["arm_side"] = arm_side_profile(sex, lm)
+    lm["shoulder_y"] = arm_yc_hy(lm, z_sh)[0]
     # wrist width (front) for the hand builder
     i_w = int(np.argmin(np.abs(zs - wrist[1])))
     if i_w in arm:
@@ -212,8 +271,7 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     # torso half-width just below the armpit and arm size there, for the merged shoulder rows
     i_ap = int(np.argmin(np.abs(zs - lm["armpit"])))
     hx_torso_ap = xs[C.runs_1d(Fp[i_ap - 2])[0][1] - 1] + R / 2
-    ax0, ax1 = arm[i_ap]
-    hy_delt = (ax1 - ax0) / 2 * cos_al * 1.05
+    hy_delt = arm_yc_hy(lm, lm["armpit"])[1] * 1.05   # arm half depth at the armpit (side photo)
     # forearm half-width (cm, hand-width direction) from the hand photo, a little above the wrist crease
     hw_fore = 0.0
     hp = os.path.join(C.WORK, "hands.json")
@@ -265,8 +323,9 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
                 if lm["armpit"] < z < lm["neck"] and hx > hx_torso_ap:
                     # merged torso+shoulder row: torso keeps armpit width, rest is deltoid
                     x_in = hx_torso_ap - 3.0
-                    inside |= superellipse_inside(X, Y, (x_in + hx) / 2, lm["arm_y"],
-                                                  (hx - x_in) / 2, min(hy_delt, hy), 2.0)
+                    yc_a, hy_a = arm_yc_hy(lm, z)      # deltoid: centre and depth from the side photo
+                    inside |= superellipse_inside(X, Y, (x_in + hx) / 2, yc_a,
+                                                  (hx - x_in) / 2, min(hy_a * 1.05, hy), 2.0)
                     hx = hx_torso_ap
                 inside |= superellipse_inside(X, Y, 0.0, yc, hx, hy, p)
         else:
@@ -282,11 +341,11 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             t = np.clip((z_sh - z) / max(z_sh - z_w, 1), 0, 1)
             k = np.interp(t, [0, 0.45, 0.75, 1.0], [1.0, 1.0, 1.15, 1.45])
             hxa = (x1 - x0) / 2
-            hya = hxa * cos_al * k
+            yc_a, hya = arm_yc_hy(lm, z)            # centre and depth from the side photo (wider to the shoulder)
             if hw_fore > 0:   # lower forearm: ease the hand-width depth toward the hand photo's forearm width
                 ramp = float(np.clip((t - 0.55) / 0.3, 0, 1))
                 hya = max(hya, hw_fore * ramp + hya * (1 - ramp))
-            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, lm["arm_y"], hxa, hya, 2.0)
+            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, yc_a, hxa, hya, 2.0)
         vox[:, :, i] = inside
     # mirror to full width, smooth the body volume (rounds section transitions), add crisp features
     orig = np.concatenate([vox[::-1], vox], axis=0)
@@ -383,7 +442,7 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             if hy_s < R:
                 continue
             gx0, gx1 = xs_ - PIT_SLIT / 2, xs_ + PIT_SLIT / 2
-            ysel = np.abs(ys - lm["arm_y"]) <= hy_s
+            ysel = np.abs(ys - arm_yc_hy(lm, z)[0]) <= hy_s
         cs = np.nonzero((xs > gx0) & (xs < gx1))[0]
         for c in cs:
             for xi in (nxh + c, nxh - 1 - c):

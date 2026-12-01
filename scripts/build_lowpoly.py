@@ -487,6 +487,7 @@ MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
 ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of wrist->shoulder)
 ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
 NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
+J_LIFT = 0.01           # m, shoulder joint lifted this far above the slit top
 PIT_SLIT = 0.02         # m, arm/torso slit width cut in the hull (build_hull PIT_SLIT), closed to PIT_CONTACT here
 PIT_EDGE_FADE = 0.018   # m, the contact move fades out over this distance across the slit's front/back edges
 PIT_END_SMOOTH = 4       # smoothing passes for the arm verts along the slit's front/back ends
@@ -506,10 +507,16 @@ ARM_STEP = 0.022
 Wa = Vector((0, -1, 0))
 def vdir(N):                                    # second in-plane axis (dorsal/outward), consistent with the hand
     return Wa.cross(-N).normalized()
-sh_pt = Vector((lm["shoulder"][0], lm["arm_y"], lm["shoulder"][1])) * 0.01
+_AS = np.array(lm.get("arm_side", [[0.0, lm["arm_y"], lm["arm_y"]]]))
+def arm_c(z):
+    # arm centre y (m) at height z (m), from the side photo (build_hull arm_side); the arm sits further back
+    # toward the shoulder than at the wrist
+    return float(np.interp(z * 100, _AS[:, 0], (_AS[:, 1] + _AS[:, 2]) / 2)) * 0.01
+sh_pt = Vector((lm["shoulder"][0], lm.get("shoulder_y", lm["arm_y"]), lm["shoulder"][1])) * 0.01
 L_arm = (sh_pt - wrist).dot(d)
 def section(c, N, rmax=0.08):
     """ARM_SEGS hull points around c in the plane with normal N (re-centred twice). Returns (pts, centre, ok)."""
+    c = Vector((c.x, arm_c(c.z), c.z))         # start from the arm's own depth centre at this height
     u, w = Wa, vdir(N)
     ok = True
     for _ in range(2):
@@ -556,6 +563,10 @@ PIT_TOP = lm.get("pit_top", lm["armpit"])
 def x_sep(z):
     # arm/torso separation line (m), from the hull's pit_line: the photo gap, then the contact crease
     return float(np.interp(z * 100, _PZ, _PU)) * 0.01
+def slit_hy(z):
+    # slit half depth (m) at height z: full below the armpit row, tapering to 0 at PIT_TOP (as cut in the hull)
+    t_ = (z * 100 - lm["armpit"]) / max(PIT_TOP - lm["armpit"], 1e-6)
+    return lm.get("pit_hy", 5.0) * math.sqrt(max(0.0, 1 - max(t_, 0.0) ** 2)) * 0.01 if t_ < 1 else 0.0
 def x_torso(z):
     zc = int(round(z * 100))
     if zc not in _xt:
@@ -574,7 +585,14 @@ n_r = max(3, int(round((S_TOP - MARGIN) / ARM_STEP)))
 ring_pts = [section(wrist + d * (MARGIN + (S_TOP - MARGIN) * i / n_r), d)[0] for i in range(n_r + 1)]
 # --- shoulder cap: rings sampled by rays from the shoulder joint J (the shoulder is star-shaped about J, unlike
 # about a ring centre near the armpit). Polar angle phi from the down-arm direction, azimuth = the tube's own.
-J = sh_pt
+J = sh_pt.copy()
+# the cap rays need J clear of the armpit slit, which reaches up to about the estimated joint height beside it
+# (rays from inside / next to the slit hit its walls at once). Lift J just above the slit top if needed.
+# (walking J away from the nearest surface instead left a flat shelf on top of the male cap)
+if len(_PZ) and J.z < PIT_TOP * 0.01 + J_LIFT:
+    J.z = PIT_TOP * 0.01 + J_LIFT
+print("shoulder joint: moved %.1f cm to %.1f cm clearance" % ((J - sh_pt).length * 100,
+      (J - bvh.find_nearest(J)[0]).length * 100), flush=True)
 def sph_dir(phi, th):
     return (-d) * math.cos(phi) + (u_ * math.cos(th) + w_ * math.sin(th)) * math.sin(phi)
 def sph_of(p_):
@@ -584,36 +602,48 @@ top = [sph_of(p_) for p_ in ring_pts[-1]]
 # armpit point: torso edge just below the armpit, at the arm's depth. The cap stops ARMPIT_KEEP short of it so the
 # join does not crowd into the tight armpit hollow (folded slivers there on the male).
 x_ap = x_sep(PIT_TOP * 0.01) if len(_PZ) else x_torso(lm["armpit"] * 0.01 - 0.01)
-A_pit = Vector((x_ap, lm["arm_y"] * 0.01, PIT_TOP * 0.01))
+A_pit = Vector((x_ap, arm_c(PIT_TOP * 0.01), PIT_TOP * 0.01))
 phi_max = []
 for phi0, th, r0 in top:
     phi, prev, last = phi0, r0, phi0
+    why = "max"
     while phi < math.radians(CAP_PHI_MAX):
         phi += math.radians(2.0)
         hit = bvh.ray_cast(J, sph_dir(phi, th), 0.3)[0]
         if hit is None:
-            break
+            why = "miss"; break
         dist = (hit - J).length
         if dist > 1.35 * prev:                                   # jumped onto the chest/back: cap ends
-            break
-        if hit.z < PIT_TOP * 0.01 and hit.x < x_torso(hit.z) + 0.012:   # torso side wall below the armpit
-            break
+            why = "jump"; break
+        # torso side wall: below the armpit row everywhere; above it only inside the slit's depth (the back of the
+        # shoulder is not torso wall: stopping there left a ledge at the back of the cap)
+        in_wall = hit.z * 100 < lm["armpit"] or (hit.z < PIT_TOP * 0.01 and
+                                                  abs(hit.y - arm_c(hit.z)) < slit_hy(hit.z) + 0.01)
+        if in_wall and hit.x < x_torso(hit.z) + 0.012:
+            why = "torso"; break
         if hit.x < J.x * 0.55:                                   # heading over the trapezius toward the neck
-            break
-        if (hit - A_pit).length < ARMPIT_KEEP:                  # keep clear of the armpit hollow
-            break
+            why = "neck"; break
+        if ((hit - A_pit).length < ARMPIT_KEEP                   # keep clear of the armpit hollow (only the
+                and abs(hit.y - arm_c(hit.z)) < slit_hy(min(hit.z, PIT_TOP * 0.01 - 0.01)) + 0.02):  # pit side)
+            why = "pit"; break
         prev, last = dist, phi
+    if NOSE_DEBUG_ARM:
+        print("  CAPCOL th %4.0f phi0 %4.0f stop %4.0f (%s) r0 %.1f" % (math.degrees(th), math.degrees(phi0),
+              math.degrees(last), why, r0 * 100), flush=True)
     phi_max.append(max(phi0 + math.radians(6), last - math.radians(3)))
 pm = np.array(phi_max)
 for _ in range(2):                                               # smooth the cap outline around the arm
     pm = (np.roll(pm, 1) + 2 * pm + np.roll(pm, -1)) / 4
 arc = np.mean([(pm[k] - top[k][0]) * top[k][2] for k in range(ARM_SEGS)])
+n_cap_miss = 0
 K = max(2, int(round(arc / ARM_STEP)))
 for j in range(1, K + 1):
     pts = []
     for k, (phi0, th, r0) in enumerate(top):
         phi = phi0 + (pm[k] - phi0) * j / K
         hit = bvh.ray_cast(J, sph_dir(phi, th), 0.3)[0]
+        if hit is None:
+            n_cap_miss += 1
         pts.append(hit if hit is not None else J + sph_dir(phi, th) * r0)
     ring_pts.append(pts)
 if NOSE_DEBUG_ARM:
@@ -663,7 +693,8 @@ def phi_lim(th):
 # --- remove the body's arm + deltoid faces (everything the tube and cap replace)
 def replaced(co):
     q = co - wrist; s_ = q.dot(d)
-    if s_ < S_TOP and (q - d * s_).length < 0.08 and co.x > x_torso(co.z) + 0.004:
+    qa = q - Vector((0.0, arm_c(co.z) - wrist.y, 0.0))     # radial distance from the arm's own centre line
+    if s_ < S_TOP and (qa - d * s_).length < 0.08 and co.x > x_torso(co.z) + 0.004:
         return True
     phi, th, r_ = sph_of(co)
     return r_ < 0.3 and s_ >= S_TOP - 0.01 and phi < phi_lim(th) and co.x > x_torso(co.z) + 0.004
@@ -697,7 +728,7 @@ def boundary_cycles(verts):
 ring_set = {v for r_ in rings for v in r_}
 hole_v = [v for v in bm.verts if v.is_boundary and v.co.x > 1e-4 and v not in ring_set]
 cyc_all = boundary_cycles(hole_v)
-print("shoulder hole cycles:", [len(c_) for c_ in cyc_all], flush=True)
+print("shoulder hole cycles:", [len(c_) for c_ in cyc_all], "cap ray misses", n_cap_miss, flush=True)
 top_loop = max(cyc_all, key=len)
 # --- zipper the cap's last ring to the hole, both ordered by azimuth around the arm axis through J
 def az(v):
@@ -760,14 +791,10 @@ for _ in range(12):
 # untangle: faces near the join that point into the body (folded zipper slivers) get their verts relaxed.
 # Not inside the arm/torso slit: there the nearest hull surface is often the opposite wall and the vault over the
 # slit top is a deliberate U-turn (it closes to a contact crease below).
-def slit_hy(z):
-    # slit half depth (m) at height z: full below the armpit row, tapering to 0 at PIT_TOP (as cut in the hull)
-    t_ = (z * 100 - lm["armpit"]) / max(PIT_TOP - lm["armpit"], 1e-6)
-    return lm.get("pit_hy", 5.0) * math.sqrt(max(0.0, 1 - max(t_, 0.0) ** 2)) * 0.01 if t_ < 1 else 0.0
 def in_slit(co):
     return (len(_PZ) and _PZ[0] * 0.01 <= co.z <= PIT_TOP * 0.01 + 0.012
             and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < PIT_SLIT / 2 + 0.008
-            and (co.z * 100 < lm["armpit"] or abs(co.y - lm["arm_y"] * 0.01) < slit_hy(co.z) + 0.015))
+            and (co.z * 100 < lm["armpit"] or abs(co.y - arm_c(co.z)) < slit_hy(co.z) + 0.015))
 zone = {v for v in band if not in_slit(v.co)}
 zone |= {e.other_vert(v) for v in zone for e in v.link_edges if not in_slit(e.other_vert(v).co)}
 def folded():
@@ -848,7 +875,7 @@ if len(_PZ):
         # inside the slit's depth (tapering like the cut) fully; across its front/back edges the move fades out
         # over PIT_EDGE_FADE (a hard cut-off left a 1 cm step between the moved wall and the body surface next to
         # the edge: folded triangles there).
-        hy_s, dy = slit_hy(v.co.z), abs(v.co.y - lm["arm_y"] * 0.01)
+        hy_s, dy = slit_hy(v.co.z), abs(v.co.y - arm_c(v.co.z))
         if dy > hy_s + PIT_EDGE_FADE - 0.003:
             continue
         ty = min(max((hy_s + PIT_EDGE_FADE - 0.003 - dy) / PIT_EDGE_FADE, 0.0), 1.0)
@@ -873,7 +900,7 @@ if len(_PZ):
             return False
         if abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) > 0.03:
             return False
-        dy = abs(co.y - lm["arm_y"] * 0.01) - slit_hy(co.z)
+        dy = abs(co.y - arm_c(co.z)) - slit_hy(co.z)
         return -0.015 < dy < 0.02
     _es = [v for v in _ring_v if v.is_valid and _end_zone(v.co)]
     for _ in range(PIT_END_SMOOTH):
