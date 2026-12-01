@@ -913,15 +913,16 @@ if len(_PZ):
         for v, q in _np.items():
             v.co = q
     n_es = len(_es)
-# the front of the armpit vault (where the closed slit's front end meets its top) can fold into a sharp V notch:
-# find the sharp verts there (face normals far from their mean) and smooth them with one ring of neighbours;
+# the armpit vault and the slit's front/back ends can fold into sharp notches / bumps (V notch at the front of
+# the vault, bumps on the arm behind the armpit): find the sharp verts there (face normals far from their mean) and smooth them with one ring of neighbours;
 # verts off the contact walls go back onto the hull
 n_vs = 0
 if len(_PZ):
     bm.normal_update()
-    def _vault_front(co):
-        return (PIT_TOP * 0.01 - 0.06 < co.z < PIT_TOP * 0.01 + 0.01 and co.x > 1e-4
-                and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < 0.03 and co.y < arm_c(co.z))
+    def _vault_front(co):           # the vault and the slit's front/back ends, down to below the contact
+        z_lo = min(PIT_TOP * 0.01 - 0.06, lm.get("pit_contact", lm["armpit"]) * 0.01 - 0.03)
+        return (z_lo < co.z < PIT_TOP * 0.01 + 0.01 and co.x > 1e-4
+                and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < 0.04)
     def _sharp(v):
         fn = [f.normal for f in v.link_faces]
         if not fn:
