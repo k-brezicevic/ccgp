@@ -12,6 +12,9 @@ import imgutil as iu
 import head
 
 R = 0.5  # voxel size, cm
+PIT_BELOW = 6.0          # cm below the armpit row where the arm/torso line starts (in the open photo gap)
+PIT_CREASE_DEPTH = 0.06  # contact crease followed while it is this much darker than the skin either side
+PIT_SLIT = 2.0           # cm, width of the arm/torso slit cut through the merged rows (closed to contact in low-poly)
 GAP_FILLET = 5.0   # cm, radius rounding the inner-thigh corners of the leg gap cut through the joined pelvis rows
 BULGE_W, BULGE_D, BULGE_PAD, BULGE_H = 4.5, 2.5, 0.2, 8.0   # male bulge: half-width, recess toward its sides, front pad, max height above the crotch (cm)
 
@@ -40,6 +43,64 @@ def largest_run(row):
     if not rr:
         return None
     return max(rr, key=lambda ab: ab[1] - ab[0])
+
+
+def armpit_crease(sex, F, z_armpit):
+    """Arm/torso separation line in the front photo, [[z, u], ...] bottom-up (u = |x| cm, both sides averaged).
+    From a few cm below the armpit the open photo gap is followed up to its top; above it the arm lies against
+    the chest and the boundary is the dark contact crease (and the shadowed strip just above the gap), followed
+    as a local luminance minimum until it fades (PIT_CREASE_DEPTH). The top is where arm and torso really meet.
+    Also returns the height where the contact starts (top of the open gap)."""
+    ref = iu.load_rgb(os.path.join(C.REF, sex, "front.png"))
+    bg = ref[5:40, 5:40].reshape(-1, 3).mean(0)
+    dist = np.abs(ref - bg).sum(2)
+    lum = ref.mean(2)
+    c0 = int(round(F.col_of_u(0.0)))
+    hw, nb = max(3, int(round(0.6 / F.s))), max(4, int(round(1.5 / F.s)))
+    lines, contact = [], []
+    for side in (1, -1):
+        r = int(round(F.row_of_z(z_armpit - PIT_BELOW)))
+        c = c0
+        while F.mask[r, c]:                         # out of the torso to the gap
+            c += side
+        g0 = c
+        while not F.mask[r, c]:
+            c += side
+        c = (g0 + c) // 2
+        pts = []
+        while True:                                 # the open gap (mask background: really see-through)
+            r -= 1
+            free = [k for k in range(c - 2 * hw, c + 2 * hw + 1) if not F.mask[r, k]]
+            if not free:
+                break
+            k0 = min(free, key=lambda k: abs(k - c))   # centre of the background run nearest to the line
+            a_, b_ = k0, k0
+            while not F.mask[r, a_ - 1]:
+                a_ -= 1
+            while not F.mask[r, b_ + 1]:
+                b_ += 1
+            if b_ - a_ > 40 / F.s:                      # ran out past the arm into the open background
+                break
+            c = (a_ + b_) // 2
+            pts.append((F.z_of_row(r), abs(F.u_of_col(c))))
+        n_gap = len(pts)
+        while True:                                 # the contact crease: local luminance minimum
+            best = min(range(c - hw, c + hw + 1), key=lambda k: lum[r, k])
+            side_l = min(lum[r, best - nb:best - nb + 3].mean(), lum[r, best + nb - 2:best + nb + 1].mean())
+            if side_l - lum[r, best] < PIT_CREASE_DEPTH:
+                break
+            c = best
+            pts.append((F.z_of_row(r), abs(F.u_of_col(c))))
+            r -= 1
+        lines.append(np.array(pts))
+        contact.append(pts[n_gap - 1][0] if n_gap else z_armpit)
+    top = min(l_[-1, 0] for l_ in lines)            # symmetric body: the lower of the two tops
+    zq = np.arange(z_armpit - PIT_BELOW, top + 1e-6, R)
+    u = np.mean([np.interp(zq, l_[:, 0], l_[:, 1]) for l_ in lines], axis=0)
+    z_contact = float(min(np.mean(contact), top))
+    print("armpit crease: gap/contact line z %.1f -> %.1f (armpit row %.1f, contact from %.1f), u %.1f -> %.1f" %
+          (zq[0], top, z_armpit, z_contact, u[0], u[-1]), flush=True)
+    return [[float(a), float(b)] for a, b in zip(zq, u)], z_contact
 
 
 def analyse(sex):
@@ -126,7 +187,9 @@ def analyse(sex):
     i_neck = sel[np.argmin(cw[sel])]
     z_neck = zs[i_neck]
 
+    pit_line, z_contact = armpit_crease(sex, F, z_armpit)
     lm = dict(sex=sex, H=H, crotch=float(z_crotch), thigh_join=z_join, armpit=float(z_armpit),
+              pit_top=float(pit_line[-1][0]), pit_contact=z_contact, pit_line=pit_line,
               neck=float(z_neck), fingertip=[float(tip[0]), float(z_tip)],
               wrist=[float(wrist[0]), float(wrist[1])], shoulder=[float(shoulder[0]), float(shoulder[1])],
               arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
@@ -295,6 +358,39 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
                         extra = GAP_FILLET - math.sqrt(GAP_FILLET ** 2 - (GAP_FILLET - dy) ** 2)
                         nc = int(np.ceil((hg + extra) / R))
                         full[nxh - nc:nxh + nc, jy, i] = False
+    # armpit: the per-row sections fuse arm and torso above the last row where the photo shows them apart (the
+    # deltoid block overlaps the torso, and the blur closes the narrow top of the gap). In the photo the arm lies
+    # against the chest up to the top of the contact crease. Cut them apart along the arm/torso line (pit_line):
+    # below the armpit row the photo gap at full depth, above it a PIT_SLIT slit through the arm's depth only,
+    # tapering to nothing at the crease top (the armpit vault). The low-poly closes the slit to contact.
+    zl = np.array([p_[0] for p_ in lm["pit_line"]]); ul = np.array([p_[1] for p_ in lm["pit_line"]])
+    z_top = lm["pit_top"]
+    n_slit = 0
+    for i, z in enumerate(zs):
+        if not (zl[0] <= z <= z_top):
+            continue
+        xs_ = float(np.interp(z, zl, ul))
+        if z <= lm["armpit"]:
+            # open gap: from the torso edge to the arm (photo), at least the slit width, all depths
+            rr = C.runs_1d(Fp[i])
+            gx0 = xs[rr[0][1] - 1] + R / 2 if rr and rr[0][0] == 0 else xs_ - PIT_SLIT / 2
+            gx1 = xs[rr[1][0]] - R / 2 if len(rr) > 1 else xs_ + PIT_SLIT / 2
+            gx0, gx1 = min(gx0, xs_ - PIT_SLIT / 2), max(gx1, xs_ + PIT_SLIT / 2)
+            ysel = np.ones(len(ys), dtype=bool)
+        else:
+            t = (z - lm["armpit"]) / max(z_top - lm["armpit"], 1e-6)
+            hy_s = hy_delt * math.sqrt(max(0.0, 1 - t * t))
+            if hy_s < R:
+                continue
+            gx0, gx1 = xs_ - PIT_SLIT / 2, xs_ + PIT_SLIT / 2
+            ysel = np.abs(ys - lm["arm_y"]) <= hy_s
+        cs = np.nonzero((xs > gx0) & (xs < gx1))[0]
+        for c in cs:
+            for xi in (nxh + c, nxh - 1 - c):
+                full[xi, ysel, i] = False
+        n_slit += 1
+    lm["pit_hy"] = float(hy_delt)                  # slit half depth at the armpit row (tapers to 0 at pit_top)
+    print("armpit slit: %d rows, z %.1f -> %.1f, half depth %.1f cm" % (n_slit, zl[0], z_top, hy_delt), flush=True)
     # head: a gentler volume blur (r=2) instead of none - removes the slice-to-slice ripples / dips of the
     # per-height sections. Profile (fit_profile) and width (fit_width) are restored on the hull afterwards,
     # and nose/lip/chin feature voxels are added after this step, so they stay sharp.

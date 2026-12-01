@@ -13,18 +13,20 @@ for s in $SEXES; do
   ok=0
   best=""
   # QuadriFlow layouts vary a lot by seed: build each seed, keep the one with the fewest remaining armpit-join
-  # folds (stop early at zero)
-  for seed in 0 2 3 4 5 6 7 8; do
+  # folds and self-intersections (score = folds + 3 x self-intersections; stop early at zero)
+  for seed in 0 2 3 4 5 6 7 8 9 10 11 12; do
     log=$(QF_SEED=$seed timeout 150 "$B" -b work/${s}_hull.blend --factory-startup -P scripts/build_lowpoly.py -- $s ${!q} 2>&1)
     echo "$log" | grep -qE "non-manifold-edges=0" || { echo "== $s: seed $seed failed/non-manifold"; continue; }
     [ output/${s}_base.blend -nt work/${s}_hull.blend ] || continue
     folds=$(echo "$log" | sed -n 's/.*shoulder join folds: [0-9]* -> \([0-9]*\).*/\1/p')
-    echo "== $s: seed $seed folds $folds $(echo "$log" | grep -oE 'tris=[0-9]+')"
-    if [ -z "$best" ] || [ "$folds" -lt "$best" ]; then
-      best=$folds; cp output/${s}_base.blend work/_best_${s}.blend; cp output/${s}_base.fbx work/_best_${s}.fbx; ok=1
+    selfx=$(echo "$log" | sed -n 's/.*self-intersections=\([0-9]*\).*/\1/p')
+    score=$(( ${folds:-99} + 3 * ${selfx:-99} ))
+    echo "== $s: seed $seed folds $folds self-intersections $selfx $(echo "$log" | grep -oE 'tris=[0-9]+')"
+    if [ -z "$best" ] || [ "$score" -lt "$best" ]; then
+      best=$score; cp output/${s}_base.blend work/_best_${s}.blend; cp output/${s}_base.fbx work/_best_${s}.fbx; ok=1
       echo "$log" | grep -E "STATS" > work/_best_${s}.txt
     fi
-    [ "$folds" = 0 ] && break
+    [ "$score" = 0 ] && break
   done
   if [ $ok = 1 ]; then
     cp work/_best_${s}.blend output/${s}_base.blend; cp work/_best_${s}.fbx output/${s}_base.fbx; cat work/_best_${s}.txt

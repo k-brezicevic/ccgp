@@ -80,9 +80,12 @@ def half_piece(name, zmin=None, zmax=None):
 # ---- 1-2. half body (below the neck split) and half head, each QuadriFlow'd with open boundaries
 body = half_piece(f"{sex}_base", zmax=Z_HEAD - NECK_GAP)
 headob = half_piece("head_tmp", zmin=Z_HEAD)
-for ob, q in ((body, HALF_QUADS), (headob, HEAD_QUADS)):
+# the head has its own seed (QF_HEAD_SEED, default = the body seed): its layout varies by seed too (some leave
+# small self-intersections at the brow), independent of the body's
+HEAD_SEED = int(os.environ.get("QF_HEAD_SEED", SEED))
+for ob, q, sd in ((body, HALF_QUADS, SEED), (headob, HEAD_QUADS, HEAD_SEED)):
     r = op_on(ob, bpy.ops.object.quadriflow_remesh, target_faces=q, use_mesh_symmetry=False,
-              use_preserve_sharp=False, use_preserve_boundary=True, smooth_normals=False, mode="FACES", seed=SEED)
+              use_preserve_sharp=False, use_preserve_boundary=True, smooth_normals=False, mode="FACES", seed=sd)
     print("quadriflow", ob.name, r, len(ob.data.polygons), flush=True)
 
 # ---- 2b. head: profile, mouth, eyes, ears
@@ -167,6 +170,66 @@ bmesh.ops.bisect_plane(hb, geom=hb.verts[:] + hb.edges[:] + hb.faces[:], dist=1e
                        plane_co=(0, 0, 0), plane_no=(1, 0, 0), clear_inner=True)
 bmesh.ops.remove_doubles(hb, verts=[v for v in hb.verts if abs(v.co.x) < 1e-5], dist=4e-4)
 bmesh.ops.dissolve_degenerate(hb, edges=hb.edges[:], dist=2e-4)
+# head untangle: the QuadriFlow head layout changes with any change to the hull (vertex order), and some layouts
+# crumple where the centre-line snapping above pulls near-seam verts onto x = 0 and the profile (a visible
+# crumpled patch on the forehead). Relax the verts of crossing / degenerate faces (+1 ring) along the hull; seam
+# verts stay on x = 0, feature (nose / mouth / eye) verts stay put.
+_feat = {v for v in set(nose_feat) | set().union(*map(set, mouth_loops), mouth_inner)
+         | set().union(*map(set, eye_loops), eye_inner) if v.is_valid}
+n_hfix = 0
+for _it in range(40):
+    hb.faces.ensure_lookup_table(); hb.normal_update()
+    _ht = BVHTree.FromBMesh(hb)
+    bad = set()
+    for _i, _j in _ht.overlap(_ht):
+        fi, fj = hb.faces[_i], hb.faces[_j]
+        if _i < _j and not (set(fi.verts) & set(fj.verts)):
+            bad |= set(fi.verts) | set(fj.verts)
+    for f in hb.faces:
+        if f.calc_area() < 3e-6:
+            bad |= set(f.verts)
+    bad |= {v for v in hb.verts if v.co.x < -1e-6}
+    if not bad:
+        break
+    if _it == 0:
+        n_hfix = len(bad)
+    mv = bad | {e.other_vert(v) for v in bad for e in v.link_edges}
+    for v in mv - _feat:
+        nb_ = [e.other_vert(v).co for e in v.link_edges]
+        q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.5)
+        hit = bvh.find_nearest(q)[0]
+        q = hit if hit is not None else q
+        if v.is_boundary and abs(v.co.x) < 1e-6:
+            q = Vector((0.0, q.y, q.z))
+        else:
+            q.x = max(q.x, 3e-4)
+        v.co = q
+# some head layouts put a pole of concentric rings on the forehead centre line whose innermost rings shrink to a
+# few mm (tiny folded faces: a notch). Collapse each cluster of tiny faces into one pole vert on the hull.
+_med_a = float(np.median([f.calc_area() for f in hb.faces]))
+_tf = {f for f in hb.faces if f.calc_area() < 0.15 * _med_a and not (set(f.verts) & _feat)}
+n_pole = 0
+while _tf:
+    comp, todo = set(), [_tf.pop()]
+    while todo:
+        f = todo.pop(); comp.add(f)
+        for v in f.verts:
+            for g in v.link_faces:
+                if g in _tf:
+                    _tf.discard(g); todo.append(g)
+    if len(comp) < 3:
+        continue
+    cv = list({v for f in comp for v in f.verts if v.is_valid})
+    c = sum((v.co for v in cv), Vector()) / len(cv)
+    hit = bvh.find_nearest(c)[0]
+    c = hit if hit is not None else c
+    if any(v.is_boundary and abs(v.co.x) < 1e-6 for v in cv):
+        c = Vector((0.0, c.y, c.z))
+    bmesh.ops.pointmerge(hb, verts=cv, merge_co=c)
+    n_pole += 1
+bmesh.ops.dissolve_degenerate(hb, edges=hb.edges[:], dist=2e-4)
+print("head untangle: %d verts in crossing/degenerate faces, %d passes, %d tiny pole clusters collapsed" %
+      (n_hfix, _it, n_pole), flush=True)
 print("head faces (half)", len(hb.faces), flush=True)
 
 # ---- 2c. merge head into body and bridge the neck
@@ -424,6 +487,10 @@ MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
 ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of wrist->shoulder)
 ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
 NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
+PIT_SLIT = 0.02         # m, arm/torso slit width cut in the hull (build_hull PIT_SLIT), closed to PIT_CONTACT here
+PIT_EDGE_FADE = 0.018   # m, the contact move fades out over this distance across the slit's front/back edges
+PIT_END_SMOOTH = 4       # smoothing passes for the arm verts along the slit's front/back ends
+PIT_CONTACT = 0.002     # m, arm and torso surfaces in the slit end up this far from the separation line
 PIT_SINK = 0.002        # free relax in the armpit untangle may sink at most this far below the hull (m)
 ARMPIT_KEEP = 0.05      # cap stays this far from the armpit point (m); 3-4 cm still left folds on the male
 CAP_PHI_MAX = float(os.environ.get('CAP_PHI_MAX', '145.0'))     # shoulder cap may extend up to this polar angle from the down-arm direction (deg)
@@ -483,11 +550,19 @@ S_TOP = max(S_TOP, s_try - 0.015)              # one step of margin below the fi
 _F = C.RefView(sex, "front")
 _c0 = int(round(_F.col_of_u(0.0)))
 _xt = {}
+_PZ = np.array([p_[0] for p_ in lm.get("pit_line", [])])
+_PU = np.array([p_[1] for p_ in lm.get("pit_line", [])])
+PIT_TOP = lm.get("pit_top", lm["armpit"])
+def x_sep(z):
+    # arm/torso separation line (m), from the hull's pit_line: the photo gap, then the contact crease
+    return float(np.interp(z * 100, _PZ, _PU)) * 0.01
 def x_torso(z):
     zc = int(round(z * 100))
     if zc not in _xt:
-        if zc >= lm["armpit"]:
+        if zc >= PIT_TOP:
             _xt[zc] = 0.0
+        elif len(_PZ) and zc >= lm["armpit"]:      # arm lies against the chest: torso wall at the slit
+            _xt[zc] = x_sep(zc * 0.01) - PIT_SLIT / 2
         else:
             r = int(round(_F.row_of_z(zc)))
             run = next(((a_, b_) for a_, b_ in C.runs_1d(_F.mask[r]) if a_ <= _c0 < b_), None)
@@ -508,8 +583,8 @@ def sph_of(p_):
 top = [sph_of(p_) for p_ in ring_pts[-1]]
 # armpit point: torso edge just below the armpit, at the arm's depth. The cap stops ARMPIT_KEEP short of it so the
 # join does not crowd into the tight armpit hollow (folded slivers there on the male).
-x_ap = x_torso(lm["armpit"] * 0.01 - 0.01)
-A_pit = Vector((x_ap, lm["arm_y"] * 0.01, lm["armpit"] * 0.01))
+x_ap = x_sep(PIT_TOP * 0.01) if len(_PZ) else x_torso(lm["armpit"] * 0.01 - 0.01)
+A_pit = Vector((x_ap, lm["arm_y"] * 0.01, PIT_TOP * 0.01))
 phi_max = []
 for phi0, th, r0 in top:
     phi, prev, last = phi0, r0, phi0
@@ -521,7 +596,7 @@ for phi0, th, r0 in top:
         dist = (hit - J).length
         if dist > 1.35 * prev:                                   # jumped onto the chest/back: cap ends
             break
-        if hit.z < lm["armpit"] * 0.01 and hit.x < x_torso(hit.z) + 0.012:   # torso side wall below the armpit
+        if hit.z < PIT_TOP * 0.01 and hit.x < x_torso(hit.z) + 0.012:   # torso side wall below the armpit
             break
         if hit.x < J.x * 0.55:                                   # heading over the trapezius toward the neck
             break
@@ -682,16 +757,29 @@ for _ in range(12):
         newp[v] = hit if hit is not None else q
     for v, q in newp.items():
         v.co = q
-# untangle: faces near the join that point into the body (folded zipper slivers) get their verts relaxed
-zone = {v for v in band} | {e.other_vert(v) for v in band for e in v.link_edges}
+# untangle: faces near the join that point into the body (folded zipper slivers) get their verts relaxed.
+# Not inside the arm/torso slit: there the nearest hull surface is often the opposite wall and the vault over the
+# slit top is a deliberate U-turn (it closes to a contact crease below).
+def slit_hy(z):
+    # slit half depth (m) at height z: full below the armpit row, tapering to 0 at PIT_TOP (as cut in the hull)
+    t_ = (z * 100 - lm["armpit"]) / max(PIT_TOP - lm["armpit"], 1e-6)
+    return lm.get("pit_hy", 5.0) * math.sqrt(max(0.0, 1 - max(t_, 0.0) ** 2)) * 0.01 if t_ < 1 else 0.0
+def in_slit(co):
+    return (len(_PZ) and _PZ[0] * 0.01 <= co.z <= PIT_TOP * 0.01 + 0.012
+            and abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) < PIT_SLIT / 2 + 0.008
+            and (co.z * 100 < lm["armpit"] or abs(co.y - lm["arm_y"] * 0.01) < slit_hy(co.z) + 0.015))
+zone = {v for v in band if not in_slit(v.co)}
+zone |= {e.other_vert(v) for v in zone for e in v.link_edges if not in_slit(e.other_vert(v).co)}
 def folded():
     out = []
-    for f in {f for v in zone for f in v.link_faces}:
+    for f in {f for v in zone for f in v.link_faces if not in_slit(f.calc_center_median())}:
         f.normal_update()
         loc, n_, _i, _d = bvh.find_nearest(f.calc_center_median())
         if n_ is not None and (f.normal.dot(n_) < 0.2 or f.calc_area() < 1e-7):
             out.append(f)
     for e in {e for v in zone for e in v.link_edges}:   # sharp creases (slivers folding > ~55 deg)
+        if in_slit((e.verts[0].co + e.verts[1].co) / 2):
+            continue
         if len(e.link_faces) == 2 and e.link_faces[0].normal.dot(e.link_faces[1].normal) < 0.55:
             out.extend(e.link_faces)
     return list(set(out))
@@ -703,7 +791,7 @@ for it in range(65):
     mv = {v for f in bad for v in f.verts}
     if it < 50:
         mv |= {e.other_vert(v) for v in list(mv) for e in v.link_edges}  # one ring of neighbours while snapping
-    mv = {v for v in mv if not v.is_boundary and v not in arm_stub_guard}
+    mv = {v for v in mv if not v.is_boundary and v not in arm_stub_guard and not in_slit(v.co)}
     for v in mv:
         nb_ = [e.other_vert(v).co for e in v.link_edges]
         q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.6 if it < 50 else 0.3)
@@ -744,6 +832,72 @@ if NOSE_DEBUG_ARM:
         tags = ["R%d" % ring_of[v] if v in ring_of else ("H" if v in hole_s else ("b" if v in band else "-")) for v in f.verts]
         c = f.calc_center_median()
         print("  FOLD", tags, tuple(round(x * 100, 1) for x in c), flush=True)
+# arm against the chest: close the slit to contact. Above the open photo gap (pit_contact) the arm's inner wall
+# and the torso wall move onto the separation line, PIT_CONTACT either side: separate surfaces that touch, which
+# open into a normal armpit when the arm is raised. Eased in over 2 cm from the gap top.
+n_ct = 0
+if len(_PZ):
+    z_ct = lm.get("pit_contact", lm["armpit"]) * 0.01
+    bm.normal_update()
+    for v in bm.verts:
+        if not (z_ct - 0.02 < v.co.z <= PIT_TOP * 0.01 + 0.004) or v.co.x <= 1e-4:
+            continue
+        xs_ = x_sep(min(v.co.z, PIT_TOP * 0.01))
+        if abs(v.co.x - xs_) > PIT_SLIT / 2 + 0.004:
+            continue
+        # inside the slit's depth (tapering like the cut) fully; across its front/back edges the move fades out
+        # over PIT_EDGE_FADE (a hard cut-off left a 1 cm step between the moved wall and the body surface next to
+        # the edge: folded triangles there).
+        hy_s, dy = slit_hy(v.co.z), abs(v.co.y - lm["arm_y"] * 0.01)
+        if dy > hy_s + PIT_EDGE_FADE - 0.003:
+            continue
+        ty = min(max((hy_s + PIT_EDGE_FADE - 0.003 - dy) / PIT_EDGE_FADE, 0.0), 1.0)
+        w = min(max((v.co.z - (z_ct - 0.02)) / 0.02, 0.0), 1.0) * ty * ty * (3 - 2 * ty)
+        # arm or torso side by the vert's normal (torso wall faces +x, the arm's inner wall -x); by position only
+        # where it is ambiguous (a torso wall vert bulging past the line was moved to the arm side: crossing faces)
+        if dy > hy_s - 0.003 and abs(v.normal.x) < 0.6:
+            continue        # fade band: only wall-like verts (the arm's front/back surface there dented the arm)
+        side = 1 if v.normal.x < -0.3 else (-1 if v.normal.x > 0.3 else (1 if v.co.x > xs_ else -1))
+        tgt = xs_ + side * PIT_CONTACT
+        v.co.x += (tgt - v.co.x) * w
+        n_ct += 1
+# the hull's slit has square front/back ends: arm-ring rays either side of an end hit the slit wall or the full
+# arm just past it, a kink (dip) on the front/back of the upper arm next to the armpit. Smooth the arm verts along
+# the slit ends (no hull snap: the hull holds the corner).
+n_es = 0
+if len(_PZ):
+    z_ct = lm.get("pit_contact", lm["armpit"]) * 0.01
+    _ring_v = {v for r_ in rings for v in r_}
+    def _end_zone(co):
+        if not (z_ct - 0.02 < co.z <= PIT_TOP * 0.01 + 0.01):
+            return False
+        if abs(co.x - x_sep(min(co.z, PIT_TOP * 0.01))) > 0.03:
+            return False
+        dy = abs(co.y - lm["arm_y"] * 0.01) - slit_hy(co.z)
+        return -0.015 < dy < 0.02
+    _es = [v for v in _ring_v if v.is_valid and _end_zone(v.co)]
+    for _ in range(PIT_END_SMOOTH):
+        _np = {v: v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges), 0.5)
+               for v in _es}
+        for v, q in _np.items():
+            v.co = q
+    n_es = len(_es)
+# the zipper leaves long thin triangles where it runs down the front/back edges of the slit: flip their shared
+# edges toward better shapes (no new connections: only diagonals between triangles that already touch) and
+# pair them back into quads
+_zt = [f for f in bm.faces if len(_PZ) and len(f.verts) == 3 and f.calc_center_median().x > 1e-4
+       and (lm["armpit"] - 3) * 0.01 < f.calc_center_median().z < PIT_TOP * 0.01 + 0.03
+       and abs(f.calc_center_median().x - x_sep(min(f.calc_center_median().z, PIT_TOP * 0.01))) < 0.03]
+_zs = set(_zt)
+_ze = [e for e in {e for f in _zt for e in f.edges} if len(e.link_faces) == 2 and all(f in _zs for f in e.link_faces)]
+if _ze:
+    _zt = ([f for f in bmesh.ops.beautify_fill(bm, faces=_zt, edges=_ze)["geom"] if isinstance(f, bmesh.types.BMFace)]
+           + [f for f in _zt if f.is_valid])
+    bmesh.ops.join_triangles(bm, faces=[f for f in set(_zt) if f.is_valid], angle_face_threshold=math.radians(30),
+                             angle_shape_threshold=math.radians(45))
+print("armpit contact: %d slit verts moved onto the arm/torso line (z %.1f-%.1f), %d arm verts smoothed at the "
+      "slit ends, %d zipper triangles beautified" % (n_ct, lm.get("pit_contact", lm["armpit"]), PIT_TOP, n_es, len(_zs)),
+      flush=True)
 print("arm tube: %d tube + %d cap rings x %d, tube top %.2f, cap phi %.0f-%.0f deg, hole %d verts, join %d faces" %
       (n_r + 1, K, ARM_SEGS, S_TOP / L_arm, math.degrees(pm.min()), math.degrees(pm.max()), len(top_loop), nfaces), flush=True)
 arm_loop_verts = set(rings[0])
@@ -832,6 +986,15 @@ bm.to_mesh(body.data); bm.free()
 # ---- 6. relax the bridge zone a bit, mirror
 for p in body.data.polygons:
     p.use_smooth = True
+# verts next to the centre seam that drifted past x=0 (relax passes) make faces cross their own mirror image:
+# keep every non-seam vert just on the +x side
+_cb = bmesh.new(); _cb.from_mesh(body.data)
+n_clamp = 0
+for v in _cb.verts:
+    if v.co.x < 3e-4 and not (v.is_boundary and abs(v.co.x) < 1e-6):
+        v.co.x = 3e-4; n_clamp += 1
+_cb.to_mesh(body.data); _cb.free()
+print("centre clamp: %d verts kept on the +x side" % n_clamp, flush=True)
 mm = body.modifiers.new("mirror", "MIRROR"); mm.use_clip = True; mm.use_mirror_merge = True
 mm.merge_threshold = 0.0005
 apply_mods(body)
@@ -848,8 +1011,17 @@ for e in bm.edges:
     if not e.is_manifold:
         c = (e.verts[0].co + e.verts[1].co) / 2
         print("  non-manifold edge at", tuple(round(x, 3) for x in c), "faces", len(e.link_faces), flush=True)
+# self-intersections (faces crossing that share no vertex): seed selection in run_all prefers builds without them
+bm.faces.ensure_lookup_table()
+_st = BVHTree.FromBMesh(bm)
+selfx = 0
+for _i, _j in _st.overlap(_st):
+    if _i < _j and not (set(bm.faces[_i].verts) & set(bm.faces[_j].verts)):
+        selfx += 1
+        if selfx <= 6:
+            print("  self-intersection at", tuple(round(x * 100, 1) for x in bm.faces[_i].calc_center_median()), flush=True)
 bm.free()
-print(f"STATS {sex}: verts={len(me.vertices)} faces={len(me.polygons)} tris={tris} sizes={dict(sizes)} non-manifold-edges={nonman}", flush=True)
+print(f"STATS {sex}: verts={len(me.vertices)} faces={len(me.polygons)} tris={tris} sizes={dict(sizes)} non-manifold-edges={nonman} self-intersections={selfx}", flush=True)
 
 # ---- 7. reference image empties (front/side) for manual work in Blender
 for view, rot in (("front", (math.pi / 2, 0, 0)), ("side", (math.pi / 2, 0, math.pi / 2))):
