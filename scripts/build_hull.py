@@ -14,6 +14,7 @@ import head
 R = 0.5  # voxel size, cm
 FRONT_TO_SHOULDER = {"male": True, "female": False}   # front extension held up through the front deltoid
 BICEPS_FRONT = 0.12      # upper-arm front pushed out by this fraction of the arm depth (peak, mid biceps)
+SHOULDER_PAD = 0.5       # cm, outer shoulder / upper-arm edge padded before the blur (front photo outline)
 SHOULDER_BLUR = 2        # extra volume blur passes over the shoulder (smooth deltoid / torso union)
 PIT_BELOW = 6.0          # cm below the armpit row where the arm/torso line starts (in the open photo gap)
 PIT_CREASE_DEPTH = 0.06  # contact crease followed while it is this much darker than the skin either side
@@ -291,6 +292,13 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     ez, ehz, ehy = (et + eb) / 2, (et - eb) / 2, (et - eb) / 2 * 0.55
     z_el = lm["wrist"][1] + 0.45 * (z_sh - lm["wrist"][1])
 
+    def shoulder_pad(z):
+        """outward padding (cm) of the shoulder / upper arm's outer edge: the volume blur rounds the convex outer
+        shoulder ~0.5 cm inside the front photo's outline (male z 127-143, female 118-136)"""
+        a = np.clip((z - (lm["armpit"] - 6.0)) / 4.0, 0, 1)
+        b = np.clip((lm["neck"] - 1.0 - z) / 4.0, 0, 1)
+        return SHOULDER_PAD * float(a * b)
+
     def front_ext(z, hy_a):
         """forward extension (cm) of the upper arm's front: rises from the elbow to mid upper arm; the female's
         fades again by the armpit (biceps), the male's is held through the front deltoid to the shoulder"""
@@ -348,8 +356,9 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
                     yc_a, hy_a = arm_yc_hy(lm, z)      # deltoid: centre and depth from the side photo
                     ext = front_ext(z, hy_a)           # front deltoid (male: held up to the shoulder)
                     yc_a -= ext / 2; hy_a += ext / 2
-                    inside |= superellipse_inside(X, Y, (x_in + hx) / 2, yc_a,
-                                                  (hx - x_in) / 2, min(hy_a * 1.05, hy), 2.0)
+                    hxo = hx + shoulder_pad(z)            # outer edge padded against the blur
+                    inside |= superellipse_inside(X, Y, (x_in + hxo) / 2, yc_a,
+                                                  (hxo - x_in) / 2, min(hy_a * 1.05, hy), 2.0)
                     hx = hx_torso_ap
                 inside |= superellipse_inside(X, Y, 0.0, yc, hx, hy, p)
         else:
@@ -376,7 +385,8 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             if hw_fore > 0:   # lower forearm: ease the hand-width depth toward the hand photo's forearm width
                 ramp = float(np.clip((t - 0.55) / 0.3, 0, 1))
                 hya = max(hya, hw_fore * ramp + hya * (1 - ramp))
-            inside |= superellipse_inside(X, Y, (x0 + x1) / 2, yc_a, hxa, hya, 2.0)
+            pad = shoulder_pad(z)                     # upper arm near the shoulder: outer edge padded
+            inside |= superellipse_inside(X, Y, (x0 + x1 + pad) / 2, yc_a, hxa + pad / 2, hya, 2.0)
         vox[:, :, i] = inside
     # mirror to full width, smooth the body volume (rounds section transitions), add crisp features
     orig = np.concatenate([vox[::-1], vox], axis=0)

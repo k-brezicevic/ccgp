@@ -55,7 +55,7 @@ a = rgba[:, :, 3:4]
 comp = ref * (1 - 0.6 * a) + rgba[:, :, :3] * 0.6 * a
 mask = C.load_mask(sex, "hand_back")
 e = mask ^ (iu.box_blur(mask.astype(np.float32), 1) > 0.99)
-if os.environ.get("OUTLINE", "1") != "0":   # red photo-silhouette line (OUTLINE=0: none)
+if os.environ.get("OUTLINE", "0") != "0":   # red photo-silhouette line (off by default; OUTLINE=1: draw)
     comp[iu.box_blur(e.astype(np.float32), 1) > 0.2] = (1, 0.1, 0.1)
 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{tag}_hand.png"), iu.downscale(comp, 2))
 model = rgba[:, :, 3] > 0.5
