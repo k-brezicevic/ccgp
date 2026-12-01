@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 SEXES="${@:-male female}"
 HALF_QUADS_male="1150 1000"
-HALF_QUADS_female="1050 1000"
+HALF_QUADS_female="1080 1000"
 for s in $SEXES; do
   echo "== $s: hull"
   timeout 600 "$B" -b --factory-startup -P scripts/build_hull.py -- $s 2>&1 | grep -E "islands|crotch gap|male bulge|Error|Traceback"

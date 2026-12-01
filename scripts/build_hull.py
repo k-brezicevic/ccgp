@@ -12,6 +12,7 @@ import imgutil as iu
 import head
 
 R = 0.5  # voxel size, cm
+GAP_FILLET = 5.0   # cm, radius rounding the inner-thigh corners of the leg gap cut through the joined pelvis rows
 BULGE_W, BULGE_D, BULGE_PAD, BULGE_H = 4.5, 2.5, 0.2, 8.0   # male bulge: half-width, recess toward its sides, front pad, max height above the crotch (cm)
 
 
@@ -234,8 +235,42 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     # window under the crotch). Re-open the gap between the legs at every height where the front photo shows one.
     nxh = full.shape[0] // 2                      # index of the first x >= 0 column
     hgs = {}
+    # gaps narrower than ~1 cm vanish in the 5 mm grid (the female thighs nearly touch for ~5 cm under the crotch,
+    # so those rows read as joined): measure the photo gap at full resolution too
+    F_ = C.RefView(lm["sex"], "front")
+    c_mid = int(round(F_.col_of_u(0.0)))
+    def photo_half_gap(z):
+        row = F_.mask[int(round(F_.row_of_z(z)))]
+        if row[c_mid]:
+            return None
+        l_, r_ = c_mid, c_mid
+        while l_ > 0 and not row[l_]:
+            l_ -= 1
+        while r_ < len(row) - 1 and not row[r_]:
+            r_ += 1
+        return (r_ - l_ - 1) * F_.s / 2
+    # narrowest photo gap within 8 cm under the crotch (the near-touching thighs) and its height
+    _pg = [(photo_half_gap(z), z) for z in np.arange(lm["crotch"], lm["crotch"] - 8, -R)]
+    g_pinch = min((g for g, z in _pg if g is not None), default=0.0)
+    z_pinch = max((z for g, z in _pg if g is not None and g <= g_pinch + 0.05), default=lm["crotch"])
     for i in range(len(zs)):
-        if zs[i] >= lm["crotch"] or Fp[i, 0] or not Fp[i].any():
+        if zs[i] > lm["crotch"] + 1.0 or not Fp[i].any():    # up to the photo's apex (above the grid crotch)
+            continue
+        if zs[i] >= lm["crotch"] and lm.get("thigh_join"):
+            continue
+        g_ph = photo_half_gap(zs[i]) if zs[i] > lm["crotch"] - 15 else None
+        if Fp[i, 0] and g_ph is None:
+            continue
+        if not lm.get("thigh_join") and g_ph is not None:
+            # no V: follow the photo's teardrop (wider right under the crotch, then the near-touching thighs),
+            # with a 6 mm half-gap floor so the low-poly keeps the legs apart
+            ease = min(max((lm["crotch"] - zs[i]) / 2.5, 0.0), 1.0)
+            # + the photo's widening over the pinch right under the crotch (the voxel floor hides it otherwise)
+            hgs[i] = min(max(g_ph, 0.6 * min(1.0, 3 * ease)) + (1.5 * max(g_ph - g_pinch, 0.0) if zs[i] > z_pinch else 0.0), 1.5)
+            if not Fp[i, 0]:
+                hgs[i] = max(hgs[i], xs[int(np.argmax(Fp[i]))] - R / 2)
+            continue
+        if Fp[i, 0]:
             continue
         first = int(np.argmax(Fp[i]))             # first solid column on the +x side = inner edge of the leg
         # half gap (cm) from the photo, at least ~9 mm (eased in over 2.5 cm below the crotch) so the crotch
@@ -248,6 +283,18 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     for i, hg in hgs.items():
         ncol = int(np.ceil(hg / R))
         full[nxh - ncol:nxh + ncol, :, i] = False
+        # rows built with the pelvis-like section (7 cm under the crotch, clipped flat at the leg): square inner-thigh
+        # corners at the front and back. Round them with a GAP_FILLET radius, like the leg sections just below.
+        if not lm.get("thigh_join") and zs[i] > lm["crotch"] - 7:
+            col = full[nxh + ncol, :, i]
+            if col.any():
+                j0, j1 = np.nonzero(col)[0][[0, -1]]
+                for jy in range(j0, j1 + 1):
+                    dy = min(jy - j0, j1 - jy) * R + R / 2
+                    if dy < GAP_FILLET:
+                        extra = GAP_FILLET - math.sqrt(GAP_FILLET ** 2 - (GAP_FILLET - dy) ** 2)
+                        nc = int(np.ceil((hg + extra) / R))
+                        full[nxh - nc:nxh + nc, jy, i] = False
     # head: a gentler volume blur (r=2) instead of none - removes the slice-to-slice ripples / dips of the
     # per-height sections. Profile (fit_profile) and width (fit_width) are restored on the hull afterwards,
     # and nose/lip/chin feature voxels are added after this step, so they stay sharp.

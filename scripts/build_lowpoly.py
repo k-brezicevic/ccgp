@@ -47,6 +47,12 @@ Z_HEAD = (hmod["z_men"] - 3.0) * 0.01          # head/neck split height
 NECK_GAP = 0.008
 HEAD_QUADS = int(args[2]) if len(args) > 2 else 1000
 SEED = int(os.environ.get("QF_SEED", "1"))
+GAP_FLOOR = 0.5         # cm, half leg gap floor for the female gap warp
+GAP_LIFT_R = 0.07       # m, the lift fades out over this distance from the inner thigh wall
+GAP_TOP = 0.007         # m, top inner-thigh row this far under the crotch floor (female gap warp)
+CROTCH_LONG = 1.5        # crotch cleanup: split edges longer than this x the median edge
+CROTCH_DEV = 0.004       # crotch cleanup: split faces whose centre is this far (m) off the hull
+CROTCH_CLEAN_RELAX = 6   # crotch cleanup: surface relax iterations
 CROTCH_RELAX = 10       # hull-snapped relax iterations around the crotch apex
 
 
@@ -169,7 +175,7 @@ for v in bm.verts:
     if v.is_boundary and abs(v.co.x) < 0.01:
         v.co.x = 0.0
 # QuadriFlow can leave centre-line (seam) verts well off the hull where the surface curves tightly (2 cm out at the
-# male bulge): put every body seam vert back on the hull's x=0 section (nearest point in the y-z plane)
+# male bulge): put every body seam vert back on the hull's x=0 section (along its normal, else the nearest point)
 _sb = bmesh.new(); _sb.from_mesh(hull.data)
 bmesh.ops.bisect_plane(_sb, geom=_sb.verts[:] + _sb.edges[:] + _sb.faces[:], dist=1e-6,
                        plane_co=(0, 0, 0), plane_no=(1, 0, 0), clear_inner=True)
@@ -179,15 +185,35 @@ _sb.free()
 _A, _AB = _segs[:, 0], _segs[:, 1] - _segs[:, 0]
 _L2 = (_AB ** 2).sum(1) + 1e-12
 n_seam, d_seam = 0, 0.0
+bm.normal_update()
+def _seam_target(p_, n_):
+    """where the centre-line contour is hit along the vert's normal (y-z) - the nearest contour point can lie on
+    the wrong surface at a corner (front of the crotch: the floor instead of the front, a 1 cm notch)"""
+    t_ = np.clip(((p_ - _A) * _AB).sum(1) / _L2, 0, 1)
+    Q_ = _A + _AB * t_[:, None]
+    dd = ((Q_ - p_) ** 2).sum(1); j_ = int(dd.argmin())
+    best = (Q_[j_], dd[j_])
+    nl = math.hypot(*n_)
+    if nl > 0.3:
+        n_ = np.array(n_) / nl
+        # p + t n = A + u AB  ->  solve per segment
+        den = n_[0] * _AB[:, 1] - n_[1] * _AB[:, 0]
+        ok = np.abs(den) > 1e-9
+        d_ = _A - p_
+        tt = np.where(ok, (d_[:, 0] * _AB[:, 1] - d_[:, 1] * _AB[:, 0]) / np.where(ok, den, 1), np.inf)
+        uu = np.where(ok, (d_[:, 0] * n_[1] - d_[:, 1] * n_[0]) / np.where(ok, den, 1), -1)
+        hit = ok & (uu >= 0) & (uu <= 1) & (np.abs(tt) < 0.04)
+        if hit.any():
+            k_ = int(np.argmin(np.where(hit, np.abs(tt), np.inf)))
+            best = (p_ + n_ * tt[k_], tt[k_] ** 2)
+    return best
 for v in bm.verts:
     if v.is_boundary and v.co.x == 0.0:
         p_ = np.array([v.co.y, v.co.z])
-        t_ = np.clip(((p_ - _A) * _AB).sum(1) / _L2, 0, 1)
-        Q_ = _A + _AB * t_[:, None]
-        dd = ((Q_ - p_) ** 2).sum(1); j_ = int(dd.argmin())
-        if dd[j_] > 1e-6:
-            v.co.y, v.co.z = float(Q_[j_, 0]), float(Q_[j_, 1])
-            n_seam += 1; d_seam = max(d_seam, math.sqrt(dd[j_]))
+        q_, d2 = _seam_target(p_, (v.normal.y, v.normal.z))
+        if d2 > 1e-6:
+            v.co.y, v.co.z = float(q_[0]), float(q_[1])
+            n_seam += 1; d_seam = max(d_seam, math.sqrt(d2))
 print("seam verts snapped to the hull centre line: %d (max %.1f mm)" % (n_seam, d_seam * 1000), flush=True)
 def _seam_snap(co):
     p_ = np.array([co.y, co.z])
@@ -211,6 +237,164 @@ for _ in range(CROTCH_RELAX):
             newp[v] = hit if hit is not None else q
     for v, q in newp.items():
         v.co = q
+# leg gap under a crotch with no V (female): the 5 mm voxel grid cannot hold the photo's ~5 mm pinch nor the wider
+# teardrop right under the join, so the hull gap is a ~2 cm slot that QuadriFlow closes in a V. Warp the inner-thigh
+# verts sideways so the front silhouette follows the photo gap (with a 5 mm half-gap floor).
+if not lm.get("thigh_join"):
+    _F = C.RefView(sex, "front")
+    _cm = int(round(_F.col_of_u(0.0)))
+    def _photo_hg(zcm):
+        row = _F.mask[int(round(_F.row_of_z(zcm)))]
+        if row[_cm]:
+            return None
+        l_, r_ = _cm, _cm
+        while l_ > 0 and not row[l_]:
+            l_ -= 1
+        while r_ < len(row) - 1 and not row[r_]:
+            r_ += 1
+        return (r_ - l_ - 1) * _F.s / 2
+    bm.normal_update()
+    inner = [v for v in bm.verts if not (v.is_boundary and v.co.x == 0.0) and 0 < v.co.x < 0.04 and
+             zc_ - 0.10 < v.co.z < zc_ + 0.015 and v.normal.x < -0.3]
+    # the crotch floor (seam) sits ~3.5 cm above the first inner-thigh row, one slanted face that reads as a V:
+    # stretch the inner wall up to GAP_TOP below the floor so the gap can open out right under the join
+    floor_z = min((v.co.z for v in bm.verts if v.is_boundary and v.co.x == 0.0 and abs(v.co.y) < 0.06 and
+                   zc_ - 0.02 < v.co.z < zc_ + 0.02), default=None)
+    tops = set()
+    if floor_z is not None and inner:
+        inner_s = set(inner)
+        top_row = [v for v in inner if any(e.other_vert(v).is_boundary and e.other_vert(v).co.x == 0.0 and
+                                           abs(e.other_vert(v).co.z - floor_z) < 0.01 for e in v.link_edges)]
+        if top_row:
+            z_bot, z_t = zc_ - 0.10, sum(v.co.z for v in top_row) / len(top_row)
+            s_ = (floor_z - GAP_TOP - z_bot) / max(z_t - z_bot, 1e-6)
+            if s_ > 1:
+                xm0 = min(v.co.x for v in inner)
+                tops = set(top_row)
+                z_new = floor_z - GAP_TOP
+                def remap(z):      # piecewise linear, monotone: [z_bot, z_t] -> [z_bot, z_new], [z_t, floor] -> [z_new, floor]
+                    if z <= z_t:
+                        return z_bot + (z - z_bot) * (z_new - z_bot) / (z_t - z_bot)
+                    return z_new + (z - z_t) * (floor_z - z_new) / max(floor_z - z_t, 1e-6)
+                # every non-seam vert near the gap, weighted smoothly by its distance from the inner wall (lifting
+                # only the wall sheared it against its neighbours: long facets fanning out from the apex)
+                for v in bm.verts:
+                    if (v.is_boundary and v.co.x == 0.0) or not (z_bot < v.co.z < floor_z) or v.co.x > xm0 + GAP_LIFT_R:
+                        continue
+                    if v in tops:
+                        v.co.z = z_new
+                        continue
+                    t_ = min(max((v.co.x - xm0) / GAP_LIFT_R, 0.0), 1.0)
+                    w = 1 - t_ * t_ * (3 - 2 * t_)
+                    v.co.z = v.co.z + (remap(v.co.z) - v.co.z) * w
+                    if v.co.x > 0.012 and w > 0:       # off the gap wall: back onto the body surface (a pure
+                        hit = bvh.find_nearest(v.co)[0]    # vertical move dents the sloped front of the thigh)
+                        if hit is not None:
+                            v.co = hit
+                print("leg gap: inner wall top row (%d verts) %.1f -> %.1f cm (floor %.1f)" %
+                      (len(top_row), z_t * 100, (floor_z - GAP_TOP) * 100, floor_z * 100), flush=True)
+    zcs = np.array([v.co.z for v in inner]); xcs = np.array([v.co.x for v in inner])
+    moved = 0
+    newx = {}
+    for v in inner:
+        zcm = v.co.z * 100
+        if _photo_hg(zcm) is None:
+            continue
+        # photo gap (with the floor) averaged over +-3 cm of height: rounds the corner where the touching
+        # thighs part, which the ~3 cm vertex rows would otherwise turn into a kink
+        gs = [_photo_hg(zz) for zz in np.linspace(zcm - 3.0, zcm + 3.0, 13)]
+        gs = [max(g_, GAP_FLOOR) for g_ in gs if g_ is not None]
+        near = np.abs(zcs - v.co.z) < 0.008
+        xmin = xcs[near].min()
+        tgt = float(np.mean(gs)) * 0.01
+        if v in tops or (floor_z is not None and v.co.z > floor_z - 0.025):   # top: widest point under the join
+            tgt = max([GAP_FLOOR] + [g_ for g_ in (_photo_hg(zz) for zz in np.linspace(zcm - 1.0, zcm + 1.0, 9))
+                                    if g_ is not None]) * 0.01
+        w = min(max(1 - (v.co.x - xmin) / 0.03, 0.0), 1.0)
+        fade = min(max((zcm - (lm["crotch"] - 10)) / 4.0, 0.0), 1.0)    # blend into the untouched thigh gap below
+        newx[v] = v.co.x + (tgt - xmin) * w * fade
+    for v, x in newx.items():
+        moved += abs(x - v.co.x) > 1e-4
+        v.co.x = max(x, 1e-4)
+    print("leg gap warp: %d inner-thigh verts moved" % moved, flush=True)
+# crotch cleanup: QuadriFlow's pole at the crotch apex (and the gap warp's lift) leave long, pointed faces fanning
+# out from it. Split long edges, triangulate + beautify (max-min-angle edge flips), relax along the surface, and
+# rejoin the triangles into quads where they pair up well.
+def _in_crotch(f):
+    co = f.calc_center_median()
+    # the belly/buttock faces just above the crotch floor stay as they are (only the underside goes up to zc+1.2)
+    z_top = zc_ + (0.0 if abs(f.normal.y) > 0.6 else 0.012)
+    return co.x < 0.08 and zc_ - 0.09 < co.z < z_top and -0.14 < co.y < 0.14
+_surf = BVHTree.FromBMesh(bm)                      # current surface (incl. the gap warp) to project onto
+_med = float(np.median([e.calc_length() for e in bm.edges]))
+bm.normal_update()
+_nf0 = len(bm.faces)
+_ngon0 = {f for f in bm.faces if len(f.verts) > 4}
+# faces cutting inside the hull (the front corner of the leg slot under the crotch: the mesh had no verts near it,
+# a 1-1.5 cm dent in the side profile): subdivide them and put the new verts on the hull
+def _near_crotch(co):
+    return co.x < 0.25 and zc_ - 0.15 < co.z < zc_ + 0.10      # pelvis + upper legs (half body)
+_ndev = 0
+_newv = set()
+for _ in range(3):
+    _far = [f for f in bm.faces if _near_crotch(f.calc_center_median()) and f.calc_center_median().x > 0.012
+            and (f.calc_center_median() - bvh.find_nearest(f.calc_center_median())[0]).length > CROTCH_DEV]
+    if not _far:
+        break
+    _ndev += len(_far)
+    _v0 = set(bm.verts)
+    bmesh.ops.subdivide_edges(bm, edges=list({e for f in _far for e in f.edges}), cuts=1, use_grid_fill=True)
+    _newv |= set(bm.verts) - _v0
+    for v in set(bm.verts) - _v0:
+        if v.is_boundary and v.co.x == 0.0:
+            v.co = _seam_snap(v.co)
+        elif v.co.x > 0.012:
+            hit = bvh.find_nearest(v.co)[0]
+            if hit is not None:
+                v.co = hit
+for _ in range(2):
+    _long = list({e for f in bm.faces if _in_crotch(f) for e in f.edges
+                  if e.calc_length() > CROTCH_LONG * _med})
+    if not _long:
+        break
+    bmesh.ops.subdivide_edges(bm, edges=_long, cuts=1, use_grid_fill=True)
+bm.normal_update()
+_reg = [f for f in bm.faces if _in_crotch(f) or any(v in _newv for v in f.verts)]   # + the hull-deviation splits
+_tri = bmesh.ops.triangulate(bm, faces=_reg)["faces"]
+_ts = set(_tri)
+_ie = [e for e in {e for f in _tri for e in f.edges}
+       if not e.is_boundary and all(f in _ts for f in e.link_faces)]
+_tri = [f for f in bmesh.ops.beautify_fill(bm, faces=_tri, edges=_ie)["geom"] if isinstance(f, bmesh.types.BMFace)] \
+    + [f for f in _tri if f.is_valid]
+_rs = {f for f in _tri if f.is_valid}
+# the gap warp's inner wall (incl. verts the edge splits added on it) keeps its silhouette
+_keep = {v for v in bm.verts if 0 < v.co.x < 0.012 and v.co.z < zc_} if not lm.get("thigh_join") else set()
+_rv = [v for v in {v for f in _rs for v in f.verts} if all(f in _rs for f in v.link_faces) and v not in _keep]
+for _ in range(CROTCH_CLEAN_RELAX):
+    _np = {}
+    for v in _rv:
+        nb_ = [e.other_vert(v).co for e in v.link_edges]
+        q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.5)
+        if v.is_boundary and v.co.x == 0.0:
+            _np[v] = _seam_snap(q)
+        elif not v.is_boundary:
+            hit = (_surf if q.x < 0.015 else bvh).find_nearest(q)[0]   # hull, except at the warped gap wall
+            _np[v] = hit if hit is not None else q
+    for v, q in _np.items():
+        v.co = q
+# neighbours whose border edge was split became 5/6-gons: triangulate them too before rejoining
+_ng = [f for f in bm.faces if len(f.verts) > 4 and f not in _rs and any(v in _rv or any(g in _rs for g in v.link_faces)
+                                                                       for v in f.verts)]
+_rs |= set(bmesh.ops.triangulate(bm, faces=_ng)["faces"]) if _ng else set()
+bmesh.ops.join_triangles(bm, faces=[f for f in _rs if f.is_valid], angle_face_threshold=math.radians(40),
+                         angle_shape_threshold=math.radians(55))
+# any n-gon the splits left outside the region: triangulate + rejoin
+_ng = [f for f in bm.faces if len(f.verts) > 4 and f not in _ngon0]
+if _ng:
+    _t2 = bmesh.ops.triangulate(bm, faces=_ng)["faces"]
+    bmesh.ops.join_triangles(bm, faces=_t2, angle_face_threshold=math.radians(40), angle_shape_threshold=math.radians(55))
+print("crotch cleanup: median edge %.1f cm, %d faces inside the hull split, faces %d -> %d" %
+      (_med * 100, _ndev, _nf0, len(bm.faces)), flush=True)
 vmap = {}
 for v in hb.verts:
     vmap[v] = bm.verts.new(v.co)
