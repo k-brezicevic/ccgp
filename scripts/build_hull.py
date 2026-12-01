@@ -472,12 +472,18 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             continue
         xs_ = float(np.interp(z, zl, ul))
         if z <= lm["armpit"]:
-            # open gap: from the torso edge to the arm (photo), at least the slit width, all depths
+            # open gap: the photo's gap (torso edge to arm) at all depths; where it is narrower than the slit,
+            # widen it to PIT_SLIT only through the arm's depth (widening at all depths cut a groove up the
+            # front/back of the torso side)
             rr = C.runs_1d(Fp[i])
-            gx0 = xs[rr[0][1] - 1] + R / 2 if rr and rr[0][0] == 0 else xs_ - PIT_SLIT / 2
-            gx1 = xs[rr[1][0]] - R / 2 if len(rr) > 1 else xs_ + PIT_SLIT / 2
-            gx0, gx1 = min(gx0, xs_ - PIT_SLIT / 2), max(gx1, xs_ + PIT_SLIT / 2)
-            ysel = np.ones(len(ys), dtype=bool)
+            if rr and rr[0][0] == 0 and len(rr) > 1:
+                g0, g1 = xs[rr[0][1] - 1] + R / 2, xs[rr[1][0]] - R / 2
+                for c in np.nonzero((xs > g0) & (xs < g1))[0]:
+                    full[nxh + c, :, i] = False
+                    full[nxh - 1 - c, :, i] = False
+            gx0, gx1 = xs_ - PIT_SLIT / 2, xs_ + PIT_SLIT / 2
+            yca, hya_ = arm_yc_hy(lm, z)
+            ysel = np.abs(ys - yca) <= hy_delt
         else:
             t = (z - lm["armpit"]) / max(z_top - lm["armpit"], 1e-6)
             hy_s = hy_delt * math.sqrt(max(0.0, 1 - t * t))
