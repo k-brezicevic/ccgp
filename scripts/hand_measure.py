@@ -3,7 +3,8 @@
 Returns per finger (pinky..index, thumb): polyline of (x, y, width) from tip to web, in units of
 hand length (wrist crease -> middle fingertip = 1), with x across (+ = thumb side) and y along (0 = wrist).
 """
-import os, json
+import os, sys, json
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import common as C
 import imgutil as iu
@@ -67,9 +68,14 @@ def wrist_row(mask):
     return h - 6
 
 
-def measure(sex):
-    m = C.load_mask(sex, "hand_back")
+def measure(sex, view="hand_back"):
+    m = C.load_mask(sex, view)
     tr = track_fingers(m)
+    flip = False
+    th0 = max(tr, key=lambda t: t["rows"][0])
+    if np.mean(th0["segs"][0]) < np.mean([np.mean(t["segs"][0]) for t in tr if t is not th0]):
+        m, flip = m[:, ::-1].copy(), True      # thumb on the left (palm photo of the other side): mirror it
+        tr = track_fingers(m)
     wr = wrist_row(m)
     tip_row = min(t["rows"][0] for t in tr)
     L = wr - tip_row
@@ -107,8 +113,11 @@ def measure(sex):
             continue
         edges.append((float(yv), float((run[0] - cx) / L), float((run[1] - 1 - cx) / L)))
     res["edges"] = edges
+    res["flipped"] = flip
     # debug image
-    rgb = iu.load_rgb(os.path.join(C.REF, sex, "hand_back.png")) * 0.7
+    rgb = iu.load_rgb(os.path.join(C.REF, sex, view + ".png")) * 0.7
+    if flip:
+        rgb = rgb[:, ::-1].copy()
     cols = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1)]
     for k, t in enumerate(fingers + [thumb]):
         for r, (a, b) in zip(t["rows"], t["segs"]):
@@ -116,12 +125,15 @@ def measure(sex):
             rgb[r, max(0, c - 2):c + 3] = cols[k]
     rgb[wr - 2:wr + 3] = (0, 1, 1)
     rgb[r_palm - 1:r_palm + 2, pr[0]:pr[1]] = (1, 1, 1)
-    iu.save_rgb(os.path.join(C.MASKS, f"debug_{sex}_hand_tracks.png"), rgb)
+    iu.save_rgb(os.path.join(C.MASKS, f"debug_{sex}_{view}_tracks.png"), rgb)
     return res
 
 
 if __name__ == "__main__":
-    out = {s: measure(s) for s in ("male", "female")}
+    out = {}
+    for s in ("male", "female"):
+        out[s] = measure(s)
+        out[s]["palm_photo"] = measure(s, "hand_palm")   # palm photo: used to nudge the thumb (hand_build)
     json.dump(out, open(os.path.join(C.WORK, "hands.json"), "w"), indent=1)
     for s, r in out.items():
         print("HAND", s, "L_px", r["L_px"], "wrist_w", round(r["wrist_w"], 3), "palm", [round(v, 3) for v in r["palm"]],

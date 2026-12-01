@@ -32,6 +32,7 @@ for s in $SEXES; do
   [ $ok = 1 ] || { echo "low-poly FAILED for $s"; continue; }
   echo "== $s: renders"
   timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_compare.py -- $s lp wire head 2>&1 | grep -E "IOU|Error"
-  timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_hand.py -- $s lp 2>&1 | grep -E "Error"
+  timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_hand.py -- $s lp 2>&1 | grep -E "IOU|Error"
+  timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_palm.py -- $s lp 2>&1 | grep -E "IOU|Error"
   timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_views.py -- ${s}_lp wire 2>&1 | grep -E "Error"
 done

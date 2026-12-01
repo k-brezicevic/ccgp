@@ -8,8 +8,22 @@ import bmesh
 import numpy as np
 from mathutils import Vector
 
-THUMB_ROLL = -50.0   # degrees around the thumb axis
 FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (built from the photo)
+THUMB_PALM = 0.5     # thumb track/width blended this far from the hand_back photo toward the hand_palm photo
+
+
+def _resample_track(poly, n):
+    """(x, y, w) polyline tip -> web resampled to n points at equal arc length (in x, y)."""
+    P = np.array(poly, dtype=float)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(P[:, :2], axis=0).T))])
+    t = np.linspace(0, s[-1], n)
+    return np.stack([np.interp(t, s, P[:, k]) for k in range(3)], 1)
+
+
+def _blend_track(a, b, w, n=13):
+    """thumb track a moved a fraction w toward track b (both tip -> web)"""
+    A, B = _resample_track(a, n), _resample_track(b, n)
+    return [tuple(map(float, r)) for r in A + (B - A) * w]
 
 
 def _interp_poly(poly, y):
@@ -50,8 +64,18 @@ def build_hand(meas, hand_len, sex):
     E = np.array(meas["edges"])                       # rows (y, left_x, right_x), y ascending
     def edge(y):
         return float(np.interp(y, E[:, 0], E[:, 1])), float(np.interp(y, E[:, 0], E[:, 2]))
-    th = meas["thumb"]                                # thumb track (x, y, w), tip -> web
-    y_web_th = th[-1][1]
+    th = meas["thumb"]                                # thumb track (x, y, w), tip -> web (hand_back)
+    y_web_th = th[-1][1]                              # palm rings keep the hand_back web height
+    pp = meas.get("palm_photo")
+    if pp and THUMB_PALM > 0:                         # the palm photo's thumb sits further out, lower and wider:
+        th = _blend_track(th, pp["thumb"], THUMB_PALM)   # nudge the thumb part of the way toward it
+        EP = np.array(pp["edges"])
+    y_web_bl = th[-1][1]
+    def edge_th(y):                                   # radial edge for the thumb metacarpal (blended likewise)
+        hi = edge(y)[1]
+        if pp and THUMB_PALM > 0:
+            hi += (float(np.interp(y, EP[:, 0], EP[:, 2])) - hi) * THUMB_PALM
+        return hi
     rel = [(b - bx[0]) / (bx[4] - bx[0]) for b in bx]
     GROW = 1.05                                       # Catmull-Clark pulls the cage outline in ~5%
     ring_ys = [-FOREARM, -FOREARM / 2, 0.0, 0.10, 0.20, min(0.30, y_web_th - 0.03)]
@@ -129,17 +153,16 @@ def build_hand(meas, hand_len, sex):
     side_face = [f for f in bm.faces if set(f.verts) == {r1[4], r2[4], r1[5], r2[5]}][0]
     bm.faces.remove(side_face)
     base_ring = [r2[4], r1[4], r1[5], r2[5]]   # (-ax,+az) (+ax,+az) (+ax,-az) (-ax,-az)
-    from mathutils import Quaternion
     tip_x, tip_y = th[0][0], th[0][1]
     def th_centre(y):
-        if y >= y_web_th:
+        if y >= y_web_bl:
             x, w = _interp_poly(th, y)
         else:   # below the web: the thumb metacarpal hugs the photo's radial edge
             w = th[-1][2]
-            x = edge(y)[1] - w / 2
+            x = edge_th(y) - w / 2
         return x, w
     start = (r1[4].co + r2[4].co + r1[5].co + r2[5].co) / 4
-    ys_th = [y_web_th + f * (tip_y - y_web_th) for f in (0.05, 0.3, 0.55, 0.78, 0.93)]
+    ys_th = [y_web_bl + f * (tip_y - y_web_bl) for f in (0.05, 0.3, 0.55, 0.78, 0.93)]
     pts = []
     for k_, y in enumerate(ys_th):
         x, w = th_centre(y)
@@ -147,15 +170,20 @@ def build_hand(meas, hand_len, sex):
         pts.append((Vector((x * L, y * L, z * L)), w))
     pts.append((Vector((tip_x * L, (tip_y + 0.004) * L, -0.07 * L)), pts[-1][1] * 0.5))
     cs, hw, ht, axs, azs = [], [], [], [], []
-    Yv = Vector((0, 1, 0))
+    # ring frames by parallel transport from the base opening (no roll about the thumb axis: a per-ring roll
+    # spirals the 4 edges of the tube, which reads as a twisted thumb)
+    ax = ((r1[4].co + r1[5].co) - (r2[4].co + r2[5].co)).normalized()
+    az = ((r2[4].co + r1[4].co) - (r1[5].co + r2[5].co)).normalized()
+    az = (az - ax * az.dot(ax)).normalized()
+    d_prev = az.cross(ax)                                   # outward normal of the opening
     prev_c = start
     for k_, (c, w) in enumerate(pts):
         nxt = pts[k_ + 1][0] if k_ + 1 < len(pts) else c + (c - prev_c)
         d = (nxt - prev_c).normalized()
-        ax = (Vector((1, 0, 0)) - d * d.x).normalized()
-        az = ax.cross(d).normalized() * -1 if ax.cross(d).z < 0 else ax.cross(d).normalized()
-        q = Quaternion(d, math.radians(THUMB_ROLL * min(1.0, k_ / 2)))   # pronate toward the tip
+        q = d_prev.rotation_difference(d)
         ax, az = q @ ax, q @ az
+        ax = (ax - d * ax.dot(d)).normalized(); az = ax.cross(d).normalized()
+        d_prev = d
         cs.append(c); hw.append(w / 2 * L * 1.12); ht.append(w * 0.8 / 2 * L * 1.12)
         axs.append(ax); azs.append(az)
         prev_c = c
