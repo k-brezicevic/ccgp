@@ -193,82 +193,321 @@ d = Vector((d2[0], 0, d2[1]))           # up the arm (toward shoulder), +X side
 wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
 # the hand cage includes a forearm stub (FOREARM hand lengths below the wrist crease): cut the arm above it
 MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
-ARM_TOP = 0.70          # tube top as a fraction of wrist->shoulder (below the armpit)
+ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of wrist->shoulder)
+ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
+NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
+ARMPIT_KEEP = 0.05      # cap stays this far from the armpit point (m); 3-4 cm still left folds on the male
+CAP_PHI_MAX = float(os.environ.get('CAP_PHI_MAX', '145.0'))     # shoulder cap may extend up to this polar angle from the down-arm direction (deg)
 hands["wrist_t"] = lm.get("wrist_w_front", 0.2 * lm["hand_len"]) / lm["hand_len"]
-# ---- 3b. procedural arm tube. QuadriFlow lays only ~6 verts around the arms and lets them spiral (female
-# twist ~18 deg -> twisted flat faces). Replace the arm from just below the armpit down to the hand with a tube:
-# ARM_SEGS verts around, rings every ~ARM_STEP, aligned with the arm axis, each ring sampled from the smooth hull.
-ARM_SEGS = 12
+# ---- 3b. procedural arm tube. QuadriFlow lays only ~6 verts around the arms and lets them spiral (female twist
+# ~18 deg). The arm is rebuilt from the hand up as a tube: ARM_SEGS verts around, rings perpendicular to the arm axis,
+# each sampled from the smooth hull. The tube grows up the arm while the perpendicular section is still one clean
+# arm section (stops just below the armpit, where the plane starts to catch the torso). A tilted-ring version that
+# continued over the deltoid was tried: near the armpit one ring plane holds both arm and torso, so it is not used.
+# Ring directions use a fixed frame (W = forward) so the tube never twists.
+ARM_SEGS = 14
 ARM_STEP = 0.022
+Wa = Vector((0, -1, 0))
+def vdir(N):                                    # second in-plane axis (dorsal/outward), consistent with the hand
+    return Wa.cross(-N).normalized()
 sh_pt = Vector((lm["shoulder"][0], lm["arm_y"], lm["shoulder"][1])) * 0.01
 L_arm = (sh_pt - wrist).dot(d)
-S_TOP = ARM_TOP * L_arm                                    # tube top: below the armpit, arm only
-def near_arm(co, s_max):
-    q = co - wrist
-    s_ = q.dot(d)
-    return s_ < s_max and (q - d * s_).length < 0.08 and co.x > wrist.x - 0.25
-arm_faces = [f for f in bm.faces if all(near_arm(v.co, S_TOP + 0.04) for v in f.verts)]
-geom = list({g for f in arm_faces for g in list(f.verts) + list(f.edges)}) + arm_faces
-bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=wrist + d * S_TOP, plane_no=d, clear_inner=True)
-kill = [f for f in bm.faces if near_arm(f.calc_center_median(), S_TOP - 1e-4)]
-bmesh.ops.delete(bm, geom=kill, context="FACES")
-bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=2e-4)
-top_loop = [v for v in bm.verts if v.is_boundary and abs((v.co - wrist).dot(d) - S_TOP) < 2e-3
-            and (v.co - wrist - d * (v.co - wrist).dot(d)).length < 0.09]
-Wa = Vector((0, -1, 0)); Ta = Wa.cross(-d)                 # same frame as the hand: W across, T dorsal
-def hull_section(s_):
-    """ARM_SEGS points on the hull around the arm at distance s_ (m) up from the wrist."""
-    c = wrist + d * s_
-    for _ in range(2):                                      # re-centre once on the actual section
-        pts = []
-        for k in range(24):
-            a_ = 2 * math.pi * k / 24
-            dv = Wa * math.cos(a_) + Ta * math.sin(a_)
-            hit = bvh.ray_cast(c, dv, 0.08)[0]
+def section(c, N, rmax=0.08):
+    """ARM_SEGS hull points around c in the plane with normal N (re-centred twice). Returns (pts, centre, ok)."""
+    u, w = Wa, vdir(N)
+    ok = True
+    for _ in range(2):
+        q = []
+        for k in range(32):
+            a_ = 2 * math.pi * k / 32
+            hit = bvh.ray_cast(c, u * math.cos(a_) + w * math.sin(a_), rmax)[0]
             if hit is not None:
-                pts.append(hit)
-        if len(pts) < 12:
+                q.append(((hit - c).dot(u), (hit - c).dot(w)))
+        if len(q) < 32:
+            ok = False
+        if len(q) < 16:
             break
-        q = [((p_ - c).dot(Wa), (p_ - c).dot(Ta)) for p_ in pts]
-        cw_ = (max(x for x, _ in q) + min(x for x, _ in q)) / 2
-        ct_ = (max(t for _, t in q) + min(t for _, t in q)) / 2
-        c = c + Wa * cw_ + Ta * ct_
-    ring_pts = []
+        cu = (max(x for x, _ in q) + min(x for x, _ in q)) / 2
+        cv = (max(y for _, y in q) + min(y for _, y in q)) / 2
+        c = c + u * cu + w * cv
+    pts, rad = [], []
     for k in range(ARM_SEGS):
         a_ = 2 * math.pi * (k + 0.5) / ARM_SEGS
-        dv = Wa * math.cos(a_) + Ta * math.sin(a_)
-        hit = bvh.ray_cast(c, dv, 0.08)[0]
-        ring_pts.append(hit if hit is not None else c + dv * 0.025)
-    return ring_pts
+        dv = u * math.cos(a_) + w * math.sin(a_)
+        hit = bvh.ray_cast(c, dv, rmax)[0]
+        if hit is None:
+            ok = False
+            hit = c + dv * 0.03
+        pts.append(hit); rad.append((hit - c).length)
+    if max(rad) > 1.9 * min(rad):            # section is no longer one round arm (torso/armpit in the plane)
+        ok = False
+    return pts, c, ok
+# tube top: walk up the arm while the perpendicular section is still a single clean arm section
+S_TOP = ARM_TOP * L_arm
+s_try = S_TOP
+while s_try + 0.01 < ARM_TOP_MAX * L_arm:
+    if not section(wrist + d * (s_try + 0.01), d)[2]:
+        break
+    s_try += 0.01
+S_TOP = max(S_TOP, s_try - 0.015)              # one step of margin below the first bad section
+# torso half-width per height from the front photo (below the armpit the arm and torso are separate there)
+_F = C.RefView(sex, "front")
+_c0 = int(round(_F.col_of_u(0.0)))
+_xt = {}
+def x_torso(z):
+    zc = int(round(z * 100))
+    if zc not in _xt:
+        if zc >= lm["armpit"]:
+            _xt[zc] = 0.0
+        else:
+            r = int(round(_F.row_of_z(zc)))
+            run = next(((a_, b_) for a_, b_ in C.runs_1d(_F.mask[r]) if a_ <= _c0 < b_), None)
+            _xt[zc] = _F.u_of_col(run[1] - 1) * 0.01 if run else 0.0
+    return _xt[zc]
+u_, w_ = Wa, vdir(d)
+# --- tube rings (perpendicular to the arm) from the hand stub up to S_TOP
 n_r = max(3, int(round((S_TOP - MARGIN) / ARM_STEP)))
-s_list = [MARGIN + (S_TOP - MARGIN) * i / n_r for i in range(n_r + 1)]
-rings = [[bm.verts.new(p_) for p_ in hull_section(s_)] for s_ in s_list[:-1]]
-# top ring of the tube: morph the last two rings toward the body's cut outline so the shoulder join is flush
-TQ = np.array([((v.co - wrist).dot(Wa), (v.co - wrist).dot(Ta)) for v in top_loop])
-t_cw, t_ct = (TQ[:, 0].max() + TQ[:, 0].min()) / 2, (TQ[:, 1].max() + TQ[:, 1].min()) / 2
-t_ang = np.arctan2(TQ[:, 1] - t_ct, TQ[:, 0] - t_cw); t_rad = np.hypot(TQ[:, 0] - t_cw, TQ[:, 1] - t_ct)
-o_ = np.argsort(t_ang); TA = np.concatenate([t_ang[o_] - 2 * np.pi, t_ang[o_], t_ang[o_] + 2 * np.pi])
-TR = np.concatenate([t_rad[o_]] * 3)
-for j, frac in ((len(rings) - 1, 0.5), (len(rings) - 2, 0.2)):
-    for v in rings[j]:
-        q = v.co - wrist
-        sv = q.dot(d); w_ = q.dot(Wa); t_ = q.dot(Ta)
-        th = math.atan2(t_ - t_ct, w_ - t_cw)
-        tw = t_cw + float(np.interp(th, TA, TR)) * math.cos(th)
-        tt = t_ct + float(np.interp(th, TA, TR)) * math.sin(th)
-        v.co = wrist + d * sv + Wa * (w_ + frac * (tw - w_)) + Ta * (t_ + frac * (tt - t_))
+ring_pts = [section(wrist + d * (MARGIN + (S_TOP - MARGIN) * i / n_r), d)[0] for i in range(n_r + 1)]
+# --- shoulder cap: rings sampled by rays from the shoulder joint J (the shoulder is star-shaped about J, unlike
+# about a ring centre near the armpit). Polar angle phi from the down-arm direction, azimuth = the tube's own.
+J = sh_pt
+def sph_dir(phi, th):
+    return (-d) * math.cos(phi) + (u_ * math.cos(th) + w_ * math.sin(th)) * math.sin(phi)
+def sph_of(p_):
+    q = p_ - J
+    return math.atan2(q.cross(-d).length, q.dot(-d)), math.atan2(q.dot(w_), q.dot(u_)), q.length
+top = [sph_of(p_) for p_ in ring_pts[-1]]
+# armpit point: torso edge just below the armpit, at the arm's depth. The cap stops ARMPIT_KEEP short of it so the
+# join does not crowd into the tight armpit hollow (folded slivers there on the male).
+x_ap = x_torso(lm["armpit"] * 0.01 - 0.01)
+A_pit = Vector((x_ap, lm["arm_y"] * 0.01, lm["armpit"] * 0.01))
+phi_max = []
+for phi0, th, r0 in top:
+    phi, prev, last = phi0, r0, phi0
+    while phi < math.radians(CAP_PHI_MAX):
+        phi += math.radians(2.0)
+        hit = bvh.ray_cast(J, sph_dir(phi, th), 0.3)[0]
+        if hit is None:
+            break
+        dist = (hit - J).length
+        if dist > 1.35 * prev:                                   # jumped onto the chest/back: cap ends
+            break
+        if hit.z < lm["armpit"] * 0.01 and hit.x < x_torso(hit.z) + 0.012:   # torso side wall below the armpit
+            break
+        if hit.x < J.x * 0.55:                                   # heading over the trapezius toward the neck
+            break
+        if (hit - A_pit).length < ARMPIT_KEEP:                  # keep clear of the armpit hollow
+            break
+        prev, last = dist, phi
+    phi_max.append(max(phi0 + math.radians(6), last - math.radians(3)))
+pm = np.array(phi_max)
+for _ in range(2):                                               # smooth the cap outline around the arm
+    pm = (np.roll(pm, 1) + 2 * pm + np.roll(pm, -1)) / 4
+arc = np.mean([(pm[k] - top[k][0]) * top[k][2] for k in range(ARM_SEGS)])
+K = max(2, int(round(arc / ARM_STEP)))
+for j in range(1, K + 1):
+    pts = []
+    for k, (phi0, th, r0) in enumerate(top):
+        phi = phi0 + (pm[k] - phi0) * j / K
+        hit = bvh.ray_cast(J, sph_dir(phi, th), 0.3)[0]
+        pts.append(hit if hit is not None else J + sph_dir(phi, th) * r0)
+    ring_pts.append(pts)
+if NOSE_DEBUG_ARM:
+    k_out = int(np.argmin([abs(math.atan2(math.sin(t[1] - math.pi / 2), math.cos(t[1] - math.pi / 2))) for t in top]))
+    for jj, pts in enumerate(ring_pts):
+        p_ = pts[k_out]; q = p_ - wrist; sv = q.dot(d)
+        print("  COL ring %2d s/L=%.3f r=%.2f cm" % (jj, sv / L_arm, (q - d * sv).length * 100), flush=True)
+# even out the vertex spacing along each column across the tube->cap handover: cap rings are spaced by angle from
+# the shoulder joint, so on the outer deltoid (furthest from J) the first cap step was ~2x the tube step and one
+# long face bridged the dip where the deltoid starts (bump/kink in the front view). Columns are resampled at equal
+# arc length along the hull between the ring two below the tube top and the last cap ring (both kept).
+j0, j1 = max(0, n_r - 2), len(ring_pts) - 1
+tube_step = (S_TOP - MARGIN) / n_r
+for k in range(ARM_SEGS):
+    # long first cap step (outer deltoid): resample from two tube rings below; short columns (armpit side):
+    # resample only the cap part so its tiny, jittery steps become even (the tube rings there stay put)
+    ja = j0 if (ring_pts[n_r + 1][k] - ring_pts[n_r][k]).length >= 1.3 * tube_step else n_r
+    path = []
+    for jj in range(ja, j1):
+        a_, b_ = ring_pts[jj][k], ring_pts[jj + 1][k]
+        for t_ in range(8):
+            q = a_.lerp(b_, t_ / 8)
+            hit = bvh.find_nearest(q)[0]
+            path.append(hit if hit is not None else q)
+    path.append(ring_pts[j1][k])
+    cum = [0.0]
+    for pa, pb in zip(path[:-1], path[1:]):
+        cum.append(cum[-1] + (pb - pa).length)
+    tot = cum[-1]
+    for jj in range(ja + 1, j1):
+        target = tot * (jj - ja) / (j1 - ja)
+        i_ = max(0, min(len(cum) - 2, int(np.searchsorted(cum, target)) - 1))
+        f_ = (target - cum[i_]) / max(cum[i_ + 1] - cum[i_], 1e-9)
+        q = path[i_].lerp(path[i_ + 1], f_)
+        hit = bvh.find_nearest(q)[0]
+        ring_pts[jj][k] = hit if hit is not None else q
+TH = np.array([t[1] for t in top]); o_ = np.argsort(TH)
+THs = np.concatenate([TH[o_] - 2 * np.pi, TH[o_], TH[o_] + 2 * np.pi]); PMs = np.concatenate([pm[o_]] * 3)
+def phi_lim(th):
+    return float(np.interp(th, THs, PMs))
+# --- remove the body's arm + deltoid faces (everything the tube and cap replace)
+def replaced(co):
+    q = co - wrist; s_ = q.dot(d)
+    if s_ < S_TOP and (q - d * s_).length < 0.08 and co.x > x_torso(co.z) + 0.004:
+        return True
+    phi, th, r_ = sph_of(co)
+    return r_ < 0.3 and s_ >= S_TOP - 0.01 and phi < phi_lim(th) and co.x > x_torso(co.z) + 0.004
+kill = [f for f in bm.faces if replaced(f.calc_center_median()) and f.calc_center_median().x > 1e-3]
+bmesh.ops.delete(bm, geom=kill, context="FACES")
+rings = [[bm.verts.new(p_) for p_ in pts] for pts in ring_pts]
 for ra, rb in zip(rings[:-1], rings[1:]):
     for k in range(ARM_SEGS):
         bm.faces.new((ra[k], ra[(k + 1) % ARM_SEGS], rb[(k + 1) % ARM_SEGS], rb[k]))
-bm.edges.ensure_lookup_table()
-tl = set(top_loop)
-top_edges = [e for e in bm.edges if e.is_boundary and e.verts[0] in tl and e.verts[1] in tl]
-tube_top = set(rings[-1])
-tube_edges = [e for e in bm.edges if e.verts[0] in tube_top and e.verts[1] in tube_top]
-res_sh = bmesh.ops.bridge_loops(bm, edges=top_edges + tube_edges, use_pairs=False, use_cyclic=False,
-                                use_merge=False, merge_factor=0.5, twist_offset=0)
-print("arm tube: %d rings x %d, top loop %d verts, shoulder bridge %d faces" %
-      (len(rings), ARM_SEGS, len(top_loop), len(res_sh["faces"])), flush=True)
+def boundary_cycles(verts):
+    """closed loops formed by open (boundary) edges among verts"""
+    vs = set(verts)
+    adj = {v: [e.other_vert(v) for e in v.link_edges if e.is_boundary and e.other_vert(v) in vs] for v in vs}
+    seen, cycles = set(), []
+    for v0 in vs:
+        if v0 in seen or len(adj[v0]) != 2:
+            continue
+        cyc, prev, cur = [v0], None, v0
+        seen.add(v0)
+        while True:
+            nxt = [w for w in adj[cur] if w is not prev]
+            if not nxt:
+                break
+            nx = nxt[0]
+            if nx is v0:
+                cycles.append(cyc); break
+            if nx in seen or len(adj[nx]) != 2:
+                break
+            cyc.append(nx); seen.add(nx); prev, cur = cur, nx
+    return cycles
+ring_set = {v for r_ in rings for v in r_}
+hole_v = [v for v in bm.verts if v.is_boundary and v.co.x > 1e-4 and v not in ring_set]
+cyc_all = boundary_cycles(hole_v)
+print("shoulder hole cycles:", [len(c_) for c_ in cyc_all], flush=True)
+top_loop = max(cyc_all, key=len)
+# --- zipper the cap's last ring to the hole, both ordered by azimuth around the arm axis through J
+def az(v):
+    q = v.co - J
+    return math.atan2(q.dot(w_), q.dot(u_))
+def ordered(seq):
+    seq = list(seq)
+    P_ = [((v.co - J).dot(u_), (v.co - J).dot(w_)) for v in seq]
+    area = sum(P_[i][0] * P_[(i + 1) % len(P_)][1] - P_[(i + 1) % len(P_)][0] * P_[i][1] for i in range(len(P_)))
+    if area < 0:
+        seq = seq[::-1]
+    k0 = min(range(len(seq)), key=lambda i: abs(az(seq[i])))
+    return seq[k0:] + seq[:k0]
+def unwrap(seq):
+    out, prev = [], None
+    for v in seq:
+        a_ = az(v)
+        if prev is not None:
+            while a_ < prev - math.pi:
+                a_ += 2 * math.pi
+            while a_ > prev + math.pi:
+                a_ -= 2 * math.pi
+        out.append(a_); prev = a_
+    return out
+LA, LB = ordered(rings[-1]), ordered(top_loop)
+AA, AB = unwrap(LA), unwrap(LB)
+AB = [x + 2 * math.pi * round((AA[0] - AB[0]) / (2 * math.pi)) for x in AB]
+na, nb = len(LA), len(LB)
+i = j = 0
+nfaces = 0
+while i < na or j < nb:
+    ai_next = AA[(i + 1) % na] + (2 * math.pi if i + 1 >= na else 0)
+    bj_next = AB[(j + 1) % nb] + (2 * math.pi if j + 1 >= nb else 0)
+    if j >= nb or (i < na and ai_next <= bj_next):
+        f = (LA[i % na], LA[(i + 1) % na], LB[j % nb]); i += 1
+    else:
+        f = (LA[i % na], LB[(j + 1) % nb], LB[j % nb]); j += 1
+    try:
+        bm.faces.new(f); nfaces += 1
+    except ValueError:
+        pass
+bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+arm_stub_guard = set(rings[0])   # the wrist ring must stay where the hand joins
+# --- blend the join: a few edge rings either side of it relax and snap onto the hull
+seam = set(LA) | set(LB)
+band, frontier = set(seam), set(seam)
+for _ in range(3):
+    nxt = {e.other_vert(v) for v in frontier for e in v.link_edges} - band
+    band |= nxt; frontier = nxt
+band_v = [v for v in band if not v.is_boundary]
+for _ in range(12):
+    newp = {}
+    for v in band_v:
+        nb_ = [e.other_vert(v).co for e in v.link_edges]
+        q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.5)
+        hit = bvh.find_nearest(q)[0]
+        newp[v] = hit if hit is not None else q
+    for v, q in newp.items():
+        v.co = q
+# untangle: faces near the join that point into the body (folded zipper slivers) get their verts relaxed
+zone = {v for v in band} | {e.other_vert(v) for v in band for e in v.link_edges}
+def folded():
+    out = []
+    for f in {f for v in zone for f in v.link_faces}:
+        f.normal_update()
+        loc, n_, _i, _d = bvh.find_nearest(f.calc_center_median())
+        if n_ is not None and (f.normal.dot(n_) < 0.2 or f.calc_area() < 1e-7):
+            out.append(f)
+    for e in {e for v in zone for e in v.link_edges}:   # sharp creases (slivers folding > ~55 deg)
+        if len(e.link_faces) == 2 and e.link_faces[0].normal.dot(e.link_faces[1].normal) < 0.55:
+            out.extend(e.link_faces)
+    return list(set(out))
+n_fold0 = len(folded())
+for it in range(65):
+    bad = folded()
+    if not bad:
+        break
+    mv = {v for f in bad for v in f.verts}
+    if it < 50:
+        mv |= {e.other_vert(v) for v in list(mv) for e in v.link_edges}  # one ring of neighbours while snapping
+    mv = {v for v in mv if not v.is_boundary and v not in arm_stub_guard}
+    for v in mv:
+        nb_ = [e.other_vert(v).co for e in v.link_edges]
+        q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.6 if it < 50 else 0.3)
+        if it < 50:                                       # first snap to the hull, then free relax (tight armpit)
+            hit = bvh.find_nearest(q)[0]
+            q = hit if hit is not None else q
+        v.co = q
+# remaining creases come from how the zipper triangles connect: flip the shared edge of two triangles when
+# that makes them fold less
+def dihedral(e):
+    f1, f2 = e.link_faces
+    f1.normal_update(); f2.normal_update()
+    return f1.normal.dot(f2.normal)
+n_flip = 0
+for _ in range(3):
+    for e in list({e for v in zone for e in v.link_edges}):
+        if not e.is_valid or len(e.link_faces) != 2 or any(len(f.verts) != 3 for f in e.link_faces):
+            continue
+        before = dihedral(e)
+        if before > 0.55:
+            continue
+        r = bmesh.ops.rotate_edges(bm, edges=[e], use_ccw=False)
+        ne = r["edges"][0] if r["edges"] else None
+        if ne is None or len(ne.link_faces) != 2:
+            continue
+        if dihedral(ne) <= before:                       # not better: flip back
+            bmesh.ops.rotate_edges(bm, edges=[ne], use_ccw=True)
+        else:
+            n_flip += 1
+print("shoulder join folds: %d -> %d (%d edge flips)" % (n_fold0, len(folded()), n_flip), flush=True)
+if NOSE_DEBUG_ARM:
+    ring_of = {v: k for k, r_ in enumerate(rings) for v in r_}
+    hole_s = set(top_loop)
+    for f in folded():
+        tags = ["R%d" % ring_of[v] if v in ring_of else ("H" if v in hole_s else ("b" if v in band else "-")) for v in f.verts]
+        c = f.calc_center_median()
+        print("  FOLD", tags, tuple(round(x * 100, 1) for x in c), flush=True)
+print("arm tube: %d tube + %d cap rings x %d, tube top %.2f, cap phi %.0f-%.0f deg, hole %d verts, join %d faces" %
+      (n_r + 1, K, ARM_SEGS, S_TOP / L_arm, math.degrees(pm.min()), math.degrees(pm.max()), len(top_loop), nfaces), flush=True)
 arm_loop_verts = set(rings[0])
 
 # ---- 4. hand (left hand on +X), subdivided cage
