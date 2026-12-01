@@ -12,6 +12,24 @@ FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (bui
 THUMB_PALM = 0.5     # thumb track/width blended this far from the hand_back photo toward the hand_palm photo
 
 
+def hand_frame(lm):
+    """Hand placement frame (unit vectors): d up the arm (front plane), Lw toward the fingertips, W thumb side
+    (forward), T dorsal. The forearm leans forward toward the wrist in the side photo (lm arm_side centre line):
+    the hand follows that lean (it hung straight down off a leaning forearm, a kink at the wrist)."""
+    d = Vector((lm["arm_dir"][0], 0, lm["arm_dir"][1]))
+    lean = 0.0
+    if "arm_side" in lm:
+        A = np.array(lm["arm_side"])
+        zc = (A[:, 1] + A[:, 2]) / 2
+        z0 = lm["wrist"][1]
+        z1 = z0 + d.z * 8.0                      # 8 cm up the arm
+        lean = float(np.interp(z1, A[:, 0], zc) - np.interp(z0, A[:, 0], zc)) / 8.0
+    Lw = (-d + Vector((0.0, -lean, 0.0))).normalized()
+    W = Vector((0, -1, 0))
+    W = (W - Lw * W.dot(Lw)).normalized()
+    return d, Lw, W, W.cross(Lw), lean
+
+
 def _resample_track(poly, n):
     """(x, y, w) polyline tip -> web resampled to n points at equal arc length (in x, y)."""
     P = np.array(poly, dtype=float)

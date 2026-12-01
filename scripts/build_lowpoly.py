@@ -935,9 +935,8 @@ hme = bpy.data.meshes.new("hand"); hbm.to_mesh(hme); hbm.free()
 hob = bpy.data.objects.new("hand", hme); bpy.context.scene.collection.objects.link(hob)
 m = hob.modifiers.new("sub", "SUBSURF"); m.levels = 1; m.render_levels = 1
 apply_mods(hob)
-Lw = -d                                  # toward fingertips
-W = Vector((0, -1, 0))                   # thumb side = forward
-T = W.cross(Lw)                          # dorsal = outward
+_d, Lw, W, T, _lean = hand_build.hand_frame(lm)    # follows the forearm's lean in the side photo
+print("hand lean: %.1f deg forward (forearm centre line)" % math.degrees(math.atan(_lean)), flush=True)
 M = Matrix((W, Lw, T)).transposed()      # columns W, L, T
 hme = hob.data
 off = len(bm.verts)

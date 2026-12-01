@@ -45,8 +45,7 @@ for ob in [o for o in sc.objects if o.type == "MESH" and not o.hide_render]:
     w = ob.copy(); w.data = ob.data; sc.collection.objects.link(w)
     m = w.modifiers.new("wf", "WIREFRAME"); m.thickness = 0.0004; m.use_replace = True
     w.color = (0.1, 0.1, 0.1, 1)
-d = Vector((lm["arm_dir"][0], 0, lm["arm_dir"][1]))
-Lw = -d; W = Vector((0, -1, 0)); T = W.cross(Lw)
+d, Lw, W, T, _lean = hand_build.hand_frame(lm)      # same frame the hand was placed with
 wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
 hl = lm["hand_len"]
 cm_per_px = hl / L_px

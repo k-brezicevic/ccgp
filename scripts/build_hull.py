@@ -252,6 +252,9 @@ def analyse(sex):
               arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
               front_scale=F.s, side_scale=S.s, front_cx=F.cx, side_cx=S.cx)
     lm["arm_side"] = arm_side_profile(sex, lm)
+    # the hand / wrist sit on the arm's own centre line at the wrist (side photo), not on the side silhouette's
+    # mid-depth at armpit height (that put the female hand ~1.5 cm in front of the forearm)
+    lm["arm_y"] = arm_yc_hy(lm, wrist[1])[0]
     lm["shoulder_y"] = arm_yc_hy(lm, z_sh)[0]
     # wrist width (front) for the hand builder
     i_w = int(np.argmin(np.abs(zs - wrist[1])))
@@ -342,6 +345,9 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             k = np.interp(t, [0, 0.45, 0.75, 1.0], [1.0, 1.0, 1.15, 1.45])
             hxa = (x1 - x0) / 2
             yc_a, hya = arm_yc_hy(lm, z)            # centre and depth from the side photo (wider to the shoulder)
+            # never thinner than the width-based estimate: the side-photo edges run inside the forearm (hip and
+            # hand edges nearby), which left the forearm and wrist too thin
+            hya = max(hya, hxa * cos_al * k)
             if hw_fore > 0:   # lower forearm: ease the hand-width depth toward the hand photo's forearm width
                 ramp = float(np.clip((t - 0.55) / 0.3, 0, 1))
                 hya = max(hya, hw_fore * ramp + hya * (1 - ramp))

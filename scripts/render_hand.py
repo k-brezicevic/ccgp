@@ -9,6 +9,7 @@ import numpy as np
 from mathutils import Vector, Matrix
 import common as C
 import imgutil as iu
+import hand_build
 
 args = sys.argv[sys.argv.index("--") + 1:]
 sex, tag = args[0], args[1]
@@ -25,15 +26,13 @@ for ob in [o for o in sc.objects if o.type == "MESH" and not o.hide_render]:
     m = w.modifiers.new("wf", "WIREFRAME"); m.thickness = 0.0004; m.use_replace = True
     w.color = (0.1, 0.1, 0.1, 1)
 
-d = Vector((lm["arm_dir"][0], 0, lm["arm_dir"][1]))
-Lw = -d; W = Vector((0, -1, 0)); T = W.cross(Lw)
+d, Lw, W, T, _lean = hand_build.hand_frame(lm)      # same frame the hand was placed with
 wrist = Vector((lm["wrist"][0], lm["arm_y"], lm["wrist"][1])) * 0.01
 hl = lm["hand_len"]
 cm_per_px = hl / hm["L_px"]
 Wp, Hp = hm["img_w"], hm["img_h"]
 x = ((Wp - 1) / 2 - hm["cx_px"]) * cm_per_px * 0.01
 # the hand cage is shifted so its forearm stub is centred on the arm axis (hand_build): shift the photo too
-import hand_build
 E = np.array(hm["edges"]); F_ = hand_build.FOREARM
 fc = float(np.mean([(np.interp(y, E[:, 0], E[:, 1]) + np.interp(y, E[:, 0], E[:, 2])) / 2 for y in (-F_, -F_ / 2)]))
 if not os.environ.get("NO_FC"):
