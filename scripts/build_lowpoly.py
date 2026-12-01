@@ -196,6 +196,7 @@ MARGIN = hand_build.FOREARM * lm["hand_len"] * 0.01 + 0.012
 ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of wrist->shoulder)
 ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
 NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
+PIT_SINK = 0.002        # free relax in the armpit untangle may sink at most this far below the hull (m)
 ARMPIT_KEEP = 0.05      # cap stays this far from the armpit point (m); 3-4 cm still left folds on the male
 CAP_PHI_MAX = float(os.environ.get('CAP_PHI_MAX', '145.0'))     # shoulder cap may extend up to this polar angle from the down-arm direction (deg)
 hands["wrist_t"] = lm.get("wrist_w_front", 0.2 * lm["hand_len"]) / lm["hand_len"]
@@ -327,6 +328,12 @@ for k in range(ARM_SEGS):
     # long first cap step (outer deltoid): resample from two tube rings below; short columns (armpit side):
     # resample only the cap part so its tiny, jittery steps become even (the tube rings there stay put)
     ja = j0 if (ring_pts[n_r + 1][k] - ring_pts[n_r][k]).length >= 1.3 * tube_step else n_r
+    # very short columns (armpit side: the cap spans only a few degrees there) bunch the cap rings into ~5 mm steps
+    # that fold across the armpit apex (crease under the arm): start lower on the tube until steps are >= 0.7 tube step
+    def _len(a0):
+        return sum((ring_pts[jj + 1][k] - ring_pts[jj][k]).length for jj in range(a0, j1))
+    while ja > 1 and _len(ja) < 0.7 * tube_step * (j1 - ja):
+        ja -= 1
     path = []
     for jj in range(ja, j1):
         a_, b_ = ring_pts[jj][k], ring_pts[jj + 1][k]
@@ -472,9 +479,12 @@ for it in range(65):
     for v in mv:
         nb_ = [e.other_vert(v).co for e in v.link_edges]
         q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.6 if it < 50 else 0.3)
-        if it < 50:                                       # first snap to the hull, then free relax (tight armpit)
-            hit = bvh.find_nearest(q)[0]
-            q = hit if hit is not None else q
+        hit, hn, _i, _d = bvh.find_nearest(q)
+        if hit is not None:
+            if it < 50:                                   # first snap to the hull, then free relax (tight armpit)
+                q = hit
+            elif (q - hit).dot(hn) < -PIT_SINK:           # free relax must not dent the armpit into the body
+                q = hit - hn * PIT_SINK
         v.co = q
 # remaining creases come from how the zipper triangles connect: flip the shared edge of two triangles when
 # that makes them fold less
