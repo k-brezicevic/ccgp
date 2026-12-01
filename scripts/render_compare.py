@@ -66,7 +66,8 @@ def shot(ref_path, mask, s, centre_u, centre_z, direction):
     comp = ref * (1 - 0.6 * a) + rgba[:, :, :3] * 0.6 * a
     e = mask ^ (iu.box_blur(mask.astype(np.float32), 1) > 0.99)
     e = iu.box_blur(e.astype(np.float32), 1) > 0.2
-    comp[e] = (1, 0.1, 0.1)
+    if os.environ.get("OUTLINE", "1") != "0":   # red photo-silhouette line (OUTLINE=0: none)
+        comp[e] = (1, 0.1, 0.1)
     model = a[:, :, 0] > 0.5
     iou = (model & mask).sum() / max((model | mask).sum(), 1)
     return comp, iou

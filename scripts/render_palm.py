@@ -67,7 +67,8 @@ rgba = iu.load_rgba(p)[:, ::-1].copy(); os.remove(p)
 a = rgba[:, :, 3:4]
 comp = ref * (1 - 0.6 * a) + rgba[:, :, :3] * 0.6 * a
 e = mask ^ (iu.box_blur(mask.astype(np.float32), 1) > 0.99)
-comp[iu.box_blur(e.astype(np.float32), 1) > 0.2] = (1, 0.1, 0.1)
+if os.environ.get("OUTLINE", "1") != "0":   # red photo-silhouette line (OUTLINE=0: none)
+    comp[iu.box_blur(e.astype(np.float32), 1) > 0.2] = (1, 0.1, 0.1)
 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{tag}_palm.png"), iu.downscale(comp, 2))
 model = rgba[:, :, 3] > 0.5
 crop = slice(0, int(min(Hp, wr + 0.25 * L_px)))
