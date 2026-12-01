@@ -14,6 +14,9 @@ from mathutils import Vector
 
 CM = 0.01
 NOSE_DEBUG = False
+EAR_RIM_BEVEL = 0.0025   # m, ear rim bevel width (rounded helix edge)
+EAR_RIM_MIN_H = 0.004    # m, bevel the rim only where the flap stands at least this far off the head
+EAR_RIM_SEGS = 2         # ear rim bevel segments (0 = hard edge)
 NOSTRIL_TILT = 0.0016   # back edge of the nostril raised into the nose (m): opening faces down/back
 WING_BACK_PULL = 0.0    # extra pull of the wing ring toward the rim behind the nostril (0 = off)
 NOSE_PATCH = (1.0, 1.25, 1.5)   # nose patch radius x R: widen only until the patch has enough faces
@@ -666,6 +669,15 @@ def build_ear(bm, face, hx_at, project, bvh=None):
         v.co.x = xs + 0.003 + (rim_x(v.co.y, v.co.z, xs) - xs) * 0.25
     feat = set(root) | set(rim_outer) | set(ring2) | set(bowl)
     relax(list(ring_neighbours(loops[0], feat, 2)), iters=3, factor=0.4, project=project)
+    # round the rim: the back wall meets the front of the flap at one hard edge loop; bevel it with
+    # EAR_RIM_SEGS segments so the helix reads as a rolled edge
+    # only where the flap stands clear of the head: along the attached front edge the wall is 1-2 mm high and a
+    # bevel there folds over itself
+    rset = {v for v in rim if v.is_valid and v.co.x - surface_x(v.co.y, v.co.z, v.co.x - 0.01) > EAR_RIM_MIN_H}
+    rim_edges = [e for e in {e for v in rset for e in v.link_edges} if all(w in rset for w in e.verts)]
+    if rim_edges and EAR_RIM_SEGS > 0:
+        bmesh.ops.bevel(bm, geom=rim_edges + list(rset), offset=EAR_RIM_BEVEL, offset_type="OFFSET",
+                        segments=EAR_RIM_SEGS, profile=0.5, affect="EDGES", clamp_overlap=True)
     return root
 
 

@@ -230,7 +230,17 @@ def head_model(sex, lm):
             ear_front=(ys_(s["ear_front"][0]), float(zc(s["ear_front"][1]))),
         )
         if s.get("ear_contour"):
-            face["ear_contour"] = [(ys_(c), float(zc(r))) for c, r in s["ear_contour"]]
+            ec = [(ys_(c), float(zc(r))) for c, r in s["ear_contour"]]
+            # the ear's top in the front close-up can sit higher than the side trace (male: 0.4 cm): stretch the
+            # upper half of the outline up to it (raise only)
+            z_top_f = float(zf(f["ear_top_row"]))
+            zs_e = [z for _, z in ec]
+            z_mid, z_top_s = (max(zs_e) + min(zs_e)) / 2, max(zs_e)
+            if z_top_f > z_top_s:
+                k_ = (z_top_f - z_mid) / max(z_top_s - z_mid, 1e-6)
+                ec = [(y, z if z <= z_mid else z_mid + (z - z_mid) * k_) for y, z in ec]
+                dbg["ear_top_raise"] = z_top_f - z_top_s
+            face["ear_contour"] = ec
         # ear protrusion per height from the front close-up silhouette (outer edge, both sides averaged)
         ez, ex = [], []
         for r in range(int(f["ear_top_row"]) - 5, int(f["ear_bottom_row"]) + 6):

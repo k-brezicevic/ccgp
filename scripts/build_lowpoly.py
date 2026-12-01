@@ -153,7 +153,9 @@ mouth_loops, mouth_inner = face_build.build_mouth(hb, FACE, surf_y, PD, proj_ful
                                                   avoid=face_build.NOSE_ZONE.get('zone'))
 eye_loops, eye_inner = face_build.build_eye(hb, FACE, surf_y, proj_full)
 hx_at = lambda zc: float(np.interp(zc, hmod["zs"], hmod["hx"]))
+_v_before_ear = set(hb.verts)
 face_build.build_ear(hb, FACE, hx_at, proj_full, bvh=bvh)
+ear_verts = set(hb.verts) - _v_before_ear          # ear flap (rim bevel etc.): kept out of the head untangle
 print("head faces (full)", len(hb.faces), "eye loops", [len(l) for l in eye_loops],
       "mouth loops", [len(l) for l in mouth_loops], flush=True)
 for v in hb.verts:                      # intended centre-line verts -> exactly x = 0
@@ -174,7 +176,7 @@ bmesh.ops.dissolve_degenerate(hb, edges=hb.edges[:], dist=2e-4)
 # crumple where the centre-line snapping above pulls near-seam verts onto x = 0 and the profile (a visible
 # crumpled patch on the forehead). Relax the verts of crossing / degenerate faces (+1 ring) along the hull; seam
 # verts stay on x = 0, feature (nose / mouth / eye) verts stay put.
-_feat = {v for v in set(nose_feat) | set().union(*map(set, mouth_loops), mouth_inner)
+_feat = {v for v in set(nose_feat) | ear_verts | set().union(*map(set, mouth_loops), mouth_inner)
          | set().union(*map(set, eye_loops), eye_inner) if v.is_valid}
 n_hfix = 0
 for _it in range(40):
