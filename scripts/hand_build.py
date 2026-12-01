@@ -9,7 +9,9 @@ import numpy as np
 from mathutils import Vector
 
 FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (built from the photo)
-THUMB_PALM = 0.5     # thumb track/width blended this far from the hand_back photo toward the hand_palm photo
+THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
+THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
+                     # the thumb follows the hand_back photo, user choice)
 
 
 def hand_frame(lm):
@@ -202,7 +204,7 @@ def build_hand(meas, hand_len, sex):
         ax, az = q @ ax, q @ az
         ax = (ax - d * ax.dot(d)).normalized(); az = ax.cross(d).normalized()
         d_prev = d
-        cs.append(c); hw.append(w / 2 * L * 1.12); ht.append(w * 0.8 / 2 * L * 1.12)
+        cs.append(c); hw.append(w / 2 * L * THUMB_W); ht.append(w * 0.8 / 2 * L * THUMB_W)
         axs.append(ax); azs.append(az)
         prev_c = c
     tube(base_ring, cs, hw, ht, axs, azs, 1)

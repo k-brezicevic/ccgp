@@ -60,4 +60,15 @@ iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{tag}_hand.png"), iu.downsca
 model = rgba[:, :, 3] > 0.5
 crop = slice(0, int(min(Hp, hm["wrist_row"] + 0.25 * hm["L_px"])))   # ignore the arm beyond the photo's forearm
 iou = (model[crop] & mask[crop]).sum() / max((model[crop] | mask[crop]).sum(), 1)
-print("IOU-hand", sex, tag, "%.3f" % iou, flush=True)
+# thumb region (as render_palm): right of the index finger's base, between the wrist and the index base
+import hand_measure as HM
+tr = HM.track_fingers(mask)
+thumb = max(tr, key=lambda t: t["rows"][0])
+fingers = sorted([t for t in tr if t is not thumb], key=lambda t: np.mean(t["segs"][0]))
+L_px = hm["L_px"]
+c0 = int(np.mean(fingers[-1]["segs"][-1]) + 0.05 * L_px)
+r0, r1 = int(min(thumb["rows"][0], fingers[-1]["merged_at"] or hm["wrist_row"]) - 0.05 * L_px), hm["wrist_row"]
+mt, pt = model[r0:r1, c0:], mask[r0:r1, c0:]
+iou_t = (mt & pt).sum() / max((mt | pt).sum(), 1)
+print("IOU-hand", sex, tag, "%.3f" % iou, "IOU-thumb %.3f" % iou_t,
+      "model-only px %d photo-only px %d" % ((mt & ~pt).sum(), (pt & ~mt).sum()), flush=True)
