@@ -10,6 +10,8 @@ import imgutil as iu
 
 _LMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarks.json")
 FACE_LM = json.load(open(_LMP)) if os.path.exists(_LMP) else {}
+NECK_BACK_FULL = 0.45   # back of neck follows the body side photo fully up to this x head length above the menton
+NECK_BACK_FADE = 0.65   # ... fading out by this height (outward only)
 
 
 def front_edge(mask):
@@ -126,6 +128,18 @@ def head_model(sex, lm):
     zs = np.arange(z_men - 6, H + 0.5, 0.25)
     rs = np.clip(np.round(tcs + (H - zs) / s_side).astype(int), 0, len(fc) - 1)
     yf = yc(fc[rs]); yb = yc(bc[rs])
+    # back of the neck / lower skull: the close-up shows a deeper neck curve than the full-body side photo
+    # (head tipped slightly back in the close-up; male up to 1.6 cm deeper). Push the back out to the body side
+    # photo's outline where that is further back, fully up to NECK_BACK_FULL x head length above the menton,
+    # fading out by NECK_BACK_FADE (outward only: never cuts into the close-up's skull)
+    Lh_ = H - zc(lc["men"])
+    z_men_ = zc(lc["men"])
+    yb_body = np.array([S.u_of_col(bb[int(round(S.row_of_z(z)))]) if 0 <= int(round(S.row_of_z(z))) < len(bb)
+                        and not np.isnan(bb[int(round(S.row_of_z(z)))]) else -1e9 for z in zs])
+    yb_body = np.convolve(np.pad(yb_body, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    t_ = np.clip((zs - (z_men_ + NECK_BACK_FULL * Lh_)) / ((NECK_BACK_FADE - NECK_BACK_FULL) * Lh_), 0, 1)
+    w_ = 1 - t_ * t_ * (3 - 2 * t_)
+    yb = yb + np.maximum(yb_body - yb, 0.0) * w_
     rf = np.clip(np.round(tcf + (H - zs) / s_front).astype(int), 0, mf.shape[0] - 1)
     hx = np.array([(np.nonzero(mf[r])[0][-1] - cxf + 0.5) * s_front if mf[r].any() else 0 for r in rf])
     hx_l = np.array([(cxf - np.nonzero(mf[r])[0][0] + 0.5) * s_front if mf[r].any() else 0 for r in rf])

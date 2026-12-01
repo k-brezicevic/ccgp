@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 SEXES="${@:-male female}"
 HALF_QUADS_male="1150 1000"
-HALF_QUADS_female="1080 1000"
+HALF_QUADS_female="1150 1000"
 for s in $SEXES; do
   echo "== $s: hull"
   timeout 600 "$B" -b --factory-startup -P scripts/build_hull.py -- $s 2>&1 | grep -E "islands|crotch gap|male bulge|Error|Traceback"
@@ -13,14 +13,17 @@ for s in $SEXES; do
   ok=0
   best=""
   # QuadriFlow layouts vary a lot by seed: build each seed, keep the one with the fewest remaining armpit-join
-  # folds and self-intersections (score = folds + 3 x self-intersections; stop early at zero)
+  # folds and self-intersections (score = folds + 3 x self-intersections + triangle shortfall; stop early at zero)
   for seed in 0 2 3 4 5 6 7 8 9 10 11 12; do
     log=$(QF_SEED=$seed timeout 150 "$B" -b work/${s}_hull.blend --factory-startup -P scripts/build_lowpoly.py -- $s ${!q} 2>&1)
     echo "$log" | grep -qE "non-manifold-edges=0" || { echo "== $s: seed $seed failed/non-manifold"; continue; }
     [ output/${s}_base.blend -nt work/${s}_hull.blend ] || continue
     folds=$(echo "$log" | sed -n 's/.*shoulder join folds: [0-9]* -> \([0-9]*\).*/\1/p')
     selfx=$(echo "$log" | sed -n 's/.*self-intersections=\([0-9]*\).*/\1/p')
-    score=$(( ${folds:-99} + 3 * ${selfx:-99} ))
+    tris=$(echo "$log" | sed -n 's/.*tris=\([0-9]*\).*/\1/p' | tail -1)
+    # + 1 per 200 triangles below the 12k target (layouts vary ~10% in density by seed)
+    under=$(( (12000 - ${tris:-0}) / 200 )); [ $under -lt 0 ] && under=0
+    score=$(( ${folds:-99} + 3 * ${selfx:-99} + under ))
     echo "== $s: seed $seed folds $folds self-intersections $selfx $(echo "$log" | grep -oE 'tris=[0-9]+')"
     if [ -z "$best" ] || [ "$score" -lt "$best" ]; then
       best=$score; cp output/${s}_base.blend work/_best_${s}.blend; cp output/${s}_base.fbx work/_best_${s}.fbx; ok=1
