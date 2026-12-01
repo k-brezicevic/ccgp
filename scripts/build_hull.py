@@ -12,6 +12,7 @@ import imgutil as iu
 import head
 
 R = 0.5  # voxel size, cm
+BULGE_W, BULGE_D, BULGE_PAD, BULGE_H = 4.5, 2.5, 0.2, 8.0   # male bulge: half-width, recess toward its sides, front pad, max height above the crotch (cm)
 
 
 def superellipse_inside(X, Y, xc, yc, hx, hy, p):
@@ -60,6 +61,25 @@ def analyse(sex):
     cand = np.nonzero(mid_empty & (zs < 0.6 * H) & (zs > 0.3 * H))[0]
     crotch_i = cand.max()
     z_crotch = zs[crotch_i]
+    # the dark shadow under the briefs segments as background: a triangular notch that made the leg gap widen just
+    # below the crotch before the thighs meet. If the upper-thigh gap widens again above its narrowest point (within
+    # 15 cm below the crotch), the notch is replaced by a narrow V: the gap tapers from the narrowest point straight
+    # up to the crotch (the legs join under the bulge), one smooth line with no widening.
+    z_join = None
+    lo = [i for i in np.nonzero((zs < z_crotch) & (zs > z_crotch - 15))[0] if Fp[i].any() and not Fp[i, 0]]
+    if lo:
+        first = {i: int(np.argmax(Fp[i])) for i in lo}
+        k = min(lo, key=lambda i: (first[i], -zs[i]))
+        above = [i for i in lo if zs[i] > zs[k]]
+        if any(first[i] > first[k] + 1 for i in above):
+            for i in range(k + 1, crotch_i + 1):
+                t = (zs[i] - zs[k]) / max(z_crotch - zs[k], 1e-6)
+                tgt = max(1, int(round(first[k] * (1 - t))))
+                f_i = int(np.argmax(Fp[i])) if Fp[i].any() else Fp.shape[1]
+                if f_i > tgt:
+                    Fp[i, tgt:f_i] = True
+            z_join = float(zs[k])
+            print("crotch gap: shadow notch -> V from z=%.1f up to the crotch at %.1f" % (zs[k], z_crotch), flush=True)
 
     # arm runs: outer run on +x side that is not the central/leg run
     arm = {}
@@ -105,7 +125,7 @@ def analyse(sex):
     i_neck = sel[np.argmin(cw[sel])]
     z_neck = zs[i_neck]
 
-    lm = dict(sex=sex, H=H, crotch=float(z_crotch), armpit=float(z_armpit),
+    lm = dict(sex=sex, H=H, crotch=float(z_crotch), thigh_join=z_join, armpit=float(z_armpit),
               neck=float(z_neck), fingertip=[float(tip[0]), float(z_tip)],
               wrist=[float(wrist[0]), float(wrist[1])], shoulder=[float(shoulder[0]), float(shoulder[1])],
               arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
@@ -213,14 +233,19 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     # keep the legs apart: the blur closes thigh gaps narrower than ~2 cm (fused inner thighs + an enclosed
     # window under the crotch). Re-open the gap between the legs at every height where the front photo shows one.
     nxh = full.shape[0] // 2                      # index of the first x >= 0 column
+    hgs = {}
     for i in range(len(zs)):
         if zs[i] >= lm["crotch"] or Fp[i, 0] or not Fp[i].any():
             continue
         first = int(np.argmax(Fp[i]))             # first solid column on the +x side = inner edge of the leg
         # half gap (cm) from the photo, at least ~9 mm (eased in over 2.5 cm below the crotch) so the crotch
         # underside arches smoothly into the inner thighs instead of a pinched slot
-        ease = min(max((lm["crotch"] - zs[i]) / 2.5, 0.0), 1.0)
-        hg = max(xs[first] - R / 2, 0.45, 0.9 * ease ** 0.5)
+        # (over the whole V when the crotch notch was replaced, so the floor does not turn the V into a slot)
+        l_ease = lm["crotch"] - lm["thigh_join"] if lm.get("thigh_join") else 2.5
+        ease = min(max((lm["crotch"] - zs[i]) / l_ease, 0.0), 1.0)
+        # V (crotch notch replaced): straight-sided taper to the apex; otherwise a rounded arch
+        hgs[i] = max(xs[first] - R / 2, 0.45 * min(1.0, 3 * ease), 1.1 * ease if lm.get("thigh_join") else 0.9 * ease ** 0.5)
+    for i, hg in hgs.items():
         ncol = int(np.ceil(hg / R))
         full[nxh - ncol:nxh + ncol, :, i] = False
     # head: a gentler volume blur (r=2) instead of none - removes the slice-to-slice ripples / dips of the
@@ -232,6 +257,36 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
         hv = blur3(hv, 2)
     full[:, :, k_head:] = (hv > 0.5)[:, :, 8:]
     full |= np.concatenate([feat[::-1], feat], axis=0)
+    # male bulge: the per-height sections give a flat-fronted pelvis (front level from x=0 to ~3 cm), which the
+    # low-poly smooths into a dip. Where the side photo's front stands clearly ahead of the thigh line below the
+    # crotch (the bulge, ~86-91 cm on the male), add a rounded midline volume: front on the side photo's
+    # silhouette, receding toward the sides, its height profile following the photo's front edge.
+    if lm["sex"] == "male":
+        xs_c = np.concatenate([-xs[::-1], xs])
+        Xc, Yc = np.meshgrid(xs_c, ys, indexing="ij")
+        def side_front(i):
+            lr = largest_run(Sw[i])
+            return None if lr is None else ys[lr[0]] - R / 2
+        i_ap = int(np.argmin(np.abs(zs - (lm.get("thigh_join") or lm["crotch"]))))
+        y_thigh = side_front(i_ap)                     # thigh front where the thighs meet
+        rows = [i for i, z in enumerate(zs) if lm["crotch"] < z < lm["crotch"] + BULGE_H and side_front(i) is not None
+                and side_front(i) < y_thigh - 0.4]
+        # keep only the lowest connected run (the bulge, not the belly above it)
+        run = []
+        for i in sorted(rows):
+            if run and i != run[-1] + 1:
+                break
+            run.append(i)
+        for i in run:
+            depth = y_thigh - side_front(i)              # how far it stands out (cm)
+            y_front = side_front(i) - BULGE_PAD          # padded: hull smoothing + low-poly chords take it back
+            wz = BULGE_W * min(1.0, depth / 1.0) ** 0.5
+            u = Xc / wz
+            yf_x = y_front + BULGE_D * (1 - np.sqrt(np.clip(1 - u * u, 0, 1)))   # recedes toward the sides
+            full[:, :, i] |= (np.abs(u) < 1) & (Yc >= yf_x) & (Yc <= y_front + BULGE_D + 1.0)
+        if run:
+            print("male bulge: z %.1f-%.1f, max %.1f cm ahead of the thigh line" %
+                  (zs[run[0]], zs[run[-1]], max(y_thigh - side_front(i) for i in run)), flush=True)
     # cut hands off along the plane perpendicular to the arm axis through the wrist
     xs_f = np.concatenate([-xs[::-1], xs])
     Xg, Zg = np.meshgrid(np.abs(xs_f), zs, indexing="ij")

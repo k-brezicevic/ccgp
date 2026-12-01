@@ -47,6 +47,7 @@ Z_HEAD = (hmod["z_men"] - 3.0) * 0.01          # head/neck split height
 NECK_GAP = 0.008
 HEAD_QUADS = int(args[2]) if len(args) > 2 else 1000
 SEED = int(os.environ.get("QF_SEED", "1"))
+CROTCH_RELAX = 10       # hull-snapped relax iterations around the crotch apex
 
 
 def half_piece(name, zmin=None, zmax=None):
@@ -167,6 +168,49 @@ bm = bmesh.new(); bm.from_mesh(body.data)
 for v in bm.verts:
     if v.is_boundary and abs(v.co.x) < 0.01:
         v.co.x = 0.0
+# QuadriFlow can leave centre-line (seam) verts well off the hull where the surface curves tightly (2 cm out at the
+# male bulge): put every body seam vert back on the hull's x=0 section (nearest point in the y-z plane)
+_sb = bmesh.new(); _sb.from_mesh(hull.data)
+bmesh.ops.bisect_plane(_sb, geom=_sb.verts[:] + _sb.edges[:] + _sb.faces[:], dist=1e-6,
+                       plane_co=(0, 0, 0), plane_no=(1, 0, 0), clear_inner=True)
+_segs = np.array([[(e.verts[0].co.y, e.verts[0].co.z), (e.verts[1].co.y, e.verts[1].co.z)] for e in _sb.edges
+                  if e.is_boundary and all(abs(v.co.x) < 1e-5 for v in e.verts)])
+_sb.free()
+_A, _AB = _segs[:, 0], _segs[:, 1] - _segs[:, 0]
+_L2 = (_AB ** 2).sum(1) + 1e-12
+n_seam, d_seam = 0, 0.0
+for v in bm.verts:
+    if v.is_boundary and v.co.x == 0.0:
+        p_ = np.array([v.co.y, v.co.z])
+        t_ = np.clip(((p_ - _A) * _AB).sum(1) / _L2, 0, 1)
+        Q_ = _A + _AB * t_[:, None]
+        dd = ((Q_ - p_) ** 2).sum(1); j_ = int(dd.argmin())
+        if dd[j_] > 1e-6:
+            v.co.y, v.co.z = float(Q_[j_, 0]), float(Q_[j_, 1])
+            n_seam += 1; d_seam = max(d_seam, math.sqrt(dd[j_]))
+print("seam verts snapped to the hull centre line: %d (max %.1f mm)" % (n_seam, d_seam * 1000), flush=True)
+def _seam_snap(co):
+    p_ = np.array([co.y, co.z])
+    t_ = np.clip(((p_ - _A) * _AB).sum(1) / _L2, 0, 1)
+    Q_ = _A + _AB * t_[:, None]
+    j_ = int(((Q_ - p_) ** 2).sum(1).argmin())
+    return Vector((0.0, float(Q_[j_, 0]), float(Q_[j_, 1])))
+# crotch apex: QuadriFlow leaves a star pole with sliver faces where the leg gap closes under the bulge.
+# Relax the verts around it (snapped to the hull; seam verts stay on the centre line)
+zc_ = lm["crotch"] * 0.01
+apex_v = [v for v in bm.verts if v.co.x < 0.06 and zc_ - 0.07 < v.co.z < zc_ + 0.03 and -0.12 < v.co.y < 0.08]
+for _ in range(CROTCH_RELAX):
+    newp = {}
+    for v in apex_v:
+        nb_ = [e.other_vert(v).co for e in v.link_edges]
+        q = v.co.lerp(sum(nb_, Vector()) / len(nb_), 0.5)
+        if v.is_boundary and v.co.x == 0.0:
+            newp[v] = _seam_snap(q)
+        elif not v.is_boundary:
+            hit = bvh.find_nearest(q)[0]
+            newp[v] = hit if hit is not None else q
+    for v, q in newp.items():
+        v.co = q
 vmap = {}
 for v in hb.verts:
     vmap[v] = bm.verts.new(v.co)
