@@ -20,6 +20,8 @@ FOOT_T = [0.0, 0.02, 0.06, 0.12, 0.25, 0.5, 0.72, 0.88, 0.95, 0.985, 1.0]   # he
 FOOT_W = [0.0, 0.42, 0.56, 0.62, 0.68, 0.78, 1.0, 0.92, 0.74, 0.45, 0.0]   # width fraction of the front width
 FOOT_CLOSEUP = {"female": True, "male": False}   # build the foot from foot_side / foot_top close-ups
 FOOT_SIDE_FULL = 8.0     # cm, the side close-up's profile is used fully below this height (blends out by FOOT_TOP)
+HEEL_LAT = 0.2           # cm, heel centre this far outward of the ankle centre
+HEEL_SHIFT_T = 0.55      # the heel shift fades out by this fraction of the foot length (heel -> toe)
 FOOT_BLUR_TOP = 8.0      # cm, the light foot blur fades out by this height (full 4 cm lower)
 FOOT_BLUR_R = 1          # feet get only this light a volume blur (voxels)
 SHOULDER_PAD = 0.5       # cm, outer shoulder / upper-arm edge padded before the blur (front photo outline)
@@ -128,7 +130,7 @@ def foot_plan_arrays(meas):
     return T, A, B
 
 
-def foot_section(X, Y, x0, x1, y0, y1, b, plan=None):
+def foot_section(X, Y, x0, x1, y0, y1, b, plan=None, x_ank=None):
     """Foot row section (plan view): front-photo width x0..x1, side-photo length y0 (toes, -y) .. y1 (heel).
     b = 1: foot outline - from the top close-up (plan = (T, A, B): inner / outer edge fractions along t), else the
     generic one: rounded narrow heel, waist at the arch, widest at the ball, rounded toe end, straight inner (medial,
@@ -143,6 +145,19 @@ def foot_section(X, Y, x0, x1, y0, y1, b, plan=None):
         f = np.interp(t, FOOT_T, FOOT_W)                    # width fraction along the foot
         xi_f = x0 + W * np.interp(t, [0.0, 0.3, 1.0], [0.10, 0.03, 0.0])
         xo_f = xi_f + W * f
+    if x_ank is not None:
+        # the heel sits under the ankle: the plan's heel (centred on the full front-photo width, which includes the
+        # forefoot spread) pointed ~1.2 cm outward. Shift the back of the foot so the heel centre is at the ankle
+        # centre (+ HEEL_LAT), fading out toward the ball
+        tq = np.array([0.06])
+        if plan is not None:
+            ch = x0 + W * 0.5 * (np.interp(tq, plan[0], plan[1]) + np.interp(tq, plan[0], plan[2]))[0]
+        else:
+            ch = x0 + W * (np.interp(0.06, [0.0, 0.3, 1.0], [0.10, 0.03, 0.0]) + 0.5 * np.interp(0.06, FOOT_T, FOOT_W))
+        u = np.clip(t / HEEL_SHIFT_T, 0.0, 1.0)
+        sh = (x_ank + HEEL_LAT - ch) * (1 - u * u * (3 - 2 * u))
+        xi_f = xi_f + sh
+        xo_f = xo_f + sh
     fe = np.power(np.clip(1 - np.abs(2 * t - 1) ** 2.2, 0, 1), 1 / 2.2)   # plain superellipse section
     cx = (x0 + x1) / 2
     xi = (1 - b) * (cx - W / 2 * fe) + b * xi_f
@@ -320,6 +335,10 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     fm = lm.get("foot")                             # foot close-up measurements (foot_measure), if used
     foot_side = np.array(fm["side"]) if fm else None
     foot_plan = foot_plan_arrays(fm) if fm else None
+    # ankle centre (front photo, leg run just above the foot sections): the heel is placed under it
+    i_ak = int(np.argmin(np.abs(zs - (FOOT_TOP * H + 1.0))))
+    a0_, a1_ = C.runs_1d(Fp[i_ak])[0]
+    x_ank = (xs[a0_] + xs[a1_ - 1]) / 2
     vox = np.zeros((len(xs), len(ys), len(zs)), dtype=bool)
     feat = np.zeros_like(vox)
     d = np.array(lm["arm_dir"])
@@ -422,7 +441,7 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             x0, x1 = xs[a0] - R / 2, xs[a1 - 1] + R / 2
             b_ft = float(np.clip((FOOT_TOP * H - z) / (FOOT_TOP * H - FOOT_FULL), 0, 1))
             if b_ft > 0:
-                inside |= foot_section(X, Y, x0, x1, y0, y1, b_ft, foot_plan)
+                inside |= foot_section(X, Y, x0, x1, y0, y1, b_ft, foot_plan, x_ank)
             else:
                 inside |= superellipse_inside(X, Y, (x0 + x1) / 2, yc, (x1 - x0) / 2, hy, 2.2)
             if z > lm["crotch"] - 7:
