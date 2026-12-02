@@ -518,6 +518,7 @@ for v in hb.verts:
 for f in hb.faces:
     bm.faces.new([vmap[v] for v in f.verts])
 head_set = set(vmap.values())
+ear_flap = [vmap[v] for v in ear_verts if v.is_valid and v in vmap]   # tagged "ear" at the end (build_shared.py)
 hb.free(); _hbm.free()
 bpy.data.objects.remove(headob)
 bm.edges.ensure_lookup_table()
@@ -1145,7 +1146,37 @@ bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 for v in bm.verts:   # only true seam verts may sit on x=0, or the mirror merge welds inner surfaces
     if not v.is_boundary and v.co.x < 0.002:
         v.co.x = 0.002
+bm.verts.index_update()
+_hand_idx = [v.index for v in hand_verts]
+_arm_idx = [v.index for r_ in rings for v in r_ if v.is_valid] + _hand_idx
+_ear_idx = [v.index for v in ear_flap if v.is_valid]
+_ring_idx = [(v.index, r_i, k_i) for r_i, r_ in enumerate(rings) for k_i, v in enumerate(r_) if v.is_valid]
 bm.to_mesh(body.data); bm.free()
+# hand_id = 1 + the vertex's index in the subdivided hand cage (same for both sexes): exact male <-> female
+# correspondence for build_shared.py (0 = not a hand vert; the mirror copies the id to the other hand). Set on the
+# mesh, not as a bmesh layer: adding a layer mid-build invalidates the vert sets used above.
+_hid = [0] * len(body.data.vertices)
+for i, vi in enumerate(_hand_idx):
+    _hid[vi] = i + 1
+body.data.attributes.new("hand_id", "INT", "POINT").data.foreach_set("value", _hid)
+# arm = 1 on the procedural arm (tube + shoulder cap rings) and the hand: build_shared.py warps and fits the arm
+# apart from the torso (in the armpit slit the two surfaces are only a few mm apart)
+_arm = [0] * len(body.data.vertices)
+for vi in _arm_idx:
+    _arm[vi] = 1
+body.data.attributes.new("arm", "INT", "POINT").data.foreach_set("value", _arm)
+# ear = 1 on the ear flap (the verts build_ear adds): fitted apart from the head, which it lies close to
+_ear = [0] * len(body.data.vertices)
+for vi in _ear_idx:
+    _ear[vi] = 1
+body.data.attributes.new("ear", "INT", "POINT").data.foreach_set("value", _ear)
+# arm_ring = 1 + ring index (wrist ring 0 .. top of the shoulder cap), arm_col = position around the ring
+# (ARM_SEGS columns, same frame for both sexes): build_shared.py maps the arm column by column
+_ar, _ac = [0] * len(body.data.vertices), [0] * len(body.data.vertices)
+for vi, r_i, k_i in _ring_idx:
+    _ar[vi], _ac[vi] = r_i + 1, k_i
+body.data.attributes.new("arm_ring", "INT", "POINT").data.foreach_set("value", _ar)
+body.data.attributes.new("arm_col", "INT", "POINT").data.foreach_set("value", _ac)
 
 # ---- 6. relax the bridge zone a bit, mirror
 for p in body.data.polygons:

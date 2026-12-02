@@ -35,6 +35,15 @@ for s in $SEXES; do
     cp work/_best_${s}.blend output/${s}_base.blend; cp work/_best_${s}.fbx output/${s}_base.fbx; cat work/_best_${s}.txt
   fi
   [ $ok = 1 ] || { echo "low-poly FAILED for $s"; continue; }
+done
+# shared topology: the female is refitted with the male mesh's vertices and faces (her own build is kept in
+# work/female_own.blend); output/base_shared.blend holds the male mesh with a "female" shape key
+if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.blend -nt work/female_hull.blend ]; then
+  echo "== shared topology: male -> female"
+  cp output/female_base.blend work/female_own.blend
+  timeout 900 "$B" -b work/female_own.blend --factory-startup -P scripts/build_shared.py -- male female 2>&1 |     grep -E "pairs|RBF|fit:|untangle|distance|STATS|saved|Error|Traceback"
+fi
+for s in $SEXES; do
   echo "== $s: renders"
   timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_compare.py -- $s lp wire head 2>&1 | grep -E "IOU|Error"
   HAND_ONLY=1 timeout 300 "$B" -b output/${s}_base.blend --factory-startup -P scripts/render_hand.py -- $s lp 2>&1 | grep -E "IOU|Error"
