@@ -39,6 +39,7 @@ N_LEG, N_TORSO = 44, 64                # cross-section slices per part
 ARM_SUB = 2                             # every n-th mapped arm vert is an RBF control point (all are pinned)
 A_LEG, A_TORSO = 16, 28                # sample angles per slice
 EAR_BIN = 7.5                           # deg, angular bins of the flap outlines the ear is mapped between
+LEG_SUB = 2                             # every n-th mapped leg vert is an RBF control point (all are pinned)
 HAND_SUB = 6                            # every n-th hand vert is an RBF control point (all are pinned in the fit)
 RBF_LAMBDA = 2e-5                       # RBF regularisation (smooths noisy section pairs)
 FIT_ITERS = 40
@@ -63,21 +64,24 @@ for ob in (tpl_ob, tgt_ob):
     assert all(abs(ob.matrix_world[i][j] - (i == j)) < 1e-9 for i in range(4) for j in range(4)), ob.name
 
 
+ATTRS = ("hand_id", "arm", "ear", "arm_ring", "arm_col", "leg_ring", "leg_col")
+
+
 def arrays(ob):
     me = ob.data
-    for a in ("hand_id", "arm", "ear", "arm_ring", "arm_col"):
+    for a in ATTRS:
         assert a in me.attributes, f"{ob.name}: attribute {a} missing - rebuild with the current build_lowpoly.py"
     V = np.array([v.co[:] for v in me.vertices])
     me.calc_loop_triangles()
     T = np.array([t.vertices[:] for t in me.loop_triangles])
-    att = {a: np.array([d.value for d in me.attributes[a].data]) for a in ("hand_id", "arm", "ear", "arm_ring", "arm_col")}
+    att = {a: np.array([d.value for d in me.attributes[a].data]) for a in ATTRS}
     L = np.where(att["ear"] == 1, EAR, np.where(att["arm"] == 1, ARM, BODY))
     Fp = [tuple(p.vertices) for p in me.polygons]
-    return V, T, att["hand_id"], L, Fp, att["arm_ring"], att["arm_col"]
+    return V, T, att["hand_id"], L, Fp, att["arm_ring"], att["arm_col"], att["leg_ring"], att["leg_col"]
 
 
-Vm, Tm, Hm, Lm, Fm, ARm, ACm = arrays(tpl_ob)
-Vf, Tf, Hf, Lf, Ff, ARf, ACf = arrays(tgt_ob)
+Vm, Tm, Hm, Lm, Fm, ARm, ACm, LRm, LCm = arrays(tpl_ob)
+Vf, Tf, Hf, Lf, Ff, ARf, ACf, LRf, LCf = arrays(tgt_ob)
 lms = {s: json.load(open(os.path.join(C.WORK, f"{s}_landmarks.json"))) for s in (TPL, TGT)}
 hms = {s: head.head_model(s, lms[s]) for s in (TPL, TGT)}
 print("template %s: %d verts %d faces | target %s: %d verts | template parts %s" %
@@ -221,9 +225,11 @@ def sections(zs_a, zs_b, kind, n_ang, mirror):
     return miss
 
 
-# legs and feet: heights scaled by the crotch height
+# feet: heights scaled by the crotch height, up to the leg tube (the tube and the pelvis band above it are mapped
+# ring by ring, below)
 ca, cb = lmA["crotch"] * cm, lmB["crotch"] * cm
-zs = np.linspace(0.006, ca - 0.015, N_LEG)
+z_tube = float(Vm[LRm == 1, 2].min()) - 0.005
+zs = np.linspace(0.006, z_tube, max(4, int(round(N_LEG * z_tube / (ca - 0.015)))))
 m1 = sections(zs, zs * cb / ca, "side", A_LEG, True)
 # torso, neck and head: piecewise-linear between the body / face landmark heights
 ka, kb = mono([k * cm for k in keys(TPL)], [k * cm for k in keys(TGT)])
@@ -320,6 +326,20 @@ for j, (i, q) in enumerate(sorted(arm_map.items())):
         add(Vm[i], q, frozenset([ARM]))
 print("arm: %d columns, rings template %d / target %d, %d verts mapped" %
       (len(colm) // 2, ARm.max(), ARf.max(), len(arm_map)), flush=True)
+# legs: the same procedural tube + pelvis band in both builds (LEG_SEGS columns from the ankle to just under the
+# pelvis cut, a different number of rings per sex): mapped like the arm columns
+lcm, lcf = columns(Vm, LRm, LCm), columns(Vf, LRf, LCf)
+assert set(lcm) == set(lcf), "leg columns differ between the builds"
+leg_map = {}
+for key, (idx, t) in lcm.items():
+    idf, tf = lcf[key]
+    for i, ti in zip(idx, t):
+        leg_map[i] = np.array([np.interp(ti, tf, Vf[idf, c]) for c in range(3)])
+for j, (i, q) in enumerate(sorted(leg_map.items())):
+    if j % LEG_SUB == 0:
+        add(Vm[i], q, frozenset([BODY]))
+print("leg: %d columns, rings template %d / target %d, %d verts mapped" %
+      (len(lcm) // 2, LRm.max(), LRf.max(), len(leg_map)), flush=True)
 cnt = collections.Counter(tuple(sorted(PART_NAMES[i] for i in p)) for p in pparts)
 print("pairs: %d (sections %d, slices missed leg %d torso %d; face %d; %d hand verts pinned) %s" %
       (len(pairs_a), n_sec, m1, m2, n_face, len(common_h), dict(cnt)), flush=True)
@@ -457,7 +477,7 @@ Ppin = np.zeros((n, 3))
 for key in common_h:
     pinned[him[key]] = True
     Ppin[him[key]] = Vf[hif[key]]
-for i, q in arm_map.items():
+for i, q in list(arm_map.items()) + list(leg_map.items()):
     pinned[i] = True
     Ppin[i] = q
 
@@ -589,7 +609,7 @@ me_new.from_pydata(P.tolist(), [], Fm)
 me_new.update()
 for p in me_new.polygons:
     p.use_smooth = True
-for a in ("hand_id", "arm", "ear"):
+for a in ATTRS:
     me_new.attributes.new(a, "INT", "POINT").data.foreach_set(
         "value", [d.value for d in tpl_ob.data.attributes[a].data])
 old = tgt_ob.data
