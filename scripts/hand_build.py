@@ -23,9 +23,10 @@ PALM_PADS = [0.80, 1.08, 1.12, 0.90, 0.74, 0.86, 1.10, 1.16, 0.84]     # near th
 PALM_PADS_HI = [0.76, 0.98, 1.02, 0.88, 0.84, 0.88, 0.98, 0.92, 0.74]  # toward the knuckles (radial edge eased: thumb runs alongside)
 KNUCKLE_PALM = [0.80, 1.02, 0.94, 1.02, 0.94, 1.02, 0.94, 0.96, 0.78]  # finger-base pads on the palm side
 FINGER_PROFILE = [(0.12, 1.0), (0.30, 0.93), (0.47, 1.0), (0.62, 0.94), (0.76, 0.99), (0.86, 0.97), (0.94, 0.95)]
-THUMB_PROFILE = [(0.03, 1.0), (0.20, 0.94), (0.36, 0.90), (0.52, 1.07), (0.66, 0.94), (0.82, 1.0), (0.93, 0.93)]
+THUMB_PROFILE = [(0.03, 1.0), (0.20, 1.0), (0.36, 1.0), (0.52, 1.07), (0.66, 1.0), (0.82, 1.0), (0.93, 1.0)]   # IP joint bump only
 THUMB_IP = 0.52          # thumb IP joint (fraction web -> tip): bump; the tip curves outward beyond it
 THUMB_TIP_OUT = 0.022    # outward (radial) offset of the thumb tip, in hand lengths
+THUMB_T = {"male": 0.92, "female": 1.12}   # thumb thickness / width from the side vs back photos (was 0.8)
 THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
 THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
                      # the thumb follows the hand_back photo, user choice)
@@ -282,7 +283,7 @@ def build_hand(meas, hand_len, sex):
         ax, az = q @ ax, q @ az
         ax = (ax - d * ax.dot(d)).normalized(); az = ax.cross(d).normalized()
         d_prev = d
-        cs.append(c); hw.append(w / 2 * L * THUMB_W); ht.append(w * 0.8 / 2 * L * THUMB_W)
+        cs.append(c); hw.append(w / 2 * L * THUMB_W); ht.append(w * THUMB_T[sex] / 2 * L * THUMB_W)
         axs.append(ax); azs.append(az)
         prev_c = c
     tube(base_ring, cs, hw, ht, axs, azs, 1)
