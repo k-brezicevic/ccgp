@@ -10,6 +10,9 @@ from mathutils import Vector
 
 FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (built from the photo)
 PALM_T = (1.12, 1.00, 1.10, 1.08)   # thickness at 0.1 / 0.2 L (x wrist), at 0.3 L (x mid palm), knuckles (x knuckle)
+ULNAR_Y = -0.07          # ulnar head (wrist bump, little-finger side) ring, in hand lengths above the wrist crease
+ULNAR_OUT = 0.024        # its outward (ulnar) bulge, hand lengths
+ULNAR_UP = 0.38          # its dorsal bulge (added to the ring's back-corner thickness factor)
 ARM_SEC = [0.8, 0.97, 1.0, 0.97, 0.8]           # forearm / wrist rings (5 columns), back and palm side
 # palm rings, 9 columns: ulnar (pinky side) 0 .. radial (thumb side) 8; odd columns are the finger centres
 DORSAL_ARCH = [0.48, 0.78, 0.93, 1.01, 1.07, 1.01, 0.93, 0.80, 0.52]   # back of the hand: arch over the middle
@@ -112,10 +115,10 @@ def build_hand(meas, hand_len, sex):
         return hi
     rel = [(b - bx[0]) / (bx[4] - bx[0]) for b in bx]
     GROW = 1.05                                       # Catmull-Clark pulls the cage outline in ~5%
-    ring_ys = [-FOREARM, -FOREARM / 2, 0.0, 0.10, 0.20, min(0.30, y_web_th - 0.03)]
+    ring_ys = [-FOREARM, -FOREARM / 2, ULNAR_Y, 0.0, 0.10, 0.20, min(0.30, y_web_th - 0.03)]
     # thickness: the side photo (hand_side) shows the hand thickening from the wrist to the thenar / hypothenar pads
     # (~1.1 x wrist at 0.1 L), then thinning toward the knuckles
-    ring_t = [t_w * 1.08, t_w * 1.03, t_w, t_w * PALM_T[0], t_w * PALM_T[1], t_palm_m * PALM_T[2]]
+    ring_t = [t_w * 1.08, t_w * 1.03, t_w * 1.01, t_w, t_w * PALM_T[0], t_w * PALM_T[1], t_palm_m * PALM_T[2]]
     # the forearm stub and wrist rings have 5 columns (10 verts: the wrist loop the arm is bridged to); the palm
     # rings from y = 0.10 to the knuckles have 9 (the 5 boundaries between the fingers + the 4 finger centres), so
     # the arch of the back, the metacarpal ridges, the knuckles and the palm pads can be shaped
@@ -135,10 +138,14 @@ def build_hand(meas, hand_len, sex):
             n = 5
             xs = list(np.linspace(lo, hi, 5))
             ts = bs = ARM_SEC
+            if y == ULNAR_Y:
+                # ulnar head: the bump on the little-finger side of the wrist, toward the back of the hand
+                xs[0] -= ULNAR_OUT
+                ts = list(ARM_SEC); ts[0] += ULNAR_UP; ts[1] += ULNAR_UP * 0.35
         else:
             n = 9
             xs = [lo + r * (hi - lo) for r in rel9]
-            ts = [DORSAL_ARCH[i] + (RIDGE[ri - 3] if i % 2 else 0.0) for i in range(9)]
+            ts = [DORSAL_ARCH[i] + (RIDGE[ri - 4] if i % 2 else 0.0) for i in range(9)]
             bs = PALM_PADS if y < 0.25 else PALM_PADS_HI
         top = [bm.verts.new((xs[i] * L, y * L, t / 2 * L * ts[i])) for i in range(n)]
         bot = [bm.verts.new((xs[i] * L, y * L, -t / 2 * L * bs[i])) for i in range(n)]
@@ -181,7 +188,7 @@ def build_hand(meas, hand_len, sex):
     K = rings[-1]          # top: K[0..8] ; bottom: K[17..9] (x ascending)
     top_k = K[:9]
     bot_k = [K[17 - j] for j in range(9)]
-    I_TH0, I_TH1 = 4, 5    # thumb sits on the radial side face between rings y=0.20 and y=~0.30
+    I_TH0, I_TH1 = 5, 6    # thumb sits on the radial side face between rings y=0.20 and y=~0.30
 
     def ring_square(c, ax, az, hx, hz):
         return [bm.verts.new(c + ax * -hx + az * hz), bm.verts.new(c + ax * hx + az * hz),
