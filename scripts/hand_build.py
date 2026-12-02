@@ -9,6 +9,13 @@ import numpy as np
 from mathutils import Vector
 
 FOREARM = 0.30       # forearm stub below the wrist crease, in hand lengths (built from the photo)
+PALM_T = (1.12, 1.00, 1.10, 1.08)   # thickness at 0.1 / 0.2 L (x wrist), at 0.3 L (x mid palm), knuckles (x knuckle)
+DORSAL_ARCH = [0.55, 0.90, 1.08, 0.92, 0.58]     # back of the hand across the columns (ulnar -> radial)
+KNUCKLE_ARCH = [0.72, 0.95, 1.06, 0.95, 0.74]
+PALM_PADS = [0.82, 1.10, 0.74, 1.12, 0.86]      # palm side near the wrist: hypothenar, hollow, thenar
+PALM_PADS_HI = [0.78, 1.02, 0.86, 1.02, 0.78]   # palm side toward the knuckles
+FINGER_PROFILE = [(0.12, 1.0), (0.30, 0.93), (0.47, 1.0), (0.62, 0.94), (0.76, 0.99), (0.86, 0.97), (0.94, 0.95)]
+THUMB_PROFILE = [(0.03, 1.0), (0.20, 0.94), (0.36, 0.91), (0.52, 1.0), (0.68, 0.96), (0.82, 1.0), (0.93, 0.93)]
 THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
 THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
                      # the thumb follows the hand_back photo, user choice)
@@ -99,9 +106,18 @@ def build_hand(meas, hand_len, sex):
     rel = [(b - bx[0]) / (bx[4] - bx[0]) for b in bx]
     GROW = 1.05                                       # Catmull-Clark pulls the cage outline in ~5%
     ring_ys = [-FOREARM, -FOREARM / 2, 0.0, 0.10, 0.20, min(0.30, y_web_th - 0.03)]
-    ring_t = [t_w * 1.08, t_w * 1.03, t_w, (t_w + t_palm_m * 1.08) / 2, t_palm_m * 1.05, t_palm_m]
+    # thickness: the side photo (hand_side) shows the hand thickening from the wrist to the thenar / hypothenar pads
+    # (~1.06 x wrist at 0.1 L), then thinning toward the knuckles
+    ring_t = [t_w * 1.08, t_w * 1.03, t_w, t_w * PALM_T[0], t_w * PALM_T[1], t_palm_m * PALM_T[2]]
+    # cross-section shape across the 5 columns (ulnar/pinky 0 .. radial/thumb 4): back of the hand arched over the
+    # middle metacarpals, palm with thenar (radial) and hypothenar (ulnar) pads and a shallow central hollow
+    TOP_S = {"arm": [0.8, 0.97, 1.0, 0.97, 0.8], "palm": DORSAL_ARCH}
+    BOT_S = {"arm": [0.8, 0.97, 1.0, 0.97, 0.8], "palm": PALM_PADS, "palm_hi": PALM_PADS_HI}
     rings = []
     for y, t in zip(ring_ys, ring_t):
+        kind = "arm" if y <= 0.0 else "palm"
+        ts = TOP_S[kind]
+        bs = BOT_S["arm"] if y <= 0.0 else (BOT_S["palm"] if y < 0.25 else BOT_S["palm_hi"])
         lo, hi = edge(y)
         if y >= 0.25:     # above the thenar the photo edge includes the thumb: use the palm's own edge
             hi = min(hi, bx[4] + 0.06)
@@ -109,12 +125,13 @@ def build_hand(meas, hand_len, sex):
         lo, hi = c + (lo - c) * GROW, c + (hi - c) * GROW
         xs = [lo + r * (hi - lo) for r in rel] if y > 0.05 else list(np.linspace(lo, hi, 5))
         ys = [y] * 5
-        top = [bm.verts.new((xs[i] * L, ys[i] * L, t / 2 * L * (0.8 if i in (0, 4) else 1.0))) for i in range(5)]
-        bot = [bm.verts.new((xs[i] * L, ys[i] * L, -t / 2 * L * (0.8 if i in (0, 4) else 1.0))) for i in range(5)]
+        top = [bm.verts.new((xs[i] * L, ys[i] * L, t / 2 * L * ts[i])) for i in range(5)]
+        bot = [bm.verts.new((xs[i] * L, ys[i] * L, -t / 2 * L * bs[i])) for i in range(5)]
         rings.append(top + bot[::-1])
-    # knuckle ring (per-vertex y from the finger bases)
-    top = [bm.verts.new((bx[i] * L, by[i] * L, t_palm_k / 2 * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
-    bot = [bm.verts.new((bx[i] * L, by[i] * L, -t_palm_k / 2 * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
+    # knuckle ring (per-vertex y from the finger bases): rounded knuckle ridge on the back
+    tk = t_palm_k * PALM_T[3]
+    top = [bm.verts.new((bx[i] * L, by[i] * L, tk / 2 * L * KNUCKLE_ARCH[i])) for i in range(5)]
+    bot = [bm.verts.new((bx[i] * L, by[i] * L, -tk / 2 * L * (0.85 if i in (0, 4) else 1.0))) for i in range(5)]
     rings.append(top + bot[::-1])
     for a, b in zip(rings[:-1], rings[1:]):
         for i in range(10):
@@ -145,15 +162,17 @@ def build_hand(meas, hand_len, sex):
     for k, f in enumerate(fingers):
         tip_x, tip_y = tips[k][0], tips[k][1]
         y0 = knuckle[k]
-        s_list = [0.16, 0.36, 0.48, 0.66, 0.78, 0.93]
+        # rings along the finger (fraction knuckle -> tip); the phalanges are slightly narrower between the joints
+        # (PIP ~0.47, DIP ~0.76) than at them
+        s_list = [f_[0] for f_ in FINGER_PROFILE]
         cs, hw, ht, axs, azs = [], [], [], [], []
         flen = tip_y - y0
-        for s in s_list:
+        for s, wf in FINGER_PROFILE:
             y = y0 + s * flen
             x, w = _interp_poly(f, min(y, tip_y - 0.02))
             curl = -0.05 * s * s           # slight natural flexion toward the palm
             c = Vector((x * L, y * L, curl * L))
-            w = max(w, 0.055) if s < 0.95 else w
+            w = (max(w, 0.055) if s < 0.95 else w) * wf
             wt = w * (0.92 if s < 0.9 else 0.8)
             cs.append(c)
             hw.append(w / 2 * L * 1.12)
@@ -182,10 +201,12 @@ def build_hand(meas, hand_len, sex):
             x = edge_th(y) - w / 2
         return x, w
     start = (r1[4].co + r2[4].co + r1[5].co + r2[5].co) / 4
-    ys_th = [y_web_bl + f * (tip_y - y_web_bl) for f in (0.05, 0.3, 0.55, 0.78, 0.93)]
+    # rings web -> tip; narrower mid proximal phalanx, fuller at the IP joint and over the distal pad
+    ys_th = [y_web_bl + f * (tip_y - y_web_bl) for f, _ in THUMB_PROFILE]
     pts = []
     for k_, y in enumerate(ys_th):
         x, w = th_centre(y)
+        w *= THUMB_PROFILE[k_][1]
         z = -0.03 - 0.04 * (k_ / (len(ys_th) - 1))       # thumb turns slightly toward the palm side
         pts.append((Vector((x * L, y * L, z * L)), w))
     pts.append((Vector((tip_x * L, (tip_y + 0.004) * L, -0.07 * L)), pts[-1][1] * 0.5))
