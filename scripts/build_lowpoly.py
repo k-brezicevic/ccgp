@@ -1052,6 +1052,27 @@ hme = bpy.data.meshes.new("hand"); hbm.to_mesh(hme); hbm.free()
 hob = bpy.data.objects.new("hand", hme); bpy.context.scene.collection.objects.link(hob)
 m = hob.modifiers.new("sub", "SUBSURF"); m.levels = 1; m.render_levels = 1
 apply_mods(hob)
+# the shaped hand cage can fold where the thumb base meets the side of the index finger base (thumb web): relax the
+# verts of any crossing faces toward their neighbours until none cross
+_hb2 = bmesh.new(); _hb2.from_mesh(hob.data)
+_nhx = 0
+for _ in range(12):
+    _hb2.faces.ensure_lookup_table()
+    _ht = BVHTree.FromBMesh(_hb2)
+    _bad = set()
+    for _i, _j in _ht.overlap(_ht):
+        if _i < _j and not (set(_hb2.faces[_i].verts) & set(_hb2.faces[_j].verts)):
+            _bad |= set(_hb2.faces[_i].verts) | set(_hb2.faces[_j].verts)
+    if not _bad:
+        break
+    _nhx += len(_bad)
+    _mv = _bad | {e.other_vert(v) for v in _bad for e in v.link_edges}
+    _np = {v: v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges), 0.5)
+           for v in _mv if not v.is_boundary}
+    for v, q in _np.items():
+        v.co = q
+_hb2.to_mesh(hob.data); _hb2.free()
+print("hand untangle: %d vert moves" % _nhx, flush=True)
 _d, Lw, W, T, _lean = hand_build.hand_frame(lm)    # follows the forearm's lean in the side photo
 print("hand lean: %.1f deg forward (forearm centre line)" % math.degrees(math.atan(_lean)), flush=True)
 M = Matrix((W, Lw, T)).transposed()      # columns W, L, T
