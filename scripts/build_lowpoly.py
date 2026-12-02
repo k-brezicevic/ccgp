@@ -51,6 +51,7 @@ GAP_FLOOR = 0.5         # cm, half leg gap floor for the female gap warp
 GAP_LIFT_R = 0.07       # m, the lift fades out over this distance from the inner thigh wall
 GAP_TOP = 0.007         # m, top inner-thigh row this far under the crotch floor (female gap warp)
 CROTCH_LONG = 1.5        # crotch cleanup: split edges longer than this x the median edge
+FOOT_SUBDIV_Z = 0.10      # m, faces entirely below this height (feet) are split once into four
 CROTCH_DEV = 0.004       # crotch cleanup: split faces whose centre is this far (m) off the hull
 CROTCH_CLEAN_RELAX = 6   # crotch cleanup: surface relax iterations
 CROTCH_RELAX = 10       # hull-snapped relax iterations around the crotch apex
@@ -382,6 +383,29 @@ if not lm.get("thigh_join"):
         moved += abs(x - v.co.x) > 1e-4
         v.co.x = max(x, 1e-4)
     print("leg gap warp: %d inner-thigh verts moved" % moved, flush=True)
+# feet: QuadriFlow's faces are too coarse for the toe tip and the sole edge (cut off by 1-2 cm). Split every face
+# below FOOT_SUBDIV_Z once into four (an even quad grid at twice the density) and put the new verts on the hull; the
+# border faces that gain a vertex on one side are triangulated and paired back into quads where they fit
+_ff = [f for f in bm.faces if all(v.co.z < FOOT_SUBDIV_Z for v in f.verts)]
+if _ff:
+    _res = bmesh.ops.subdivide_edges(bm, edges=list({e for f in _ff for e in f.edges}), cuts=1, use_grid_fill=True)
+    _nv = {g for g in _res["geom_inner"] + _res["geom_split"] if isinstance(g, bmesh.types.BMVert)}
+    for _ in range(2):                                   # place on the hull, one light relax in between
+        for v in _nv:
+            hit = bvh.find_nearest(v.co)[0]
+            if hit is not None:
+                v.co = hit
+        if _ == 0:
+            _np = {v: v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges), 0.3)
+                   for v in _nv if not v.is_boundary}
+            for v, q in _np.items():
+                v.co = q
+    _bf = [f for f in {f for v in _nv for f in v.link_faces} if len(f.verts) > 4]
+    if _bf:
+        _bt = bmesh.ops.triangulate(bm, faces=_bf)["faces"]
+        bmesh.ops.join_triangles(bm, faces=_bt, angle_face_threshold=math.radians(40),
+                                 angle_shape_threshold=math.radians(55))
+    print("feet: %d faces split into quads, %d border faces triangulated" % (len(_ff), len(_bf)), flush=True)
 # crotch cleanup: QuadriFlow's pole at the crotch apex (and the gap warp's lift) leave long, pointed faces fanning
 # out from it. Split long edges, triangulate + beautify (max-min-angle edge flips), relax along the surface, and
 # rejoin the triangles into quads where they pair up well.
