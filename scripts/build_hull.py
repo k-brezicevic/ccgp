@@ -18,6 +18,9 @@ FOOT_TOP = 0.07          # foot sections blend in below this x stature (ankle) .
 FOOT_FULL = 4.0          # ... fully foot-shaped below this height (cm)
 FOOT_T = [0.0, 0.02, 0.06, 0.12, 0.25, 0.5, 0.72, 0.88, 0.95, 0.985, 1.0]   # heel -> toe
 FOOT_W = [0.0, 0.42, 0.56, 0.62, 0.68, 0.78, 1.0, 0.92, 0.74, 0.45, 0.0]   # width fraction of the front width
+FOOT_CLOSEUP = {"female": True, "male": False}   # build the foot from foot_side / foot_top close-ups
+FOOT_SIDE_FULL = 8.0     # cm, the side close-up's profile is used fully below this height (blends out by FOOT_TOP)
+FOOT_BLUR_TOP = 8.0      # cm, the light foot blur fades out by this height (full 4 cm lower)
 FOOT_BLUR_R = 1          # feet get only this light a volume blur (voxels)
 SHOULDER_PAD = 0.5       # cm, outer shoulder / upper-arm edge padded before the blur (front photo outline)
 SHOULDER_BLUR = 2        # extra volume blur passes over the shoulder (smooth deltoid / torso union)
@@ -111,15 +114,35 @@ def arm_yc_hy(lm, z):
     return float((f + b) / 2), float((b - f) / 2)
 
 
-def foot_section(X, Y, x0, x1, y0, y1, b):
+def foot_plan_arrays(meas):
+    """plan shape (t, inner, outer fractions) from the top close-up, extended over the heel hidden behind the leg
+    with a rounded cap (width tapering to 0 at t = 0, centred on the last visible width)"""
+    P = np.array(meas["plan"])
+    t_v, a_v, b_v = P[0]
+    c_v, w_v = (a_v + b_v) / 2, b_v - a_v
+    th = np.array([0.0, 0.12, 0.3, 0.6, 0.85]) * t_v
+    hf = np.array([0.0, 0.6, 0.85, 0.97, 1.0])
+    T = np.concatenate([th, P[:, 0]])
+    A = np.concatenate([c_v - w_v * hf / 2, P[:, 1]])
+    B = np.concatenate([c_v + w_v * hf / 2, P[:, 2]])
+    return T, A, B
+
+
+def foot_section(X, Y, x0, x1, y0, y1, b, plan=None):
     """Foot row section (plan view): front-photo width x0..x1, side-photo length y0 (toes, -y) .. y1 (heel).
-    b = 1: foot outline - rounded narrow heel, waist at the arch, widest at the ball (FOOT_BALL from the heel),
-    rounded toe end, straight inner (medial, small x) edge; b = 0: the plain rounded leg section. Blended between."""
+    b = 1: foot outline - from the top close-up (plan = (T, A, B): inner / outer edge fractions along t), else the
+    generic one: rounded narrow heel, waist at the arch, widest at the ball, rounded toe end, straight inner (medial,
+    small x) edge; b = 0: the plain rounded leg section. Blended between."""
     W, L = x1 - x0, max(y1 - y0, 1e-6)
     t = np.clip((y1 - Y) / L, 0.0, 1.0)                     # 0 heel -> 1 toe tip
-    f = np.interp(t, FOOT_T, FOOT_W)                        # width fraction along the foot
-    xi_f = x0 + W * np.interp(t, [0.0, 0.3, 1.0], [0.10, 0.03, 0.0])
-    xo_f = xi_f + W * f
+    if plan is not None:
+        T, A, B = plan
+        xi_f = x0 + W * np.interp(t, T, A)
+        xo_f = x0 + W * np.interp(t, T, B)
+    else:
+        f = np.interp(t, FOOT_T, FOOT_W)                    # width fraction along the foot
+        xi_f = x0 + W * np.interp(t, [0.0, 0.3, 1.0], [0.10, 0.03, 0.0])
+        xo_f = xi_f + W * f
     fe = np.power(np.clip(1 - np.abs(2 * t - 1) ** 2.2, 0, 1), 1 / 2.2)   # plain superellipse section
     cx = (x0 + x1) / 2
     xi = (1 - b) * (cx - W / 2 * fe) + b * xi_f
@@ -277,6 +300,9 @@ def analyse(sex):
               arm_dir=[float(d[0]), float(d[1])], arm_y=float(y_arm), hand_len=float(hand_len),
               front_scale=F.s, side_scale=S.s, front_cx=F.cx, side_cx=S.cx)
     lm["arm_side"] = arm_side_profile(sex, lm)
+    if FOOT_CLOSEUP.get(sex):
+        import foot_measure
+        lm["foot"] = foot_measure.measure(sex, verbose=True)
     # the hand / wrist sit on the arm's own centre line at the wrist (side photo), not on the side silhouette's
     # mid-depth at armpit height (that put the female hand ~1.5 cm in front of the forearm)
     lm["arm_y"] = arm_yc_hy(lm, wrist[1])[0]
@@ -291,6 +317,9 @@ def analyse(sex):
 def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     H = lm["H"]
     X, Y = np.meshgrid(xs, ys, indexing="ij")
+    fm = lm.get("foot")                             # foot close-up measurements (foot_measure), if used
+    foot_side = np.array(fm["side"]) if fm else None
+    foot_plan = foot_plan_arrays(fm) if fm else None
     vox = np.zeros((len(xs), len(ys), len(zs)), dtype=bool)
     feat = np.zeros_like(vox)
     d = np.array(lm["arm_dir"])
@@ -364,6 +393,12 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
         if lr is None:
             continue
         y0, y1 = ys[lr[0]] - R / 2, ys[lr[1] - 1] + R / 2
+        if foot_side is not None and z < FOOT_TOP * H:
+            # foot: the side close-up's single-foot profile (the body photo's front edge over the instep is the union
+            # of both feet), blending back to the body photo toward the ankle
+            bs = float(np.clip((FOOT_TOP * H - z) / (FOOT_TOP * H - FOOT_SIDE_FULL), 0, 1))
+            y0 = (1 - bs) * y0 + bs * float(np.interp(z, foot_side[:, 0], foot_side[:, 1]))
+            y1 = (1 - bs) * y1 + bs * float(np.interp(z, foot_side[:, 0], foot_side[:, 2]))
         yc, hy = (y0 + y1) / 2, (y1 - y0) / 2
         inside = np.zeros_like(X, dtype=bool)
         rr = C.runs_1d(Fp[i])
@@ -387,7 +422,7 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
             x0, x1 = xs[a0] - R / 2, xs[a1 - 1] + R / 2
             b_ft = float(np.clip((FOOT_TOP * H - z) / (FOOT_TOP * H - FOOT_FULL), 0, 1))
             if b_ft > 0:
-                inside |= foot_section(X, Y, x0, x1, y0, y1, b_ft)
+                inside |= foot_section(X, Y, x0, x1, y0, y1, b_ft, foot_plan)
             else:
                 inside |= superellipse_inside(X, Y, (x0 + x1) / 2, yc, (x1 - x0) / 2, hy, 2.2)
             if z > lm["crotch"] - 7:
@@ -421,7 +456,9 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
     # feet: only a light blur (the full one rounded off ~1.5 cm of the toe tip and heel and lifted the sole edges)
     if FOOT_BLUR_R:
         light = blur3(orig.astype(np.float32), FOOT_BLUR_R)
-        wf = np.clip((FOOT_TOP * lm["H"] + 3.0 - zs) / 4.0, 0, 1)[None, None, :]
+        # only on the foot itself (full below FOOT_BLUR_TOP - 4 cm): a handover at the ankle left a ridge there, the
+        # lightly blurred part staying ~0.3-0.5 cm fuller than the leg above
+        wf = np.clip((FOOT_BLUR_TOP - zs) / 4.0, 0, 1)[None, None, :]
         full = full * (1 - wf) + light * wf
     # shoulder: the deltoid block is unioned onto the torso section, and the seam between them stays a ridge
     # (bumpy top of the shoulder join). Blend in a stronger blur there (SHOULDER_BLUR passes).

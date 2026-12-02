@@ -51,6 +51,8 @@ GAP_FLOOR = 0.5         # cm, half leg gap floor for the female gap warp
 GAP_LIFT_R = 0.07       # m, the lift fades out over this distance from the inner thigh wall
 GAP_TOP = 0.007         # m, top inner-thigh row this far under the crotch floor (female gap warp)
 CROTCH_LONG = 1.5        # crotch cleanup: split edges longer than this x the median edge
+TOE_FIT_Z = 0.035          # m, the toe tip is fitted to the hull below this height ...
+TOE_FIT_REF = -0.08        # m, ... stretching the foot in front of this y
 FOOT_SUBDIV_Z = 0.10      # m, faces entirely below this height (feet) are split once into four
 CROTCH_DEV = 0.004       # crotch cleanup: split faces whose centre is this far (m) off the hull
 CROTCH_CLEAN_RELAX = 6   # crotch cleanup: surface relax iterations
@@ -406,6 +408,32 @@ if _ff:
         bmesh.ops.join_triangles(bm, faces=_bt, angle_face_threshold=math.radians(40),
                                  angle_shape_threshold=math.radians(55))
     print("feet: %d faces split into quads, %d border faces triangulated" % (len(_ff), len(_bf)), flush=True)
+    # toe tip: the toes are a thin slab (2-2.5 cm tall) and the mesh has no verts out at its tip, so snapping to the
+    # nearest hull point leaves it 1-1.5 cm short. Per height band, stretch the front part of the foot forward so
+    # its front reaches the hull's (found by rays along +y across the foot)
+    def _hull_front(zz):
+        best = None
+        for xx in np.arange(0.02, 0.20, 0.0025):
+            h = bvh.ray_cast(Vector((xx, -0.5, zz)), Vector((0, 1, 0)), 1.0)[0]
+            if h is not None:
+                best = h.y if best is None else min(best, h.y)
+        return best
+    _tv = [v for v in bm.verts if v.co.x > 1e-4 and v.co.z < TOE_FIT_Z and v.co.y < TOE_FIT_REF]
+    if _tv:
+        zb = np.arange(0.0025, TOE_FIT_Z, 0.005)
+        kz = []
+        for zz in zb:
+            band = [v.co.y for v in _tv if abs(v.co.z - zz) < 0.004]
+            hf = _hull_front(zz)
+            if band and hf is not None and min(band) < TOE_FIT_REF - 0.01:
+                kz.append(min(max((hf - TOE_FIT_REF) / (min(band) - TOE_FIT_REF), 1.0), 1.5))
+            else:
+                kz.append(1.0)
+        kz = np.convolve(np.pad(kz, 1, mode="edge"), np.ones(3) / 3, mode="valid")
+        for v in _tv:
+            k_ = float(np.interp(v.co.z, zb, kz))
+            v.co.y = TOE_FIT_REF + (v.co.y - TOE_FIT_REF) * k_
+        print("toe tip fit: %d verts, stretch %.2f-%.2f" % (len(_tv), min(kz), max(kz)), flush=True)
 # crotch cleanup: QuadriFlow's pole at the crotch apex (and the gap warp's lift) leave long, pointed faces fanning
 # out from it. Split long edges, triangulate + beautify (max-min-angle edge flips), relax along the surface, and
 # rejoin the triangles into quads where they pair up well.
