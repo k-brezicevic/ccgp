@@ -9,14 +9,20 @@ Targets come from head.head_model(...)['face'] (cm, world).
 """
 import math
 import bmesh
+import mathutils.kdtree
 import numpy as np
 from mathutils import Vector
 
 CM = 0.01
 NOSE_DEBUG = False
-EAR_RIM_BEVEL = 0.0025   # m, ear rim bevel width (rounded helix edge)
-EAR_RIM_MIN_H = 0.004    # m, bevel the rim only where the flap stands at least this far off the head
-EAR_RIM_SEGS = 2         # ear rim bevel segments (0 = hard edge)
+EAR_RIM_BEVEL = 0.006    # m, ear rim rounding at the back of the ear (full)
+EAR_RIM_START = 0.0015   # m, the rounding starts where the flap stands this far off the head (front stays sharp)
+EAR_RIM_FIT = 1.3        # rounding at most this x the local flap height (only near the rim ends; wider crosses the head)
+EAR_TOP_FADE = (40.0, 130.0)   # deg around the ear centre (0 back, 90 top): rounding fades out over the top
+EAR_RIM_MIN_W = 0.08    # rounding scale where it starts (a sliver, never a zero-width face)
+EAR_RIM_STRIP = 0.007    # m, width of the flap front between the rim edge and the helix ring (room for the rounding)
+EAR_RIM_SEGS = 4         # ear rim bevel segments (0 = hard edge)
+EAR_RIM_H_CAP = 0.48     # full rounding at most this x the flap's largest height (low female ear: smaller)
 NOSTRIL_TILT = 0.0016   # back edge of the nostril raised into the nose (m): opening faces down/back
 WING_BACK_PULL = 0.0    # extra pull of the wing ring toward the rim behind the nostril (0 = off)
 NOSE_PATCH = (1.0, 1.25, 1.5)   # nose patch radius x R: widen only until the patch has enough faces
@@ -652,7 +658,7 @@ def build_ear(bm, face, hx_at, project, bvh=None):
         y, z = outline(tmap[v], 1.0)
         xs = surface_x(y, z, v.co.x)
         v.co = Vector((rim_x(y, z, xs), y, z))
-    rim_outer, ring2 = inset_loops(bm, cap, 1, 0.0032)
+    rim_outer, ring2 = inset_loops(bm, cap, 1, EAR_RIM_STRIP)
     for v in rim_outer:
         tmap[v] = th_of(v)
     ro = set(rim_outer)
@@ -669,15 +675,43 @@ def build_ear(bm, face, hx_at, project, bvh=None):
         v.co.x = xs + 0.003 + (rim_x(v.co.y, v.co.z, xs) - xs) * 0.25
     feat = set(root) | set(rim_outer) | set(ring2) | set(bowl)
     relax(list(ring_neighbours(loops[0], feat, 2)), iters=3, factor=0.4, project=project)
-    # round the rim: the back wall meets the front of the flap at one hard edge loop; bevel it with
-    # EAR_RIM_SEGS segments so the helix reads as a rolled edge
-    # only where the flap stands clear of the head: along the attached front edge the wall is 1-2 mm high and a
-    # bevel there folds over itself
-    rset = {v for v in rim if v.is_valid and v.co.x - surface_x(v.co.y, v.co.z, v.co.x - 0.01) > EAR_RIM_MIN_H}
+    # round the rim (the outer edge of the helix): the back wall meets the front of the flap at one hard edge loop.
+    # Bevel it from where the flap lifts off the head (EAR_RIM_START) all the way round, then scale the rounding per
+    # vertex by how far the flap stands off the head there: none along the attached front, growing gradually where
+    # the edge leaves the head, full (EAR_RIM_BEVEL) at the back where the ear stands out most
+    # NB: the outer edge is rim_outer: inset_loops moved the original `rim` verts inward (they are the inner fold
+    # of the helix now) and made new verts on the old outline
+    h_of = {v: v.co.x - surface_x(v.co.y, v.co.z, v.co.x - 0.01) for v in rim_outer if v.is_valid}
+    rset = {v for v, h in h_of.items() if h > EAR_RIM_START}
     rim_edges = [e for e in {e for v in rset for e in v.link_edges} if all(w in rset for w in e.verts)]
     if rim_edges and EAR_RIM_SEGS > 0:
-        bmesh.ops.bevel(bm, geom=rim_edges + list(rset), offset=EAR_RIM_BEVEL, offset_type="OFFSET",
-                        segments=EAR_RIM_SEGS, profile=0.5, affect="EDGES", clamp_overlap=True)
+        h_max = max(h_of[v] for v in rset)
+        orig = [(v.co.copy(), h_of[v]) for v in rset]
+        kd = mathutils.kdtree.KDTree(len(orig))
+        for i_, (c_, _h) in enumerate(orig):
+            kd.insert(c_, i_)
+        kd.balance()
+        # not clamped (the clamp held it to ~4 mm); capped by the flap's own height instead, so a low ear (female)
+        # gets a smaller roll that does not overrun into the head
+        off = min(EAR_RIM_BEVEL, EAR_RIM_H_CAP * h_max)
+        res = bmesh.ops.bevel(bm, geom=rim_edges + list(rset), offset=off, offset_type="OFFSET",
+                              segments=EAR_RIM_SEGS, profile=0.5, affect="EDGES", clamp_overlap=False)
+        print("ear rim bevel: %d rim edges, %d new verts, rounding up to %.1f mm (flap up to %.1f mm high)" %
+              (len(rim_edges), len(res["verts"]), off * 1000, h_max * 1000), flush=True)
+        # the rounding at each point follows the flap's local height there (EAR_RIM_LOCAL x the height above the start,
+        # up to the full rounding): wide over the top and front of the helix soon after it leaves the head, only the
+        # attachment itself stays sharp
+        # full rounding all along the rim; only right at its ends, where the flap is too low to hold it, is it limited
+        # to EAR_RIM_FIT x the local height (a wider roll there runs into the head)
+        # over the top of the ear the rounding fades out (angle around the ear centre: 0 = back, 90 = top, 180 =
+        # front): full up to EAR_TOP_FADE[0] deg, blending into the plain rim by EAR_TOP_FADE[1] deg
+        for v in res["verts"]:
+            c0, h0 = orig[kd.find(v.co)[1]]
+            w_ = min(1.0, EAR_RIM_FIT * h0 / off)
+            th_ = math.degrees(math.atan2(c0.z - cz, c0.y - cy))
+            t_ = min(max((th_ - EAR_TOP_FADE[0]) / (EAR_TOP_FADE[1] - EAR_TOP_FADE[0]), 0.0), 1.0)
+            w_ *= 1 - t_ * t_ * (3 - 2 * t_)
+            v.co = c0 + (v.co - c0) * max(w_, EAR_RIM_MIN_W)
     return root
 
 
