@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/.."
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 SEXES="${@:-male female}"
-HALF_QUADS_male="1150 1000"
+HALF_QUADS_male="3000 1000"
 HALF_QUADS_female="1150 1000"
 for s in $SEXES; do
   echo "== $s: hull"
