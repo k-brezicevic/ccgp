@@ -26,7 +26,9 @@ FINGER_PROFILE = [(0.12, 1.0), (0.30, 0.93), (0.47, 1.0), (0.62, 0.94), (0.76, 0
 THUMB_PROFILE = [(0.03, 1.0), (0.20, 1.0), (0.36, 1.0), (0.52, 1.07), (0.66, 1.0), (0.82, 1.0), (0.93, 1.0)]   # IP joint bump only
 THUMB_IP = 0.52          # thumb IP joint (fraction web -> tip): bump; the tip curves outward beyond it
 THUMB_TIP_OUT = 0.022    # outward (radial) offset of the thumb tip, in hand lengths
-THUMB_T = {"male": 0.92, "female": 1.12}   # thumb thickness / width from the side vs back photos (was 0.8)
+THUMB_T = {"male": 1.05, "female": 1.12}   # thumb thickness / width (male 0.92 from the side photo left his thumb
+                                           # thinner than his index finger: that photo shows the thumb's nail face)
+THUMB_LEN = {"male": 1.07, "female": 1.0}  # thumb track stretched from its web by this (male: a little longer, user)
 THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
 THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
                      # the thumb follows the hand_back photo, user choice)
@@ -109,6 +111,9 @@ def build_hand(meas, hand_len, sex):
         th = _blend_track(th, pp["thumb"], THUMB_PALM)   # nudge the thumb part of the way toward it
         EP = np.array(pp["edges"])
     y_web_bl = th[-1][1]
+    if THUMB_LEN[sex] != 1.0:                         # longer thumb: the track scaled away from its web point
+        wx_, wy_ = th[-1][0], th[-1][1]
+        th = [(wx_ + (x_ - wx_) * THUMB_LEN[sex], wy_ + (y_ - wy_) * THUMB_LEN[sex], w_) for x_, y_, w_ in th]
     def edge_th(y):                                   # radial edge for the thumb metacarpal (blended likewise)
         hi = edge(y)[1]
         if pp and THUMB_PALM > 0:
@@ -268,6 +273,12 @@ def build_hand(meas, hand_len, sex):
         z = -0.03 - 0.04 * (k_ / (len(ys_th) - 1))       # thumb turns slightly toward the palm side
         pts.append((Vector((x * L, y * L, z * L)), w))
     pts.append((Vector(((tip_x + THUMB_TIP_OUT) * L, (tip_y + 0.004) * L, -0.07 * L)), pts[-1][1] * 0.5))
+    # thickness follows the width up to the IP joint; beyond it (the distal phalanx, where the photo width narrows
+    # toward the nail) it stays at the joint's (without the bump), and only the cap point rounds the tip
+    k_ip = min(range(len(THUMB_PROFILE)), key=lambda i: abs(THUMB_PROFILE[i][0] - THUMB_IP))
+    w_ip = pts[k_ip][1] / THUMB_PROFILE[k_ip][1]
+    tw = [max(w, w_ip) if k_ > k_ip and k_ < len(THUMB_PROFILE) else w for k_, (_, w) in enumerate(pts)]
+    tw[-1] = tw[-2] * 0.5
     cs, hw, ht, axs, azs = [], [], [], [], []
     # ring frames by parallel transport from the base opening (no roll about the thumb axis: a per-ring roll
     # spirals the 4 edges of the tube, which reads as a twisted thumb)
@@ -283,7 +294,7 @@ def build_hand(meas, hand_len, sex):
         ax, az = q @ ax, q @ az
         ax = (ax - d * ax.dot(d)).normalized(); az = ax.cross(d).normalized()
         d_prev = d
-        cs.append(c); hw.append(w / 2 * L * THUMB_W); ht.append(w * THUMB_T[sex] / 2 * L * THUMB_W)
+        cs.append(c); hw.append(w / 2 * L * THUMB_W); ht.append(tw[k_] * THUMB_T[sex] / 2 * L * THUMB_W)
         axs.append(ax); azs.append(az)
         prev_c = c
     tube(base_ring, cs, hw, ht, axs, azs, 1)
