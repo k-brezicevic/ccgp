@@ -62,7 +62,9 @@ CROTCH_RELAX = 10       # hull-snapped relax iterations around the crotch apex
 LEG_SEGS = 18            # verts around each leg ring
 LEG_STEP = 0.025         # m, ring spacing
 LEG_Z0 = 0.45            # m, the clean-section search for the tube top starts here
-LEG_GAP = 0.02           # m, first / last ring this far from the cuts (the zipper band)
+LEG_GAP = 0.02           # m, first ring this far above the ankle cut (the zipper band)
+PEL_UP = 0.03            # m, pelvis band: QuadriFlow's mesh is cut this far above the crotch and everything below
+                         # (crotch, buttock fold, thigh tops) is rebuilt as rings from the leg tube up to the cut
 LEG_MERGE = 0.006        # m, verts closer than this along a cut edge are merged
 LEG_RELAX_RINGS, LEG_RELAX_ITERS = 2, 8   # edge rings either side of a zipper relaxed onto the hull
 Z_ANK = FOOT_SUBDIV_Z    # m, foot piece below, leg tube above
@@ -312,6 +314,7 @@ bm = bmesh.new(); bm.from_mesh(body.data)
 # leg tube verts carry (ring + 1) * 1000 + column in a layer: subdivide_edges (feet, crotch cleanup) invalidates
 # Python references to existing verts, so the rings are looked up again from the layer after those steps
 _LEG = bm.verts.layers.int.new("leg_tmp")
+_NEW = bm.verts.layers.int.new("new_tmp")     # crotch cleanup: verts its hull-deviation splits added
 for v in bm.verts:
     if v.is_boundary and abs(v.co.x) < 0.01:
         v.co.x = 0.0
@@ -362,30 +365,34 @@ def _seam_snap(co):
     Q_ = _A + _AB * t_[:, None]
     j_ = int(((Q_ - p_) ** 2).sum(1).argmin())
     return Vector((0.0, float(Q_[j_, 0]), float(Q_[j_, 1])))
-# ---- 2d. procedural leg tube. QuadriFlow's leg is cut by two horizontal planes (just above the foot, and at the tube
-# top below the crotch) and removed between them; the tube is built between the two flat edges and zipped to both
-# (the ankle after the foot subdivision), and the join bands are relaxed onto the hull
-def _leg_region(zlo, zhi):
-    return [f for f in bm.faces if zlo < f.calc_center_median().z < zhi and 1e-3 < f.calc_center_median().x < 0.25]
+# ---- 2d. procedural leg tube + pelvis band. QuadriFlow's mesh is cut by two horizontal planes (just above the foot,
+# and PEL_UP above the crotch) and removed between them (legs, crotch and buttock fold). The tube is built up to the
+# last clean leg section; above it, rings blend from the tube's top ring to the closed loop formed by the pelvis cut
+# (front centre -> hip -> back centre) and the centre line down through the crotch, so the hip has continuous loops
+# and the only vert-count change (triangles) sits at the pelvis cut. The ankle is zipped after the foot subdivision.
+def _cut_region(zlo, zhi, xmin=1e-3):
+    return [f for f in bm.faces if zlo < f.calc_center_median().z < zhi and xmin < f.calc_center_median().x < 0.25]
 
 
-# the top cut stays below where QuadriFlow's faces still reach the centre line (it closes the narrow slot under the
-# crotch with faces running to the seam): lowered 1 cm at a time until no face around the cut touches the seam
-_cz = LEG_TOP
-while _cz > LEG_Z0 and any(abs(v.co.x) < 1e-6 for f in _leg_region(Z_ANK, _cz + 0.03) for v in f.verts):
-    _cz -= 0.01
-LEG_TOP = _cz
-for zp in (LEG_TOP, Z_ANK):
-    _g = _leg_region(zp - 0.08, zp + 0.08)
+Z_PEL = lm["crotch"] * 0.01 + PEL_UP
+for zp, xm in ((Z_PEL, -1.0), (Z_ANK, 1e-3)):
+    _g = _cut_region(zp - 0.08, zp + 0.08, xm)
     _ge = list({e for f in _g for e in f.edges}); _gv = list({v for f in _g for v in f.verts})
     bmesh.ops.bisect_plane(bm, geom=_g + _ge + _gv, dist=1e-5, plane_co=(0, 0, zp), plane_no=(0, 0, 1))
-bmesh.ops.delete(bm, geom=_leg_region(Z_ANK, LEG_TOP), context="FACES")
-# the cut edges: merge verts closer than LEG_MERGE along them (bisect slivers), then drop degenerate faces
-for zp in (LEG_TOP, Z_ANK):
-    _ev = [v for v in bm.verts if v.is_boundary and abs(v.co.z - zp) < 1e-4 and 1e-3 < v.co.x < 0.25]
+bmesh.ops.delete(bm, geom=_cut_region(Z_ANK, Z_PEL, -1.0), context="FACES")
+# the cut edges: merge verts closer than LEG_MERGE along them (bisect slivers; seam verts stay), drop degenerate
+# faces, and turn the n-gons the cut left into quads (triangulate + pair)
+for zp in (Z_PEL, Z_ANK):
+    _ev = [v for v in bm.verts if v.is_boundary and abs(v.co.z - zp) < 1e-4 and 1e-6 < v.co.x < 0.25]
     bmesh.ops.remove_doubles(bm, verts=_ev, dist=LEG_MERGE)
     _ev = [v for v in _ev if v.is_valid]
     bmesh.ops.dissolve_degenerate(bm, edges=list({e for v in _ev for e in v.link_edges}), dist=1e-4)
+_cng = [f for f in bm.faces if len(f.verts) > 4 and any(v.is_boundary and v.co.x < 0.25 and
+                                                         min(abs(v.co.z - Z_PEL), abs(v.co.z - Z_ANK)) < 1e-4
+                                                         for v in f.verts)]
+if _cng:
+    bmesh.ops.join_triangles(bm, faces=bmesh.ops.triangulate(bm, faces=_cng)["faces"],
+                             angle_face_threshold=math.radians(40), angle_shape_threshold=math.radians(55))
 
 
 def loop_cycles(verts):
@@ -489,10 +496,8 @@ def _leg_edge(zp, ref):
     return min(cyc, key=lambda c_: (sum((v.co for v in c_), Vector()) / len(c_) - ref).length)
 
 
-_ref_top = leg_section(LEG_TOP - 0.01)[1] or Vector((0.08, 0, LEG_TOP))
 _ref_ank = leg_section(Z_ANK + 0.02)[1] or Vector((0.1, 0, Z_ANK))
-_tcyc = _leg_edge(LEG_TOP, _ref_top)
-_z_hi = LEG_TOP - LEG_GAP
+_z_hi = LEG_TOP
 _z_lo = Z_ANK + LEG_GAP
 _lz = np.linspace(_z_lo, _z_hi, max(3, int(round((_z_hi - _z_lo) / LEG_STEP)) + 1))
 leg_rings, _lc, _lbad = [], None, 0
@@ -521,12 +526,131 @@ for ra, rb in zip(leg_rings[:-1], leg_rings[1:]):
     for k in range(LEG_SEGS):
         bm.faces.new((ra[k], ra[(k + 1) % LEG_SEGS], rb[(k + 1) % LEG_SEGS], rb[k]))
 leg_set = {v for r_ in leg_rings for v in r_}
-_ctop = sum((v.co for v in leg_rings[-1]), Vector()) / LEG_SEGS
-_zt = zip_closed(leg_rings[-1], _tcyc, _ctop)
-relax_band(band_around(set(leg_rings[-1]) | set(_tcyc), LEG_RELAX_RINGS), LEG_RELAX_ITERS)
-print("leg tube: %d rings x %d, %.1f -> %.1f cm (%d sections not clean), hip zipper %d -> %d verts: %d quads, "
-      "%d tris" % (len(leg_rings), LEG_SEGS, _z_lo * 100, _z_hi * 100, _lbad, LEG_SEGS, len(_tcyc), _zt[0], _zt[1]),
-      flush=True)
+
+
+def zip_param(LA, tA, LB, tB):
+    """quad strip between two closed loops matched by a parameter in [0, 1) along each (both start near 0, same
+    direction): a quad where both advance together, a triangle where one has an extra vert. Returns (quads, tris)."""
+    na, nb = len(LA), len(LB)
+    A2, B2 = list(tA) + [tA[0] + 1], list(tB) + [tB[0] + 1]
+    i = j = nq = nt = 0
+    while i < na or j < nb:
+        an, bn = A2[min(i + 1, na)], B2[min(j + 1, nb)]
+        da, db = an - A2[i], bn - B2[j]
+        if i < na and j < nb and abs(an - bn) < 0.5 * max(da, db):
+            f = (LA[i % na], LA[(i + 1) % na], LB[(j + 1) % nb], LB[j % nb]); i += 1; j += 1
+        elif j >= nb or (i < na and an <= bn):
+            f = (LA[i % na], LA[(i + 1) % na], LB[j % nb]); i += 1
+        else:
+            f = (LA[i % na], LB[(j + 1) % nb], LB[j % nb]); j += 1
+        try:
+            bm.faces.new(f)
+            nq += len(f) == 4; nt += len(f) == 3
+        except ValueError:
+            pass
+    return nq, nt
+
+
+def _arcparam(pts, closed=True):
+    d = [(pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts) if closed else len(pts) - 1)]
+    tot = sum(d)
+    t, acc = [], 0.0
+    for x in d[:len(pts)]:
+        t.append(acc / tot); acc += x
+    return t[:len(pts)], tot
+
+
+# top loop, part 1: the pelvis cut, an open chain from the front centre (F) around the hip to the back centre (K)
+_ub = {v for v in bm.verts if v.is_boundary and abs(v.co.z - Z_PEL) < 1e-4 and v.co.x < 0.25}
+_F = min((v for v in _ub if v.co.x < 1e-6), key=lambda v: v.co.y)
+_chain, _prev = [_F], None
+while True:
+    _nx = [e.other_vert(_chain[-1]) for e in _chain[-1].link_edges
+           if e.is_boundary and e.other_vert(_chain[-1]) in _ub and e.other_vert(_chain[-1]) is not _prev]
+    if not _nx or _chain[-1].co.x < 1e-6 and len(_chain) > 1:
+        break
+    _prev = _chain[-1]; _chain.append(_nx[0])
+_K = _chain[-1]
+# part 2: the centre line from K down through the crotch to F (rays in the x=0 plane against the hull's contour)
+_O = np.array([(_F.co.y + _K.co.y) / 2, Z_PEL])
+_arc = []
+for ph in np.linspace(math.pi, 0, 181)[1:-1]:
+    d_ = np.array([-math.cos(ph), -math.sin(ph)])
+    den = d_[0] * _AB[:, 1] - d_[1] * _AB[:, 0]
+    ok = np.abs(den) > 1e-12
+    q_ = _A - _O
+    tt = np.where(ok, (q_[:, 0] * _AB[:, 1] - q_[:, 1] * _AB[:, 0]) / np.where(ok, den, 1), np.inf)
+    uu = np.where(ok, (q_[:, 0] * d_[1] - q_[:, 1] * d_[0]) / np.where(ok, den, 1), -1)
+    hit = ok & (uu >= 0) & (uu <= 1) & (tt > 1e-6)
+    if hit.any():
+        p2 = _O + d_ * tt[hit].min()
+        _arc.append(Vector((0.0, float(p2[0]), float(p2[1]))))
+_arc = [_K.co.copy()] + _arc + [_F.co.copy()]
+_ta, _alen = _arcparam(_arc, closed=False)
+_sp = sum((_chain[i + 1].co - _chain[i].co).length for i in range(len(_chain) - 1)) / (len(_chain) - 1)
+_ns = max(2, int(round(_alen / _sp)))
+_cum = np.cumsum([0.0] + [(_arc[i + 1] - _arc[i]).length for i in range(len(_arc) - 1)])
+_seamv = []
+for k in range(1, _ns):
+    _x = _alen * k / _ns
+    i_ = min(int(np.searchsorted(_cum, _x)) - 1, len(_arc) - 2)
+    _w = (_x - _cum[i_]) / max(_cum[i_ + 1] - _cum[i_], 1e-9)
+    _seamv.append(bm.verts.new(_arc[i_].lerp(_arc[i_ + 1], _w)))
+_T = _chain + _seamv                              # closed: F .. K (pelvis cut), then down the centre line back to F
+# start / direction as the tube's rings (k = 0 at the front of the leg, increasing azimuth around +z)
+_L = leg_rings[-1]
+_cL = sum((v.co for v in _L), Vector()) / LEG_SEGS
+def _az(co, c):
+    return math.atan2(co.x - c.x, -(co.y - c.y))
+_P = [(v.co.x - _cL.x, v.co.y - _cL.y) for v in _T]
+if sum(_P[i][0] * _P[(i + 1) % len(_P)][1] - _P[(i + 1) % len(_P)][0] * _P[i][1] for i in range(len(_P))) < 0:
+    _T = _T[::-1]
+_a0 = _az(_L[0].co, _cL)
+_k0 = min(range(len(_T)), key=lambda i: abs(math.remainder(_az(_T[i].co, _cL) - _a0, 2 * math.pi)))
+_T = _T[_k0:] + _T[:_k0]
+_tT, _ = _arcparam([v.co for v in _T])
+_tL, _ = _arcparam([v.co for v in _L])
+# the top loop sampled at the tube ring's parameters, then rings blended between the two
+_TP = [v.co.copy() for v in _T]
+def _on_T(t):
+    t = t % 1.0
+    for i in range(len(_T)):
+        t0, t1 = _tT[i], (_tT[i + 1] if i + 1 < len(_T) else 1.0)
+        if t0 <= t <= t1:
+            return _TP[i].lerp(_TP[(i + 1) % len(_T)], (t - t0) / max(t1 - t0, 1e-9))
+    return _TP[0].copy()
+_RT = [_on_T(t) for t in _tL]
+_nb = max(2, int(round(sum((_RT[k] - _L[k].co).length for k in range(LEG_SEGS)) / LEG_SEGS / LEG_STEP)))
+_band = []
+for i in range(1, _nb):
+    w = i / _nb
+    P_ = [_L[k].co.lerp(_RT[k], w) for k in range(LEG_SEGS)]
+    c_ = sum(P_, Vector()) / LEG_SEGS
+    ring = []
+    for p_ in P_:
+        dv = p_ - c_
+        h = bvh.ray_cast(c_, dv.normalized(), 0.3)[0] if dv.length > 1e-6 else None
+        if h is None:
+            h = bvh.find_nearest(p_)[0] or p_
+        ring.append(bm.verts.new(Vector((max(h.x, 1e-3), h.y, h.z))))
+    _band.append(ring)
+_r0 = len(leg_rings)
+for r_i, r_ in enumerate(_band):
+    for k_i, v in enumerate(r_):
+        v[_LEG] = (_r0 + r_i + 1) * 1000 + k_i
+for ra, rb in zip([_L] + _band[:-1], _band):
+    for k in range(LEG_SEGS):
+        bm.faces.new((ra[k], ra[(k + 1) % LEG_SEGS], rb[(k + 1) % LEG_SEGS], rb[k]))
+_zt = zip_param(_band[-1], _tL, _T, _tT)
+leg_rings = leg_rings + _band
+leg_set = {v for r_ in leg_rings for v in r_}
+relax_band(set(v for r_ in leg_rings[-(_nb + 1):] for v in r_) | band_around(set(_chain), 1), LEG_RELAX_ITERS)
+for v in leg_set:                                  # off the centre plane (the relax may snap to the mirror side)
+    v.co.x = max(v.co.x, 1e-3)
+print("leg tube: %d rings x %d, %.1f -> %.1f cm (%d sections not clean); pelvis band: %d rings up to the cut at "
+      "%.1f cm, top loop %d verts (%d on the cut, %d down the centre line), zipper %d quads, %d tris" %
+      (len(leg_rings) - len(_band), LEG_SEGS, _z_lo * 100, _z_hi * 100, _lbad, len(_band), Z_PEL * 100, len(_T),
+       len(_chain), len(_seamv), _zt[0], _zt[1]), flush=True)
 
 # crotch apex: QuadriFlow leaves a star pole with sliver faces where the leg gap closes under the bulge.
 # Relax the verts around it (snapped to the hull; seam verts stay on the centre line)
@@ -710,11 +834,13 @@ for _ in range(3):
     if not _far:
         break
     _ndev += len(_far)
-    _v0 = set(bm.verts)
-    bmesh.ops.subdivide_edges(bm, edges=list({e for f in _far for e in f.edges}), cuts=1, use_grid_fill=True)
-    _newv |= set(bm.verts) - _v0
+    # (the op's result, not a before/after set difference: it can re-wrap existing verts, which then look new)
+    _res = bmesh.ops.subdivide_edges(bm, edges=list({e for f in _far for e in f.edges}), cuts=1, use_grid_fill=True)
+    _nvs = {g for g in _res["geom_inner"] + _res["geom_split"] if isinstance(g, bmesh.types.BMVert)}
+    for v in _nvs:
+        v[_NEW] = 1
     relink_legs()
-    for v in set(bm.verts) - _v0:
+    for v in _nvs:
         if v.is_boundary and v.co.x == 0.0:
             v.co = _seam_snap(v.co)
         elif v.co.x > 0.012:
@@ -728,6 +854,7 @@ for _ in range(2):
         break
     bmesh.ops.subdivide_edges(bm, edges=_long, cuts=1, use_grid_fill=True)
     relink_legs()
+_newv = {v for v in bm.verts if v[_NEW]}
 bm.normal_update()
 _reg = [f for f in bm.faces if _in_crotch(f) or any(v in _newv for v in f.verts)]   # + the hull-deviation splits
 _tri = bmesh.ops.triangulate(bm, faces=_reg)["faces"]
@@ -764,6 +891,7 @@ _ng = [f for f in bm.faces if len(f.verts) > 4 and f not in _ngon0]
 if _ng:
     _t2 = bmesh.ops.triangulate(bm, faces=_ng)["faces"]
     bmesh.ops.join_triangles(bm, faces=_t2, angle_face_threshold=math.radians(40), angle_shape_threshold=math.radians(55))
+bm.verts.layers.int.remove(_NEW)
 relink_legs()
 print("crotch cleanup: median edge %.1f cm, %d faces inside the hull split, faces %d -> %d" %
       (_med * 100, _ndev, _nf0, len(bm.faces)), flush=True)
