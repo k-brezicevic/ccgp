@@ -29,6 +29,11 @@ THUMB_TIP_OUT = 0.022    # outward (radial) offset of the thumb tip, in hand len
 THUMB_T = {"male": 1.05, "female": 1.12}   # thumb thickness / width (male 0.92 from the side photo left his thumb
                                            # thinner than his index finger: that photo shows the thumb's nail face)
 THUMB_LEN = {"male": 1.07, "female": 1.0}  # thumb track stretched from its web by this (male: a little longer, user)
+THUMB_BASE_W = {"male": 1.10, "female": 1.15}  # thumb width x this at the web, easing to 1 at the IP joint (male base
+                                               # was ~9% narrower than the hand_back photo; the female's narrowed
+                                               # toward the web, to 0.07 L vs 0.106 in the photo)
+THUMB_BASE_T = {"male": 1.0, "female": 1.25}  # thumb thickness x this at the web, easing to 1 at the IP joint (the
+                                              # female side photo thickens ~25% from the nail toward the thenar)
 THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
 THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
                      # the thumb follows the hand_back photo, user choice)
@@ -267,6 +272,8 @@ def build_hand(meas, hand_len, sex):
     for k_, y in enumerate(ys_th):
         x, w = th_centre(y)
         w *= THUMB_PROFILE[k_][1]
+        u_b = min(max(1.0 - THUMB_PROFILE[k_][0] / THUMB_IP, 0.0), 1.0)
+        w *= 1.0 + (THUMB_BASE_W[sex] - 1.0) * u_b * u_b * (3 - 2 * u_b)
         # past the IP joint the distal phalanx angles outward, away from the index finger (hand_back photo)
         u_ = min(max((THUMB_PROFILE[k_][0] - THUMB_IP) / (1.0 - THUMB_IP), 0.0), 1.0)
         x += THUMB_TIP_OUT * u_ * u_
@@ -279,6 +286,9 @@ def build_hand(meas, hand_len, sex):
     w_ip = pts[k_ip][1] / THUMB_PROFILE[k_ip][1]
     tw = [max(w, w_ip) if k_ > k_ip and k_ < len(THUMB_PROFILE) else w for k_, (_, w) in enumerate(pts)]
     tw[-1] = tw[-2] * 0.5
+    for k_ in range(len(THUMB_PROFILE)):              # fuller base seen from the side (toward the thenar)
+        u_b = min(max(1.0 - THUMB_PROFILE[k_][0] / THUMB_IP, 0.0), 1.0)
+        tw[k_] *= 1.0 + (THUMB_BASE_T[sex] - 1.0) * u_b * u_b * (3 - 2 * u_b)
     cs, hw, ht, axs, azs = [], [], [], [], []
     # ring frames by parallel transport from the base opening (no roll about the thumb axis: a per-ring roll
     # spirals the 4 edges of the tube, which reads as a twisted thumb)
