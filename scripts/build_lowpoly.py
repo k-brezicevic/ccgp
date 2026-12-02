@@ -65,6 +65,7 @@ LEG_Z0 = 0.45            # m, the clean-section search for the tube top starts h
 LEG_GAP = 0.02           # m, first ring this far above the ankle cut (the zipper band)
 PEL_UP = 0.03            # m, pelvis band: QuadriFlow's mesh is cut this far above the crotch and everything below
                          # (crotch, buttock fold, thigh tops) is rebuilt as rings from the leg tube up to the cut
+CUT_SNAP = 0.35          # see the pelvis cut
 PEL_HALF = 0.08          # m, above the pelvis cut: half rings (front centre -> back centre) up to QuadriFlow's mesh,
                          # which is cut this far higher (its layout over the lower back and hip sides is irregular)
 LEG_MERGE = 0.006        # m, verts closer than this along a cut edge are merged
@@ -378,6 +379,13 @@ def _cut_region(zlo, zhi, xmin=1e-3):
 
 Z_PEL = lm["crotch"] * 0.01 + PEL_UP
 Z_W = Z_PEL + PEL_HALF
+# verts within CUT_SNAP x the median edge of the upper cut go onto it first: where a QuadriFlow edge loop runs at a
+# shallow angle to the plane, cutting next to it leaves thin slivers that read as a notch
+_med_e = float(np.median([e.calc_length() for e in bm.edges]))
+_ns = 0
+for v in bm.verts:
+    if v.co.x < 0.25 and 0 < abs(v.co.z - Z_W) < CUT_SNAP * _med_e:
+        v.co.z = Z_W; _ns += 1
 for zp, xm in ((Z_W, -1.0), (Z_ANK, 1e-3)):
     _g = _cut_region(zp - 0.08, zp + 0.08, xm)
     _ge = list({e for f in _g for e in f.edges}); _gv = list({v for f in _g for v in f.verts})
@@ -697,6 +705,7 @@ print("leg tube: %d rings x %d, %.1f -> %.1f cm (%d sections not clean); pelvis 
       "cut at %.1f cm" % (len(leg_rings) - len(_band), LEG_SEGS, _z_lo * 100, _z_hi * 100, _lbad, len(_band),
                           Z_PEL * 100, len(_T), len(_chain), len(_seamv), _zt[0], _zt[1], len(_half), len(_wch),
                           Z_W * 100), flush=True)
+print("pelvis cut: %d verts snapped onto it (within %.1f mm)" % (_ns, CUT_SNAP * _med_e * 1000), flush=True)
 
 # crotch apex: QuadriFlow leaves a star pole with sliver faces where the leg gap closes under the bulge.
 # Relax the verts around it (snapped to the hull; seam verts stay on the centre line)
