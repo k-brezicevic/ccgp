@@ -44,6 +44,9 @@ HAND_SUB = 6                            # every n-th hand vert is an RBF control
 RBF_LAMBDA = 2e-5                       # RBF regularisation (smooths noisy section pairs)
 FIT_ITERS = 40
 BETA = (0.6, 0.12)                      # Laplacian weight, first -> last fit iteration
+TUBE_PIN_T = 0.8                        # arm tube verts pinned up to this fraction of the tube (the rest relax)
+RELAX_ITERS, RELAX_STEP = 40, 0.5      # 3b. tangential relaxation toward the template's proportions
+RELAX_Z, RELAX_FADE = (0.60, 0.91), 0.04  # its band (fraction of her height) and fade width
 NORMAL_OK = 0.3                         # projection target accepted if its normal . vertex normal exceeds this
 RAY_MAX = 0.03                          # m, fallback projection along +-normal reaches this far
 MAX_PAIR = 0.25                         # m, pairs further apart than this are discarded (bad slice)
@@ -64,7 +67,7 @@ for ob in (tpl_ob, tgt_ob):
     assert all(abs(ob.matrix_world[i][j] - (i == j)) < 1e-9 for i in range(4) for j in range(4)), ob.name
 
 
-ATTRS = ("hand_id", "arm", "ear", "arm_ring", "arm_col", "leg_ring", "leg_col")
+ATTRS = ("hand_id", "arm", "ear", "arm_ring", "arm_col", "leg_ring", "leg_col", "arm_cap")
 
 
 def arrays(ob):
@@ -77,11 +80,11 @@ def arrays(ob):
     att = {a: np.array([d.value for d in me.attributes[a].data]) for a in ATTRS}
     L = np.where(att["ear"] == 1, EAR, np.where(att["arm"] == 1, ARM, BODY))
     Fp = [tuple(p.vertices) for p in me.polygons]
-    return V, T, att["hand_id"], L, Fp, att["arm_ring"], att["arm_col"], att["leg_ring"], att["leg_col"]
+    return V, T, att["hand_id"], L, Fp, att["arm_ring"], att["arm_col"], att["leg_ring"], att["leg_col"], att["arm_cap"]
 
 
-Vm, Tm, Hm, Lm, Fm, ARm, ACm, LRm, LCm = arrays(tpl_ob)
-Vf, Tf, Hf, Lf, Ff, ARf, ACf, LRf, LCf = arrays(tgt_ob)
+Vm, Tm, Hm, Lm, Fm, ARm, ACm, LRm, LCm, CAPm = arrays(tpl_ob)
+Vf, Tf, Hf, Lf, Ff, ARf, ACf, LRf, LCf, CAPf = arrays(tgt_ob)
 lms = {s: json.load(open(os.path.join(C.WORK, f"{s}_landmarks.json"))) for s in (TPL, TGT)}
 hms = {s: head.head_model(s, lms[s]) for s in (TPL, TGT)}
 print("template %s: %d verts %d faces | target %s: %d verts | template parts %s" %
@@ -300,8 +303,10 @@ for key in common_h:
     if key[0] % HAND_SUB == 0:
         add(Vm[him[key]], Vf[hif[key]], frozenset([ARM]))
 # arm: both arms are the same procedural tube + cap (ARM_SEGS columns, a different number of rings per sex): each
-# template ring vert goes to the same fraction of its column's length on the target's column
-def columns(V, AR, AC):
+# template ring vert goes to the same fraction of its column's length on the target's column. With a cap flag the
+# column is split at the tube top: parameter 0..1 along the tube, 1..2 along the shoulder cap (the cap ring counts
+# differ a lot - male 7, female 2 - so a single fraction slid the male's tube top into her cap and squeezed the cap)
+def columns(V, AR, AC, CAP=None):
     cols = collections.defaultdict(list)
     for i in np.flatnonzero(AR > 0):
         cols[(int(AC[i]), bool(V[i, 0] > 0))].append((int(AR[i]), i))
@@ -310,22 +315,43 @@ def columns(V, AR, AC):
         idx = [i for _, i in sorted(lst)]
         seg = np.linalg.norm(np.diff(V[idx], axis=0), axis=1)
         cum = np.concatenate([[0.0], np.cumsum(seg)])
-        out[key] = (idx, cum / max(cum[-1], 1e-9))
+        if CAP is None or not CAP[idx].any():
+            out[key] = (idx, cum / max(cum[-1], 1e-9))
+            continue
+        b = int(np.flatnonzero(CAP[idx] == 0).max())      # tube top ring
+        t = np.empty(len(idx))
+        t[:b + 1] = cum[:b + 1] / max(cum[b], 1e-9)
+        t[b + 1:] = 1 + (cum[b + 1:] - cum[b]) / max(cum[-1] - cum[b], 1e-9)
+        out[key] = (idx, t)
     return out
 
 
-colm, colf = columns(Vm, ARm, ACm), columns(Vf, ARf, ACf)
+# Only the tube verts are pinned (tube fraction -> tube fraction). The shoulder caps differ in extent (the male's
+# covers far more of the deltoid: 7 rings vs 2), so pinning cap to cap squeezed the male cap into hers: cap verts
+# get RBF guides from the whole-column fraction, then are fitted onto her arm or torso surface and relaxed (step 3b)
+colm, colf = columns(Vm, ARm, ACm, CAPm), columns(Vf, ARf, ACf, CAPf)
+colm_all, colf_all = columns(Vm, ARm, ACm), columns(Vf, ARf, ACf)
 assert set(colm) == set(colf), "arm columns differ between the builds"
-arm_map = {}
+arm_map, cap_guide = {}, {}
 for key, (idx, t) in colm.items():
     idf, tf = colf[key]
     for i, ti in zip(idx, t):
-        arm_map[i] = np.array([np.interp(ti, tf, Vf[idf, c]) for c in range(3)])
-for j, (i, q) in enumerate(sorted(arm_map.items())):
+        if not CAPm[i]:
+            q = np.array([np.interp(ti, tf, Vf[idf, c]) for c in range(3)])
+            if ti <= TUBE_PIN_T:
+                arm_map[i] = q
+            else:                     # top of the tube: free, so the move into the cap spreads over a few rings
+                cap_guide[i] = q
+    (idx_a, t_a), (idf_a, tf_a) = colm_all[key], colf_all[key]
+    for i, ti in zip(idx_a, t_a):
+        if CAPm[i]:
+            cap_guide[i] = np.array([np.interp(ti, tf_a, Vf[idf_a, c]) for c in range(3)])
+for j, (i, q) in enumerate(sorted(list(arm_map.items()) + list(cap_guide.items()))):
     if j % ARM_SUB == 0:
         add(Vm[i], q, frozenset([ARM]))
-print("arm: %d columns, rings template %d / target %d, %d verts mapped" %
-      (len(colm) // 2, ARm.max(), ARf.max(), len(arm_map)), flush=True)
+print("arm: %d columns, rings template %d / target %d (cap %d / %d), %d tube verts pinned, %d cap verts guided" %
+      (len(colm) // 2, ARm.max(), ARf.max(), ARm[CAPm > 0].max() - ARm[(ARm > 0) & (CAPm == 0)].max(),
+       ARf[CAPf > 0].max() - ARf[(ARf > 0) & (CAPf == 0)].max(), len(arm_map), len(cap_guide)), flush=True)
 # legs: the same procedural tube + pelvis band in both builds (LEG_SEGS columns from the ankle to just under the
 # pelvis cut, a different number of rings per sex): mapped like the arm columns
 lcm, lcf = columns(Vm, LRm, LCm), columns(Vf, LRf, LCf)
@@ -453,6 +479,13 @@ Wp = sum(D[:, k:k + 1] * warps[k](Vm) for k in warps)
 # ------------------------------------------------------------------ 3. fit onto the same part of the target
 bvh_part = {k: BVHTree.FromPolygons([tuple(v) for v in Vf], [f for f in Ff if any(Lf[i] == k for i in f)])
             for k in (BODY, ARM, EAR)}
+# template cap verts (and the torso verts around the cap) land on her arm or torso: she has torso where he has cap
+CAPK = 3
+bvh_part[CAPK] = BVHTree.FromPolygons([tuple(v) for v in Vf], [f for f in Ff if any(Lf[i] != EAR for i in f)])
+cap_v = CAPm > 0
+for i in cap_guide:
+    cap_v[i] = True
+part_of = np.where(cap_v, CAPK, Lm)
 
 
 def vnormals(P):
@@ -488,7 +521,7 @@ def project(P, Nv):
         if pinned[i]:
             continue
         p, nv = Vector(P[i]), Vector(Nv[i])
-        bv = bvh_part[Lm[i]]
+        bv = bvh_part[part_of[i]]
         loc, fn, _, _ = bv.find_nearest(p)
         if loc is not None and fn.dot(nv) > NORMAL_OK:
             Q[i] = loc; ok[i] = True; continue
@@ -524,6 +557,32 @@ P[pinned] = Ppin[pinned]
 P = symmetrize(P)
 print("fit: %d iterations, %d verts without a compatible surface point" % (FIT_ITERS, (~ok & ~pinned).sum()), flush=True)
 
+# ------------------------------------------------------------------ 3b. shape-preserving relaxation (shoulders, chest)
+# The fit keeps the warp's local shape (dW), and the warp squeezes faces where the two builds split arm and torso
+# differently (armpit, shoulder top, chest). Here verts slide along her surface toward the template's own local
+# proportions (template Laplacian scaled to her size; only the tangential part of each move), snapping back onto
+# the surface each pass. Hands, arm tube and legs stay pinned; the band fades out above the waist and below the neck.
+Hf_ = Vf[:, 2].max()
+_z = P[:, 2] / Hf_
+_sm = lambda x: np.clip(x, 0, 1) ** 2 * (3 - 2 * np.clip(x, 0, 1))
+w_rel = _sm((_z - RELAX_Z[0]) / RELAX_FADE) * _sm((RELAX_Z[1] - _z) / RELAX_FADE)
+w_rel[pinned | (Lm == EAR)] = 0.0
+_s_lin = math.sqrt(float(np.median(np.linalg.norm(np.cross(P[Tm[:, 1]] - P[Tm[:, 0]], P[Tm[:, 2]] - P[Tm[:, 0]]), axis=1) /
+                                   np.maximum(np.linalg.norm(np.cross(Vm[Tm[:, 1]] - Vm[Tm[:, 0]], Vm[Tm[:, 2]] - Vm[Tm[:, 0]]), axis=1), 1e-12))))
+dT = (nb_avg(Vm) - Vm) * _s_lin
+rel_i = np.flatnonzero(w_rel > 0)
+for it in range(RELAX_ITERS):
+    Nv = vnormals(P)
+    dv = nb_avg(P) - dT - P
+    dv -= (dv * Nv).sum(1, keepdims=True) * Nv
+    P = P + RELAX_STEP * w_rel[:, None] * dv
+    for i in rel_i:
+        loc, fn, _, _ = bvh_part[part_of[i]].find_nearest(Vector(P[i]))
+        if loc is not None and fn.dot(Vector(Nv[i])) > NORMAL_OK:
+            P[i] = loc
+    P = symmetrize(P)
+print("relax: %d iterations on %d verts (z %.2f-%.2f H)" % (RELAX_ITERS, len(rel_i), *RELAX_Z), flush=True)
+
 
 # ------------------------------------------------------------------ 4. untangle crossing faces
 def face_areas(P):
@@ -542,9 +601,11 @@ A_MIN = MIN_AREA * A_SCALE * A_TPL                                      # per fa
 
 def crossing(P):
     """verts of faces that cross another face, or that have (nearly) collapsed"""
-    b = BVHTree.FromPolygons([tuple(v) for v in P], Fm)
+    # triangles, as the final self-intersection check sees them (whole quads missed folds inside the armpit)
+    b = BVHTree.FromPolygons([tuple(v) for v in P], [tuple(t) for t in Tm])
     bad = set()
-    for i, j in b.overlap(b):
+    for ti, tj in b.overlap(b):
+        i, j = tri_face[ti], tri_face[tj]
         if i < j and not (set(Fm[i]) & set(Fm[j])):
             bad |= set(Fm[i]) | set(Fm[j])
     for i in np.flatnonzero(face_areas(P) < A_MIN):
@@ -585,7 +646,7 @@ for n_pass in range(UNTANGLE_PASSES):
         if free:
             P[i] = q
             continue
-        loc, fn, _, _ = bvh_part[Lm[i]].find_nearest(Vector(q))
+        loc, fn, _, _ = bvh_part[part_of[i]].find_nearest(Vector(q))
         if loc is not None and fn.dot(Vector(Nv[i])) > NORMAL_OK:
             q = np.array(loc[:])
         P[i] = q

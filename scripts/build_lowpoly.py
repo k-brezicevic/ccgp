@@ -1674,6 +1674,12 @@ for vi, r_i, k_i in _ring_idx:
     _ar[vi], _ac[vi] = r_i + 1, k_i
 body.data.attributes.new("arm_ring", "INT", "POINT").data.foreach_set("value", _ar)
 body.data.attributes.new("arm_col", "INT", "POINT").data.foreach_set("value", _ac)
+# arm_cap = 1 on the shoulder cap rings (above the n_r + 1 tube rings; the cap ring count differs per build):
+# build_shared.py maps tube to tube and cap to cap
+_cap = [0] * len(body.data.vertices)
+for vi, r_i, k_i in _ring_idx:
+    _cap[vi] = int(r_i > n_r)
+body.data.attributes.new("arm_cap", "INT", "POINT").data.foreach_set("value", _cap)
 # leg_ring = 1 + ring index (ankle .. hip), leg_col = position around the ring (LEG_SEGS, k = 0 at the front)
 _lr, _lcol = [0] * len(body.data.vertices), [0] * len(body.data.vertices)
 for vi, r_i, k_i in _leg_idx:
