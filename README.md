@@ -1,16 +1,17 @@
 # CCGP – low-poly base meshes from reference photos
 
-Male (178 cm) and female (165 cm) base meshes in underwear, generated in Blender 5.1 from front/side/back
+Male (177.5 cm) and female (164.6 cm) bald base meshes in underwear, generated in Blender 5.1 from front/side/back
 photos plus head, hand and foot close-ups. Everything runs headless with Blender's bundled Python (numpy only).
 
 ## Output
 
-| file | tris | notes |
+| file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | ~11.8k | A-pose, symmetric, all-quad except ~180 tris (neck/wrist joins, centre line) |
-| `output/female_base.blend` / `.fbx` | ~11.9k | same |
+| `output/male_base.blend` / `.fbx` | 10,701 / 21,398 | A-pose, symmetric; 10,444 quads, 460 tris, 16 n-gons; no self-intersections, manifold |
+| `output/female_base.blend` / `.fbx` | 10,701 / 21,398 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 10,701 / 21,398 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
-Each `.blend` also contains the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
+`male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
