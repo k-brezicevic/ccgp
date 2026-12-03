@@ -7,3 +7,6 @@ work/
 *.blend2
 __pycache__/
 *.pyc
+# Built Blender extension zips, and the params copy bundled into them at build time
+dist/
+blender_ext/ccgp_character/params.json

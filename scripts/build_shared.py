@@ -43,6 +43,7 @@ LEG_SUB = 2                             # every n-th mapped leg vert is an RBF c
 HAND_SUB = 6                            # every n-th hand vert is an RBF control point (all are pinned in the fit)
 RBF_LAMBDA = 2e-5                       # RBF regularisation (smooths noisy section pairs)
 FIT_ITERS = 40
+SHAPE_KEY = "Body_Sex"                   # the target as a shape key on base_shared (params/ccgp_params.json)
 BETA = (0.6, 0.12)                      # Laplacian weight, first -> last fit iteration
 TUBE_PIN_T = 0.8                        # arm tube verts pinned up to this fraction of the tube (the rest relax)
 RELAX_ITERS, RELAX_STEP = 40, 0.5      # 3b. tangential relaxation toward the template's proportions
@@ -828,12 +829,13 @@ for o in list(bpy.context.scene.objects):
 bpy.context.scene.collection.objects.link(tpl_ob)
 tpl_ob.name = "base"; tpl_ob.data.name = "base"
 tpl_ob.shape_key_add(name="Basis", from_mix=False)
-sk = tpl_ob.shape_key_add(name=TGT, from_mix=False)
+sk = tpl_ob.shape_key_add(name=SHAPE_KEY, from_mix=False)
 sk.data.foreach_set("co", P.ravel().tolist())
 sk.slider_min, sk.slider_max = 0.0, 1.0
+sk.value = 0.0                          # opens as the template (new shape keys start at 1.0)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(C.OUTPUT, "base_shared.blend"))
 for o in bpy.context.scene.objects:
     o.select_set(o is tpl_ob)
 bpy.ops.export_scene.fbx(filepath=os.path.join(C.OUTPUT, "base_shared.fbx"), use_selection=True,
                          apply_scale_options="FBX_SCALE_ALL", mesh_smooth_type="FACE")
-print("saved output/%s_base.blend/.fbx and output/base_shared.blend/.fbx (shape key '%s')" % (TGT, TGT), flush=True)
+print("saved output/%s_base.blend/.fbx and output/base_shared.blend/.fbx (shape key '%s')" % (TGT, SHAPE_KEY), flush=True)

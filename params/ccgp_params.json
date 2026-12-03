@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "Body",
+      "label": "Body",
+      "params": [
+        {
+          "key": "Body_Sex",
+          "label": "Sex",
+          "description": "Male (0) to female (1): body, face and hands",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "min_label": "Male",
+          "max_label": "Female"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "ccgp_character"
+version = "0.1.0"
+name = "CCGP Character"
+tagline = "Grouped sliders for the CCGP base mesh parameters"
+maintainer = "k-brezicevic"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+# params.json is copied in by scripts/build_extension.sh (source: params/ccgp_params.json)
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]

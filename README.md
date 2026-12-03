@@ -20,7 +20,7 @@ extruded ears with rim and concha. The centre-line profile is fitted to the side
 ## Pipeline
 
 Needs the reference photos in `References/<male|female>/` (`front, side, back, head_front, head_side,
-hand_back, hand_palm, hand_side, foot_top, foot_side`.png). From Git Bash:
+head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot_side`.png). From Git Bash:
 
 ```bash
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
@@ -43,3 +43,23 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 
 Settings: stature in `common.py` (`HEIGHT`), mesh density per character in `run_all.sh` (body and head quad targets),
 nostril/eye/mouth proportions in `face_build.py`.
+
+## Parameters (Blender extension)
+
+`output/base_shared.blend` / `.fbx` holds the male mesh with the character parameters as shape keys (morph targets
+in UE5). Currently one: `Body_Sex` (0 = male, 1 = female).
+
+`params/ccgp_params.json` lists the parameters: group, label, range, default and end labels. The **CCGP Character**
+extension (`blender_ext/ccgp_character/`) shows them as grouped sliders in the 3D view sidebar (N panel, "CCGP" tab),
+with reset buttons and "Apply Ranges" (slider ranges from the file). Shape keys the file does not list still appear,
+grouped by name prefix (`Face_Jaw` -> "Face").
+
+```bash
+bash scripts/build_extension.sh        # -> dist/ccgp_character-<version>.zip
+```
+
+Install: Blender > Edit > Preferences > Get Extensions > drop-down (top right) > Install from Disk, pick the zip (or
+drag the zip into Blender). With a .blend inside this repo open, the panel reads `params/ccgp_params.json` directly,
+so edits show up without rebuilding; elsewhere it uses the copy bundled in the zip.
+
+New parameter: add a shape key named `<Group>_<Name>` and an entry in `params/ccgp_params.json`.
