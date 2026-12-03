@@ -11,3 +11,6 @@ __pycache__/
 dist/
 blender_ext/ccgp_character/params.json
 ue5/
+# UE plugin build products
+unreal/**/Binaries/
+unreal/**/Intermediate/

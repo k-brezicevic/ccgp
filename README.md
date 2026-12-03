@@ -40,8 +40,11 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
   mesh like the Mannequin: posed with the Mannequin's own reference pose, our mesh takes its bent-elbow A-pose.
 - Weights: Blender's automatic weights from joint-to-joint helper bones (twist bones split their limb segment),
   made left/right symmetric. Male and female share the weights; each has its own joint positions.
-- `base_shared` carries the male skeleton. Its morph target does not move the joints: at `Body_Sex` = 1 the
-  joints are still the male's (use `female_base` for a female character until that is solved).
+- `base_shared` carries the male skeleton, and the joints follow `Body_Sex` to the female positions (up to about
+  11 cm, rotations stay the male's). In Blender the slider drives the bones; in UE the `CCGP Body Sex` anim node
+  (`unreal/CCGPTools`, below) does. The `Body_Sex` morph target is joint-compensated: the
+  female shape minus what the moved joints already do, so morph + moved joints give exactly the male-to-female
+  blend at every value. The morph alone, without the joint offsets, does not give the female shape.
 - The knees keep the Mannequin's slight forward bend (5 degrees) in the rest pose: UE's leg IK takes the bend
   direction from it.
 - The FBX files use the Mannequin's own conventions (Z up, front -Y, centimetres, no transform on `root`); the
@@ -49,6 +52,24 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
 (for `base_shared` also tick Import Morph Targets).
+
+`Body_Sex` in UE (`base_shared` only): the `unreal/CCGPTools` plugin has the `CCGP Body Sex` anim node (adds
+weight x joint offset to each bone's local translation, weight = the mesh's `Body_Sex` morph target value) and a
+setup commandlet. With the editor closed:
+
+```
+"<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" <project>.uproject -run=CCGPSetup [-Output=<folder with the FBX files>]
+```
+
+It imports `base_shared.fbx` -> `/Game/CCGP/SKM_CCGP_Base` (with the morph target) and `female_base.fbx` ->
+`SKM_CCGP_Female` (existing assets are replaced in place), computes the joint offsets from the two reference
+skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex -> Output Pose) and sets it as
+`SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
+and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
+
+`-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0]` sets up a
+character blueprint for it: Mesh = `SKM_CCGP_Base`, an instance-editable `BodySex` variable (0-1, category CCGP), and
+Mesh -> Set Morph Target (`Body_Sex`, `BodySex`) in the Construction Script (editor preview) and on BeginPlay (game).
 
 ## Pipeline
 

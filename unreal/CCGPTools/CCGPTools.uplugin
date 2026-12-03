@@ -1,0 +1,14 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "CCGP Tools",
+	"Description": "CCGP character: the Body_Sex anim node (joints follow the morph target) and the CCGPSetup import commandlet.",
+	"Category": "CCGP",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"Modules": [
+		{ "Name": "CCGPTools", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "CCGPToolsEditor", "Type": "Editor", "LoadingPhase": "Default" }
+	]
+}

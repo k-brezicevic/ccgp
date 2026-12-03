@@ -13,7 +13,8 @@ Export, FBX; Epic content, kept out of the repo). The skeleton is the Mannequin'
   weights      Blender's automatic (heat) weights from a helper armature whose bones run joint to joint (twist bones
                split their limb segment), made left/right symmetric, at most 8 bones per vertex
 The male and the female use the same weights (shared topology), each with their own joint positions. base_shared
-(male mesh + Body_Sex morph target) gets the male skeleton.
+(male mesh + Body_Sex morph target) gets the male skeleton, whose joints follow Body_Sex (see body_sex_skeleton;
+in UE the CCGPTools plugin's anim node, see unreal/README.md).
 FBX: the armature object is named "root" (UE reads it as the root bone), no leaf bones, bone axes as imported.
 """
 import collections
@@ -395,10 +396,62 @@ def attach(blend, obj_name, sex, out_dir):
     md = ob.modifiers.new("Armature", "ARMATURE")
     md.object = arm
     arm.show_in_front = True
+    if ob.data.shape_keys:
+        body_sex_skeleton(ob, arm)
     path = os.path.join(out_dir, blend + ".blend")
     bpy.ops.wm.save_as_mainfile(filepath=path)
     export_ue_fbx(ob, arm, os.path.join(out_dir, blend + ".fbx"))
     print("saved %s.blend/.fbx" % os.path.join(out_dir, blend), flush=True)
+
+
+def body_sex_skeleton(ob, arm):
+    """The skeleton follows the Body_Sex slider (base_shared). Each joint moves from the male to the female position
+    (rotations stay the male's), in Blender as a pose-bone translation driven by the shape key. Skinning a rest-pose
+    translation is linear in the
+    slider, so the morph target is made joint-compensated: female shape minus what the moved joints already give
+    (sum of weight x joint offset); moved joints + morph = the female mesh exactly, at every slider value.
+    In UE the CCGP Body Sex anim node (unreal/CCGPTools) moves the joints, with offsets computed there from the
+    SKM_CCGP_Base and SKM_CCGP_Female reference skeletons."""
+    Pm_, Pf = rigs["male"]["P"], rigs["female"]["P"]
+    kb = ob.data.shape_keys.key_blocks["Body_Sex"]
+    kb.value = 0.0
+    basis = np.array([v.co for v in ob.data.vertices])
+    assert len(basis) == len(Pm_) and np.abs(basis - Pm_).max() < 1e-6, "base_shared is not the male mesh"
+    Jm_, Jf = rigs["male"]["J"], rigs["female"]["J"]
+    off = {n: Jf[n] - Jm_[n] for n in BONES}
+    skin = np.zeros_like(Pm_)
+    for i, w in enumerate(WT):
+        for b, x in w.items():
+            skin[i] += x * off[b]
+    kb.data.foreach_set("co", (Pf - skin).ravel())
+    loc = {}
+    for b in arm.data.bones:
+        d = off[b.name] - (off[b.parent.name] if b.parent else 0.0)
+        loc[b.name] = np.array(b.matrix_local.to_3x3().transposed()) @ d
+    body_sex_drivers(ob, arm, loc)
+    big = sorted(((np.linalg.norm(off[n]) * 100, n) for n in BONES), reverse=True)[:4]
+    print("Body_Sex skeleton: joints move up to %s cm; morph |delta| max %.1f cm (was %.1f)" %
+          (", ".join("%s %.1f" % (n, d) for d, n in big), np.linalg.norm(Pf - skin - Pm_, axis=1).max() * 100,
+           np.linalg.norm(Pf - Pm_, axis=1).max() * 100), flush=True)
+
+
+def body_sex_drivers(ob, arm, loc):
+    key = ob.data.shape_keys
+    for pb in arm.pose.bones:
+        pb.driver_remove("location")
+        v = loc[pb.name]
+        if np.abs(v).max() < 1e-7:
+            continue
+        for k in range(3):
+            fc = pb.driver_add("location", k)
+            dr = fc.driver
+            dr.type = "SCRIPTED"
+            var = dr.variables.new()
+            var.name = "s"
+            var.targets[0].id_type = "KEY"
+            var.targets[0].id = key
+            var.targets[0].data_path = 'key_blocks["Body_Sex"].value'
+            dr.expression = "s * %.7f" % v[k]
 
 
 def export_ue_fbx(ob, arm, path):

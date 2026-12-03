@@ -46,7 +46,7 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   timeout 600 "$B" -b --factory-startup -P scripts/build_uvs.py 2>&1 | grep -E "islands|coverage|flipped|density|saved|Error|Traceback"
   if [ -f ue5/SKM_Manny_Simple.FBX ]; then
     echo "== rig (UE5 Mannequin skeleton)"
-    timeout 900 "$B" -b --factory-startup -P scripts/build_rig.py 2>&1 | grep -E "^(male|female):|heat weights|weights:|saved|ERROR|Error:|Traceback"
+    timeout 900 "$B" -b --factory-startup -P scripts/build_rig.py 2>&1 | grep -E "^(male|female):|heat weights|weights:|Body_Sex|saved|ERROR|Error:|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
