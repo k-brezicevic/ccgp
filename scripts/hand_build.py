@@ -84,7 +84,7 @@ def _interp_poly(poly, y):
     return float(x), float(w)
 
 
-def build_hand(meas, hand_len, sex):
+def build_hand(meas, hand_len, sex, joints=None):
     L = hand_len
     bm = bmesh.new()
     fingers = meas["fingers"]          # pinky, ring, middle, index
@@ -239,6 +239,12 @@ def build_hand(meas, hand_len, sex):
             axs.append(Vector((1, 0, 0)))
             azs.append(Z)
         # small end ring right at the tip so the subdivided cap reaches the fingertip
+        if joints is not None:    # joint centres for the rig (local cm): knuckle (s=0), PIP, DIP, tip
+            xk, _ = _interp_poly(f, y0)
+            joints[("pinky", "ring", "middle", "index")[k]] = [Vector((xk * L, y0 * L, 0.0)),
+                                                               cs[s_list.index(0.47)].copy(),
+                                                               cs[s_list.index(0.76)].copy(),
+                                                               Vector((tip_x * L, tip_y * L, -0.05 * L))]
         cs.append(Vector((tip_x * L, (tip_y + 0.004) * L, -0.05 * L)))
         hw.append(hw[-1] * 0.55); ht.append(ht[-1] * 0.5)
         axs.append(Vector((1, 0, 0))); azs.append(Z)
@@ -280,6 +286,9 @@ def build_hand(meas, hand_len, sex):
         z = -0.03 - 0.04 * (k_ / (len(ys_th) - 1))       # thumb turns slightly toward the palm side
         pts.append((Vector((x * L, y * L, z * L)), w))
     pts.append((Vector(((tip_x + THUMB_TIP_OUT) * L, (tip_y + 0.004) * L, -0.07 * L)), pts[-1][1] * 0.5))
+    if joints is not None:        # thumb: base opening (web), IP joint, tip
+        joints["thumb"] = [start.copy(), pts[[f_ for f_, _ in THUMB_PROFILE].index(THUMB_IP)][0].copy(),
+                           pts[-1][0].copy()]
     # thickness follows the width up to the IP joint; beyond it (the distal phalanx, where the photo width narrows
     # toward the nail) it stays at the joint's (without the bump), and only the cap point rounds the tip
     k_ip = min(range(len(THUMB_PROFILE)), key=lambda i: abs(THUMB_PROFILE[i][0] - THUMB_IP))
@@ -313,6 +322,10 @@ def build_hand(meas, hand_len, sex):
     fc = float(np.mean([(edge(y)[0] + edge(y)[1]) / 2 for y in (-FOREARM, -FOREARM / 2)])) * L
     for v in bm.verts:
         v.co.x -= fc
+    if joints is not None:
+        for pts_ in joints.values():
+            for q in pts_:
+                q.x -= fc
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     # Catmull-Clark level 1 via bmesh: subdivide + smooth approximation -> use modifier later instead

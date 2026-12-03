@@ -30,16 +30,38 @@ Islands stand upright, left/right are exact mirror images (not overlapping: both
 and each set has one texel density (95% of faces within about -15% / +20% of it, for male and female alike: the
 unwrap uses the halfway shape). The seams are marked on the mesh, so the layout can be edited in Blender.
 
+Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierarchy; the armature object is named
+`root`, which UE reads as the root bone), skinned with up to 8 bones per vertex.
+- Joints are placed on our mesh. Body and leg joints are transferred from the Mannequin by landmarks (crotch,
+  armpit, head top, the body's width and front/back depth at each joint). Checked by predicting the Quinn
+  mannequin's joints from Manny's: all within 1.7 cm. The elbow is placed on the arm tube's ring centres; the
+  wrist and finger joints come from the procedural hand.
+- Each bone keeps the Mannequin's orientation, turned onto our limb. Animations made for the Mannequin pose our
+  mesh like the Mannequin: posed with the Mannequin's own reference pose, our mesh takes its bent-elbow A-pose.
+- Weights: Blender's automatic weights from joint-to-joint helper bones (twist bones split their limb segment),
+  made left/right symmetric. Male and female share the weights; each has its own joint positions.
+- `base_shared` carries the male skeleton. Its morph target does not move the joints: at `Body_Sex` = 1 the
+  joints are still the male's (use `female_base` for a female character until that is solved).
+- The knees keep the Mannequin's slight forward bend (5 degrees) in the rest pose: UE's leg IK takes the bend
+  direction from it.
+- The FBX files use the Mannequin's own conventions (Z up, front -Y, centimetres, no transform on `root`); the
+  `.blend` files stay in metres.
+
+In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
+(for `base_shared` also tick Import Morph Targets).
+
 ## Pipeline
 
 Needs the reference photos in `References/<male|female>/` (`front, side, back, head_front, head_side,
-head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot_side`.png). From Git Bash:
+head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot_side`.png), and for the rig
+`ue5/SKM_Manny_Simple.FBX` (in UE5: Content/Characters/Mannequins/Meshes, right-click SKM_Manny_Simple > Asset
+Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 
 ```bash
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> renders
 ```
 
 | script | what it does |
@@ -53,6 +75,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_lowpoly.py`, `face_build.py`, `hand_build.py` | retopology, face loops, ears, hands, mirror, export |
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
+| `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 
