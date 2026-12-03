@@ -46,7 +46,10 @@ FIT_ITERS = 40
 BETA = (0.6, 0.12)                      # Laplacian weight, first -> last fit iteration
 TUBE_PIN_T = 0.8                        # arm tube verts pinned up to this fraction of the tube (the rest relax)
 RELAX_ITERS, RELAX_STEP = 40, 0.5      # 3b. tangential relaxation toward the template's proportions
-RELAX_Z, RELAX_FADE = (0.60, 0.91), 0.04  # its band (fraction of her height) and fade width
+RELAX_Z, RELAX_FADE = (0.60, 0.91), 0.04
+CAP_ARMPIT = 0.02                       # m above the template cap's lowest vert: cap verts below stay on her arm
+SMOOTH_ABOVE = 0.08                     # m above the template cap's lowest vert: smoothed surface only above
+RELAX_SUBDIV = 2                        # her surface is smoothed by this many subdivision levels for 3b  # its band (fraction of her height) and fade width
 NORMAL_OK = 0.3                         # projection target accepted if its normal . vertex normal exceeds this
 RAY_MAX = 0.03                          # m, fallback projection along +-normal reaches this far
 MAX_PAIR = 0.25                         # m, pairs further apart than this are discarded (bad slice)
@@ -482,9 +485,32 @@ bvh_part = {k: BVHTree.FromPolygons([tuple(v) for v in Vf], [f for f in Ff if an
 # template cap verts (and the torso verts around the cap) land on her arm or torso: she has torso where he has cap
 CAPK = 3
 bvh_part[CAPK] = BVHTree.FromPolygons([tuple(v) for v in Vf], [f for f in Ff if any(Lf[i] != EAR for i in f)])
+# the same parts on her surface smoothed by subdivision (limit surface): the relaxation (3b) snaps onto this, so
+# the denser template verts do not pick up the corners of her coarser faces (bumpy shoulder line from the front)
+def smooth_parts(ob, L, levels):
+    me = ob.data
+    for k in (BODY, ARM):
+        me.attributes.new(f"_p{k}", "FLOAT", "POINT").data.foreach_set("value", (L == k).astype(float).tolist())
+    md = ob.modifiers.new("_ss", "SUBSURF"); md.levels = md.render_levels = levels
+    ev = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()); m = ev.to_mesh()
+    Vs = [v.co[:] for v in m.vertices]
+    ind = {k: np.array([d.value for d in m.attributes[f"_p{k}"].data]) > 0.01 for k in (BODY, ARM)}
+    Fs = [tuple(p_.vertices) for p_ in m.polygons]
+    out = {k: BVHTree.FromPolygons(Vs, [f for f in Fs if ind[k][list(f)].any()]) for k in (BODY, ARM)}
+    out[CAPK] = BVHTree.FromPolygons(Vs, [f for f in Fs if (ind[BODY] | ind[ARM])[list(f)].any()])
+    ev.to_mesh_clear(); ob.modifiers.remove(md)
+    for k in (BODY, ARM):
+        me.attributes.remove(me.attributes[f"_p{k}"])
+    return out
+
+
+bvh_smooth = smooth_parts(tgt_ob, Lf, RELAX_SUBDIV)
 cap_v = CAPm > 0
 for i in cap_guide:
     cap_v[i] = True
+# ... but not down in the armpit, where arm and torso are a few mm apart (a cap vert there snapped onto her torso
+# side: spike): those stay on her arm
+cap_v &= Vm[:, 2] > Vm[CAPm > 0, 2].min() + CAP_ARMPIT
 part_of = np.where(cap_v, CAPK, Lm)
 
 
@@ -571,13 +597,15 @@ _s_lin = math.sqrt(float(np.median(np.linalg.norm(np.cross(P[Tm[:, 1]] - P[Tm[:,
                                    np.maximum(np.linalg.norm(np.cross(Vm[Tm[:, 1]] - Vm[Tm[:, 0]], Vm[Tm[:, 2]] - Vm[Tm[:, 0]]), axis=1), 1e-12))))
 dT = (nb_avg(Vm) - Vm) * _s_lin
 rel_i = np.flatnonzero(w_rel > 0)
+# the smoothed surface only above the armpit: in the armpit slit the smoothed arm and torso close in on each other
+use_sm = (w_rel > 0) & (Vm[:, 2] > Vm[CAPm > 0, 2].min() + SMOOTH_ABOVE)
 for it in range(RELAX_ITERS):
     Nv = vnormals(P)
     dv = nb_avg(P) - dT - P
     dv -= (dv * Nv).sum(1, keepdims=True) * Nv
     P = P + RELAX_STEP * w_rel[:, None] * dv
     for i in rel_i:
-        loc, fn, _, _ = bvh_part[part_of[i]].find_nearest(Vector(P[i]))
+        loc, fn, _, _ = (bvh_smooth if use_sm[i] else bvh_part)[part_of[i]].find_nearest(Vector(P[i]))
         if loc is not None and fn.dot(Vector(Nv[i])) > NORMAL_OK:
             P[i] = loc
     P = symmetrize(P)
@@ -646,7 +674,7 @@ for n_pass in range(UNTANGLE_PASSES):
         if free:
             P[i] = q
             continue
-        loc, fn, _, _ = bvh_part[part_of[i]].find_nearest(Vector(q))
+        loc, fn, _, _ = (bvh_smooth if use_sm[i] else bvh_part)[part_of[i]].find_nearest(Vector(q))
         if loc is not None and fn.dot(Vector(Nv[i])) > NORMAL_OK:
             q = np.array(loc[:])
         P[i] = q
