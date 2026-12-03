@@ -51,9 +51,12 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
   `.blend` files stay in metres.
 
 Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
-onto the UVs (front / side / back full-body shots and the bald head close-ups; background, underwear and hair are
+onto the UVs (front / side / back full-body shots and the bald head close-ups; where a `<view>_skin.png` re-shoot in
+skin-coloured underwear without straps exists, it is used instead, warped onto the original photo's silhouette, which the
+mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes `work/renders/<sex>_align_<view>.png`; background, grey / white underwear and hair are
 masked out, and so is the hanging arm in the side photo for the body behind it (side of the torso, outer
-thigh); each photo is colour-matched, unseen texels are filled from their surroundings). The textures share the
+thigh); each photo is colour-matched, and its shading by viewing angle (skin turned away from the camera is darker)
+is divided out so the photos agree where they meet; unseen texels are filled from their surroundings). The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. Skin controls (object
 custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
@@ -101,7 +104,8 @@ parameter.
 ## Pipeline
 
 Needs the reference photos in `References/<male|female>/` (`front, side, back, head_front, head_side,
-head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot_side`.png), and for the rig
+head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot_side`.png; optional `_skin` variants
+for the skin textures), and for the rig
 `ue5/SKM_Manny_Simple.FBX` (in UE5: Content/Characters/Mannequins/Meshes, right-click SKM_Manny_Simple > Asset
 Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 

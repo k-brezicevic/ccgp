@@ -1,11 +1,12 @@
 """Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
 
   blender -b --factory-startup -P scripts/build_textures.py -- [male] [female]
-  env: TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
+  env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
        work/renders/<sex>_tex_*.png)
 
 Every texel of the Head and Body sets gets its 3D point and normal on <sex>_base (rest pose), and is coloured from
-the photos that see it: front, side and back full-body shots, and the bald head close-ups (front and side). The
+the photos that see it: front, side and back full-body shots, and the bald head close-ups (front and side); a
+<name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its silhouette. The
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
   silhouette, skin-coloured: background, underwear and straps are excluded; feathered at the edges) x resolution
@@ -31,6 +32,7 @@ import imgutil as iu  # noqa: E402
 
 RES = int(os.environ.get("TEX_RES", "2048"))
 PREVIEW = os.environ.get("TEX_PREVIEW", "0") != "0"
+DEBUG_ALIGN = os.environ.get("TEX_ALIGN_DEBUG", "0") != "0"
 SETS = ("Head", "Body")                  # material index 0, 1
 TEX_DIR = os.path.join(C.OUTPUT, "textures")
 os.makedirs(TEX_DIR, exist_ok=True)
@@ -41,6 +43,7 @@ FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # HAND_DROP cm downwards, is taken by arm texels only
 ARM_MARGIN = 2.0
 HAND_DROP = 8.0
+HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 
 
 def srgb_to_lin(c):
@@ -105,6 +108,17 @@ def rasterize_uv(m, set_index, res):
         tri_id[ri + r0, ci + c0] = t
         bary[ri + r0, ci + c0] = np.stack([l0[inside], l1[inside], l2[inside]], 1)
     return tri_id, bary
+
+
+def texel_density(m, set_index, res):
+    """texels per cm on the texture of one material set (median over its triangles)"""
+    t = m["mat"] == set_index
+    uv = m["uv"][t] * res
+    P = m["P"][m["tris"][t]]
+    a_uv = 0.5 * np.abs(np.cross(uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]))
+    a_3d = 0.5 * np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1)
+    ok = a_3d > 1e-6
+    return float(np.median(np.sqrt(a_uv[ok] / a_3d[ok])))
 
 
 def texel_points(m, tri_id, bary):
@@ -251,6 +265,89 @@ def skin_valid(img_srgb, silhouette, feather=6, erode=4, dark=0.0, sat=0.0, fabr
     return v
 
 
+def silhouette_runs(row, min_gap=3, min_len=4):
+    """[(first, last+1)] of the True runs in a mask row; gaps narrower than min_gap closed, specks dropped"""
+    d = np.diff(np.concatenate([[0], row.astype(np.int8), [0]]))
+    runs = [[a, b] for a, b in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0])]
+    out = []
+    for a, b in runs:
+        if out and a - out[-1][1] < min_gap:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out if b - a >= min_len]
+
+
+def align_to(img, mask, ref_mask, smooth=4):
+    """warp a photo (and its silhouette) onto another photo's silhouette of the same subject and view (a re-shoot:
+    slightly different framing and pose). Rows map linearly between the silhouettes' top and bottom; within a row,
+    each silhouette run (arm, torso, leg...) maps linearly onto the matching run when both rows have the same runs.
+    Other rows take the displacement interpolated from the rows above and below; then smoothed.
+    -> image, silhouette (float) in ref_mask's frame"""
+    H, W = ref_mask.shape
+    h, w = mask.shape
+    ys, xs = np.nonzero(ref_mask)
+    yn, xn = np.nonzero(mask)
+    gs = (xn.max() - xn.min()) / max(xs.max() - xs.min(), 1)              # whole-silhouette x mapping, to check runs
+    gx = lambda v: xn.min() + (v - xs.min()) * gs
+    tol = 0.04 * (xs.max() - xs.min())
+    ot, ob, nt, nb = ys.min(), ys.max(), yn.min(), yn.max()
+    rows = np.arange(H)
+    ymap = nt + (rows - ot) * (nb - nt) / max(ob - ot, 1)
+    x = np.arange(W, dtype=np.float64)
+    dx = np.zeros((H, W))
+    ok = np.zeros(H, bool)
+    for y in range(ot, ob + 1):
+        ro = silhouette_runs(ref_mask[y])
+        rn = silhouette_runs(mask[int(np.clip(round(ymap[y]), 0, h - 1))])
+        if not ro or len(ro) != len(rn) or any(                       # same runs: similar centre and width
+                abs((a + b) / 2 - gx((c + d) / 2)) > tol or not 0.6 < (b - a) / (gs * (d - c)) < 1.65
+                for (a, b), (c, d) in zip(rn, ro)):
+            continue
+        ko = np.array(ro, np.float64).ravel()
+        kn = np.array(rn, np.float64).ravel()
+        ko = np.concatenate([[ko[0] - 1e4], ko, [ko[-1] + 1e4]])       # outside: shift with the nearest edge
+        kn = np.concatenate([[kn[0] - 1e4], kn, [kn[-1] + 1e4]])
+        dx[y] = np.interp(x, ko, kn) - x
+        ok[y] = True
+    if ok.sum() < 0.5 * (ob - ot):
+        raise RuntimeError("photo alignment: silhouettes too different (%d of %d rows matched)" % (ok.sum(), ob - ot))
+    vr = np.nonzero(ok)[0]
+    i1 = np.clip(np.searchsorted(vr, rows), 1, len(vr) - 1)
+    y0, y1 = vr[i1 - 1], vr[i1]
+    t = np.clip((rows - y0) / np.maximum(y1 - y0, 1), 0, 1)[:, None]
+    dx = np.where(ok[:, None], dx, dx[y0] * (1 - t) + dx[y1] * t)
+    dx = iu.box_blur(dx, smooth)
+    col = np.clip(x[None, :] + dx, 0, w - 1.001)
+    row = np.clip(np.repeat(ymap[:, None], W, 1), 0, h - 1.001)
+    c0, r0 = np.floor(col).astype(int), np.floor(row).astype(int)
+    fx, fy = (col - c0)[..., None], (row - r0)[..., None]
+    src = np.concatenate([img, mask[..., None].astype(np.float32)], 2)
+    out = (src[r0, c0] * (1 - fx) * (1 - fy) + src[r0, c0 + 1] * fx * (1 - fy) +
+           src[r0 + 1, c0] * (1 - fx) * fy + src[r0 + 1, c0 + 1] * fx * fy)
+    print("  aligned: %d of %d rows matched" % (ok[ot:ob + 1].sum(), ob - ot + 1), flush=True)
+    return out[..., :3], out[..., 3]
+
+
+def load_photo(sex, name):
+    """<name>_skin.png (re-shoot in skin-coloured underwear, no straps) aligned onto <name>.png's silhouette (which
+    the mesh was fitted to) if present, else <name>.png -> image (sRGB), silhouette (bool) in <name>.png's frame"""
+    ref_mask = C.load_mask(sex, name)
+    p = os.path.join(C.REF, sex, name + "_skin.png")
+    if not os.path.exists(p):
+        return iu.load_rgb(os.path.join(C.REF, sex, name + ".png")), ref_mask
+    print(f"{sex} {name}: using {name}_skin.png", flush=True)
+    img = iu.load_rgb(p)
+    img, m = align_to(img, iu.segment(img), ref_mask)
+    if DEBUG_ALIGN:
+        old = iu.load_rgb(os.path.join(C.REF, sex, name + ".png"))
+        ov = np.stack([ref_mask.astype(np.float32), m, ref_mask.astype(np.float32)], 2)
+        sheet = np.concatenate([old, img, 0.5 * old + 0.5 * img, ov], 1)
+        os.makedirs(os.path.join(C.WORK, "renders"), exist_ok=True)
+        iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_{name}.png"), iu.downscale(sheet, 2))
+    return img, ref_mask & (m > 0.5)
+
+
 def skin_median(img_lin, valid):
     return np.median(img_lin[valid > 0.99], 0)
 
@@ -259,7 +356,7 @@ def views_for(sex, z_neck):
     out = []
     for name, d, mirror in (("front", (0, 1, 0), 0), ("back", (0, -1, 0), 0), ("side", (-1, 0, 0), -1)):
         rv = C.RefView(sex, name)
-        img = iu.load_rgb(os.path.join(C.REF, sex, name + ".png"))
+        img, sil = load_photo(sex, name)
         if name == "front":
             f = lambda P, rv=rv: (rv.col_of_u(P[:, 0]), rv.row_of_z(P[:, 2]))
         elif name == "back":
@@ -267,7 +364,7 @@ def views_for(sex, z_neck):
         else:
             f = lambda P, rv=rv: (rv.col_of_u(P[:, 1]), rv.row_of_z(P[:, 2]))
         # above the neck the full-body shots show hair: the bald close-ups take over there
-        out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, rv.mask, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
+        out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
                         mirror, 1.0,
                         (z_neck + 1, z_neck - 3)))
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
@@ -275,14 +372,13 @@ def views_for(sex, z_neck):
     H = lm["H"]
     fm, sm = dbg["front_map"], dbg["side_map"]
     s = dbg["s_front"]
-    img = iu.load_rgb(os.path.join(C.REF, sex, "head_front_bald.png"))
+    img, msk = load_photo(sex, "head_front_bald")
     f = lambda P: (fm["cx"] + P[:, 0] / s, fm["top"] + (H - P[:, 2]) / s)
     out.append(View("head_front", srgb_to_lin(img), f, (0, 1, 0),
-                    skin_valid(img, C.load_mask(sex, "head_front_bald"), 12, 8), 0, CLOSEUP_WEIGHT,
+                    skin_valid(img, msk, 12, 8), 0, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
     s2 = dbg["s_side"]
-    img = iu.load_rgb(os.path.join(C.REF, sex, "head_side_bald.png"))
-    msk = C.load_mask(sex, "head_side_bald")
+    img, msk = load_photo(sex, "head_side_bald")
     W = img.shape[1]
     if sm["flipped"]:        # the photo shows the right side (camera at -X), face to the image right
         f = lambda P: ((W - 1) - sm["off"] - (P[:, 1] - sm["yc"]) / s2, sm["top"] + (H - P[:, 2]) / s2)
@@ -328,6 +424,27 @@ def pull_push(col, wgt):
 
 
 # ------------------------------------------------------------------ build
+def angle_shading(v, P, N, c, w, label):
+    """per texel: the photo's median skin brightness at the texel's viewing angle / at facing the camera (<= 1)"""
+    _, Nm = v.mirrored(P, N)
+    cs = np.clip(-(Nm @ v.d), 0, 1)
+    lum = c @ np.array([0.3, 0.59, 0.11])
+    ok = w > 1e-4
+    ref = np.median(lum[ok & (cs > 0.85)])
+    centres, ratio = [], []
+    for lo in np.arange(0.1, 1.0, 0.1):
+        b = ok & (cs >= lo) & (cs < lo + 0.1)
+        if b.sum() > 500:
+            centres.append(lo + 0.05)
+            ratio.append(np.median(lum[b]) / ref)
+    if len(centres) < 2:
+        return np.ones(len(P))
+    ratio = np.minimum(np.clip(ratio, 0.5, 1.0), 1.0)
+    ratio = np.minimum.accumulate(ratio[::-1])[::-1]           # monotone: never darker towards the camera
+    print(f"   angle shading {label}: " + " ".join(f"{a:.2f}:{r:.2f}" for a, r in zip(centres, ratio)), flush=True)
+    return np.interp(cs, centres, ratio)
+
+
 def build(sex):
     m = load_mesh(sex)
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
@@ -347,9 +464,24 @@ def build(sex):
         hidden = np.zeros(len(P))
         for v in views:
             if v.arm_mask is not None:
-                sideways = np.clip((np.abs(N @ v.d) - 0.4) / 0.3, 0, 1)   # chest / back: the front / back photos
+                sideways = np.clip((np.abs(N @ v.d) - 0.2) / 0.5, 0, 1)   # chest / back: the front / back photos
                 hidden = np.maximum(hidden, v.arm_mask_at(P, N, arm) * sideways)
+        # a gradual photo -> fill transition: smoothed over HIDE_BLEND cm on the texture (within the islands), and
+        # grown so it still covers the masked area fully
+        r = max(int(round(HIDE_BLEND / 2 * texel_density(m, si, RES))), 1)
+        img, inside = np.zeros((RES, RES)), sel.astype(np.float64)
+        img[sel] = hidden
+        for _ in range(2):
+            img = iu.box_blur(img * inside, r) / np.maximum(iu.box_blur(inside, r), 1e-6)
+        hidden = np.clip(2 * img[sel], 0, 1)
         samples = [(c, w * (1 - hidden) if v.weight == 1 else w, zf) for v, (c, w, zf) in zip(views, samples)]
+        # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
+        # photo, the front of the torso in the side photo), so photos disagree where they meet. Per photo, divide out
+        # the median brightness by viewing angle, relative to skin facing the camera
+        for k, v in enumerate(views):
+            if v.weight == 1:
+                c, w, zf = samples[k]
+                samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
         texels[name] = (sel, samples)
     # colour matching. Body photos (same studio): the median skin colour of each photo to the front one's. Close-ups:
     # median ratio to the front photo where both see the face, side close-up chained to the front close-up.
@@ -431,7 +563,7 @@ def preview(sex):
         sc.render.filepath = p
         bpy.ops.render.render(write_still=True)
         r = iu.load_rgb(p); os.remove(p)
-        ph = iu.load_rgb(os.path.join(C.REF, sex, view + ".png"))
+        ph = load_photo(sex, view)[0]
         panels += [ph, r]
     hmax = max(x.shape[0] for x in panels)
     panels = [np.pad(x, ((0, hmax - x.shape[0]), (0, 0), (0, 0))) for x in panels]
@@ -444,7 +576,7 @@ def preview(sex):
     fm, sm = dbg["front_map"], dbg["side_map"]
     panels = []
     for view in ("front", "side", "back"):
-        ph = iu.load_rgb(os.path.join(C.REF, sex, "head_%s_bald.png" % ("side" if view == "back" else view)))
+        ph = load_photo(sex, "head_%s_bald" % ("side" if view == "back" else view))[0]
         h, w = ph.shape[:2]
         sc.render.resolution_x, sc.render.resolution_y = w, h
         if view == "front":
