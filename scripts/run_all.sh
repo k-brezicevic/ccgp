@@ -14,7 +14,7 @@ for s in $SEXES; do
   best=""
   # QuadriFlow layouts vary a lot by seed: build each seed, keep the one with the fewest remaining armpit-join
   # folds and self-intersections (score = folds + 3 x self-intersections + triangle shortfall; stop early at zero)
-  for seed in 0 2 3 4 5 6 7 8 9 10 11 12; do
+  for seed in 0 2 3 4 5 6 7 8 9 10 11 12 20; do
     log=$(QF_SEED=$seed timeout 150 "$B" -b work/${s}_hull.blend --factory-startup -P scripts/build_lowpoly.py -- $s ${!q} 2>&1)
     echo "$log" | grep -qE "non-manifold-edges=0" || { echo "== $s: seed $seed failed/non-manifold"; continue; }
     [ output/${s}_base.blend -nt work/${s}_hull.blend ] || continue

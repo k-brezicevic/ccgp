@@ -12,6 +12,12 @@ _LMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarks.
 FACE_LM = json.load(open(_LMP)) if os.path.exists(_LMP) else {}
 NECK_BACK_FULL = 0.45   # back of neck follows the body side photo fully up to this x head length above the menton
 NECK_BACK_FADE = 0.65   # ... fading out by this height (outward only)
+# Skull outline from the bald close-ups (head_*_bald.png: the same photos with the hair edited out, pixel-aligned
+# with head_*.png). The scale and alignment stay calibrated on the photos with hair (the body photos' height H
+# includes the hair), so the face keeps its place; the skull above the brow / ears and the top of the head come
+# from the bald outlines. Top: the side photo's bald top (the front edit removed more hair at the top than the
+# side edit; the front photo gives the widths and the shape of the crown).
+BALD_BLEND = 1.5        # cm: switch from the outline with hair to the bald one over this height
 
 
 def front_edge(mask):
@@ -128,6 +134,21 @@ def head_model(sex, lm):
     zs = np.arange(z_men - 6, H + 0.5, 0.25)
     rs = np.clip(np.round(tcs + (H - zs) / s_side).astype(int), 0, len(fc) - 1)
     yf = yc(fc[rs]); yb = yc(bc[rs])
+    # bald skull: front edge above the brow, back edge above the ear bottom (blended in), top of the head
+    msb = C.load_mask(sex, "head_side_bald")
+    if _flip:
+        msb = np.ascontiguousarray(msb[:, ::-1])
+    tsb = int(np.nonzero(msb.any(1))[0][0])
+    z_top = float(zc(tsb))
+    fcb, bcb = front_edge(msb)
+    rsb = np.maximum(rs, tsb + 2)                       # above the bald top: the last rows (hx is 0 there)
+    yfb, ybb = yc(fcb[rsb]), yc(bcb[rsb])
+    FL_ = FACE_LM.get(sex)
+    z_brow_ = float(zc(FL_["side"]["eye_row"])) + 2.0 if FL_ else zc(lc["nasion"]) + 2.0
+    z_earb_ = zc(lc["sub"])
+    bl = lambda z0: np.clip((zs - z0) / BALD_BLEND, 0, 1)
+    yf = np.where(np.isnan(yfb), yf, yf + (yfb - yf) * bl(z_brow_))
+    yb = np.where(np.isnan(ybb), yb, yb + (ybb - yb) * bl(z_earb_))
     # back of the neck / lower skull: the close-up shows a deeper neck curve than the full-body side photo
     # (head tipped slightly back in the close-up; male up to 1.6 cm deeper). Push the back out to the body side
     # photo's outline where that is further back, fully up to NECK_BACK_FULL x head length above the menton,
@@ -141,9 +162,14 @@ def head_model(sex, lm):
     w_ = 1 - t_ * t_ * (3 - 2 * t_)
     yb = yb + np.maximum(yb_body - yb, 0.0) * w_
     rf = np.clip(np.round(tcf + (H - zs) / s_front).astype(int), 0, mf.shape[0] - 1)
-    hx = np.array([(np.nonzero(mf[r])[0][-1] - cxf + 0.5) * s_front if mf[r].any() else 0 for r in rf])
-    hx_l = np.array([(cxf - np.nonzero(mf[r])[0][0] + 0.5) * s_front if mf[r].any() else 0 for r in rf])
-    hx = (hx + hx_l) / 2
+    def half_w(m):
+        hr = np.array([(np.nonzero(m[r])[0][-1] - cxf + 0.5) * s_front if m[r].any() else 0 for r in rf])
+        hl = np.array([(cxf - np.nonzero(m[r])[0][0] + 0.5) * s_front if m[r].any() else 0 for r in rf])
+        return (hr + hl) / 2
+    mfb = C.load_mask(sex, "head_front_bald")
+    hx_hair, hx_bald = half_w(mf), half_w(mfb)
+    z_topf = float(zf(int(np.nonzero(mfb.any(1))[0][0])))     # bald top in the front photo (crown shape only)
+    hx = hx_hair + (hx_bald - hx_hair) * bl(zc(lc["nasion"]))  # bald above the ears (blended in below them)
 
     z_nose, z_nas, z_sub, z_pog = zc(lc["nose"]), zc(lc["nasion"]), zc(lc["sub"]), zc(lc["pog"])
     Lh = H - z_men
@@ -166,15 +192,20 @@ def head_model(sex, lm):
     # then a superelliptic cap over the crown.
     z_a = e_lo                                          # last trusted width (below the ear)
     i_a = int(np.argmin(np.abs(zs - z_a)))
-    clear = (zs > ear_top + 0.12 * Lh) & (zs < H - 0.2 * Lh)
+    clear = (zs > ear_top + 0.12 * Lh) & (zs < z_top - 0.2 * Lh)
     W = float(np.max(hx[clear])) if clear.any() else float(hx_noear[i_a])
     W = max(W, float(hx_noear[i_a]))
     z_w = ear_top + 0.12 * Lh                           # widest point (parietal)
     up = zs > z_a
     t1 = np.clip((zs - z_a) / max(z_w - z_a, 1e-3), 0, 1)
     rise = hx_noear[i_a] + (W - hx_noear[i_a]) * (1 - (1 - t1) ** 2)       # ease-out: no shoulder
-    t2 = np.clip((zs - z_w) / max(H - z_w, 1e-3), 0, 1)
-    capw = W * (1 - t2 ** 2.4) ** (1 / 2.4)
+    # crown: superellipse from the widest point to the bald top; its exponent fitted to the bald front crown
+    # (the front photo's own top is used for the shape only)
+    cr = (zs > z_w) & (zs < z_topf)
+    tf_ = (zs[cr] - z_w) / max(z_topf - z_w, 1e-3); wf_ = hx_bald[cr] / max(W, 1e-3)
+    pe = min(np.arange(1.6, 4.01, 0.05), key=lambda p: float(np.sum(((1 - tf_ ** p) ** (1 / p) - wf_) ** 2)))
+    t2 = np.clip((zs - z_w) / max(z_top - z_w, 1e-3), 0, 1)
+    capw = W * (1 - t2 ** pe) ** (1 / pe)
     hx_noear[up] = np.where(zs[up] <= z_w, rise[up], capw[up])
 
     # face base front: profile with nose/lip/chin protrusions removed
@@ -200,7 +231,7 @@ def head_model(sex, lm):
     i_e = np.argmin(np.abs(zs - (ear_top + ear_bot) / 2))
     ear_y = yf_base[i_e] + 0.55 * (yb[i_e] - yf_base[i_e])
 
-    dbg = dict(s_side=s_side, s_front=s_front, head_len=Lh, z_men=z_men, z_nose=z_nose, z_nas=z_nas,
+    dbg = dict(s_side=s_side, s_front=s_front, head_len=Lh, z_top=z_top, crown_exp=float(pe), crown_w=W, z_men=z_men, z_nose=z_nose, z_nas=z_nas,
                z_sub=z_sub, z_pog=z_pog, ear_top=ear_top, ear_bot=ear_bot, ear_out=ear_out,
                ear_y=float(ear_y), side_lm=lc, body_side_lm=lb,
                side_map=dict(top=tcs, off=float(off_px), yc=float(yc_body), flipped=bool(_flip),
@@ -250,7 +281,7 @@ def head_model(sex, lm):
                 ex.append(float(((nz[-1] - cxf) + (cxf - nz[0])) / 2 * s_front))
         face["ear_out_z"] = (ez[::-1], ex[::-1])      # ascending z
         dbg["s_front_width_based"] = float(s_front_width)
-    return dict(zs=zs, hx=hx_noear, yf=yf_base, yb=yb, feat=feat, feat_w=feat_w,
+    return dict(zs=zs, hx=hx_noear, yf=yf_base, yb=yb, feat=feat, feat_w=feat_w, z_top=z_top,
                 yf_raw=yf, ear=(ear_top, ear_bot, ear_out, ear_y), z_men=z_men, dbg=dbg, face=face)
 
 

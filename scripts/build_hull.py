@@ -384,7 +384,7 @@ def voxelise(lm, zs, xs, ys, Fp, Sw, arm):
 
     for i, z in enumerate(zs):
         if z >= z_head:
-            if z > lm["H"]:
+            if z > hm["z_top"]:
                 continue
             g = lambda key: float(np.interp(z, hm["zs"], hm[key]))
             hx, yf, yb, ft, fw, yfr = g("hx"), g("yf"), g("yb"), g("feat"), g("feat_w"), g("yf_raw")
@@ -738,7 +738,7 @@ def fit_width(ob, lm, passes=3):
     hm = head.head_model(lm["sex"], lm)
     d = hm["dbg"]
     z0 = d["ear_top"] - 1.0                     # start just below the ear top (ears are not in the hull)
-    z1 = lm["H"] - 1.0                          # stop just before the top
+    z1 = hm["z_top"] - 1.0                      # stop just before the top (bald skull)
     zg = np.arange(z0, z1, 0.25)
     tgt = np.interp(zg, hm["zs"], hm["hx"])
     from mathutils import Vector

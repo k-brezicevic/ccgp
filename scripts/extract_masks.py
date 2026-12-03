@@ -11,7 +11,7 @@ REF = os.path.join(ROOT, "References")
 OUT = os.path.join(ROOT, "work", "masks")
 os.makedirs(OUT, exist_ok=True)
 
-VIEWS = ["front", "side", "back", "head_front", "head_side",
+VIEWS = ["front", "side", "back", "head_front", "head_side", "head_front_bald", "head_side_bald",
          "hand_back", "hand_palm", "hand_side", "foot_top", "foot_side"]
 only = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 

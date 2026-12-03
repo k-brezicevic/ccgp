@@ -195,7 +195,7 @@ def mono(ka, kb):
 def keys(s):
     l, h = lms[s], hms[s]
     return [l["crotch"], l["armpit"], l["shoulder"][1], l["neck"], h["z_men"], h["dbg"]["z_nose"],
-            h["face"]["brow"], l["H"]]
+            h["face"]["brow"], h["z_top"]]
 
 
 cm = 0.01
@@ -714,20 +714,45 @@ _Nt = fnormals(Vm)
 tpl_fold = (_Nt[fpairs[:, 0]] * _Nt[fpairs[:, 1]]).sum(1) < math.cos(math.radians(FOLD_DEG))
 fd0 = folds(P)
 n_fold_pass = 0
+stuck = set()                       # clusters (frozen vert sets) that cannot move without a crossing
 for n_fold_pass in range(FOLD_PASSES):
     fd = folds(P)
     if not len(fd):
         break
-    mv = {v for fi in fd.ravel() for v in Fm[fi]}
+    seeds_ = {v for fi in fd.ravel() for v in Fm[fi]}
+    # connected clusters of fold verts (+2 rings), smoothed one at a time
+    grow = set(seeds_)
     for _ in range(2):
-        mv |= {j for i in mv for j in nbrs[i]}
-    mv = [i for i in mv if not hand_v[i]]
-    P_old = P.copy()
-    for i in mv:
-        P[i] = 0.5 * P[i] + 0.5 * P[nbrs[i]].mean(0)
-    P = symmetrize(P)
-    if crossing(P):                 # never trade a fold for a crossing
-        P = P_old
+        grow |= {j for i in grow for j in nbrs[i]}
+    grow -= {i for i in grow if hand_v[i]}
+    clusters, seen_ = [], set()
+    for v0 in grow:
+        if v0 in seen_:
+            continue
+        comp, st_ = [], [v0]; seen_.add(v0)
+        while st_:
+            u = st_.pop(); comp.append(u)
+            for w in nbrs[u]:
+                if w in grow and w not in seen_:
+                    seen_.add(w); st_.append(w)
+        clusters.append(np.array(comp))
+    moved_any = False
+    for mv in clusters:
+        key = frozenset(mv.tolist())
+        if key in stuck:
+            continue
+        P_old = P.copy()
+        for step in (0.5, 0.25, 0.1):   # never trade a fold for a crossing
+            P = P_old.copy()
+            P[mv] = P_old[mv] + step * (nb_avg(P_old)[mv] - P_old[mv])
+            P = symmetrize(P)
+            if not crossing(P):
+                moved_any = True
+                break
+        else:
+            P = P_old
+            stuck.add(key)
+    if not moved_any:
         break
 print("folds: %d face pairs > %d deg [%s], %d after %d passes" % (len(fd0), FOLD_DEG, where({v for fi in fd0.ravel() for v in Fm[fi]}, P),
                                                               len(folds(P)), n_fold_pass), flush=True)
