@@ -1704,6 +1704,19 @@ mm.merge_threshold = 0.0005
 apply_mods(body)
 for p in body.data.polygons:
     p.use_smooth = True
+# verts with only two edges (left by the head remesh and the mirror merge): the two faces around such a vert share
+# both its edges, and where the vert is off their common line one face folds over the other (breaks UV unwrapping).
+# Dissolving the vert merges the two faces.
+_cb = bmesh.new(); _cb.from_mesh(body.data)
+n_v2 = 0
+for _ in range(5):
+    _v2 = [v for v in _cb.verts if len(v.link_edges) == 2 and not v.is_boundary]
+    if not _v2:
+        break
+    bmesh.ops.dissolve_verts(_cb, verts=_v2)
+    n_v2 += len(_v2)
+_cb.to_mesh(body.data); _cb.free()
+print("two-edge verts dissolved: %d" % n_v2, flush=True)
 
 me = body.data
 tris = sum(len(p.vertices) - 2 for p in me.polygons)

@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 10,701 / 21,398 | A-pose, symmetric; 10,444 quads, 460 tris, 16 n-gons; no self-intersections, manifold |
-| `output/female_base.blend` / `.fbx` | 10,701 / 21,398 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 10,701 / 21,398 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 10,694 / 21,384 | A-pose, symmetric; 10,432 quads, 470 tris, 16 n-gons; no self-intersections, manifold |
+| `output/female_base.blend` / `.fbx` | 10,694 / 21,384 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 10,694 / 21,384 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -17,6 +17,18 @@ and front/side reference image empties (linked from `References/`, which is not 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
 extruded ears with rim and concha. The centre-line profile is fitted to the side close-up to ~1 mm.
+
+UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
+0-1 square:
+
+| slot | islands |
+|---|---|
+| `Head` | head (seams: flat ring at mid neck, back centre line nape -> crown), 2 ears |
+| `Body` | torso front + back (side, shoulder and crotch lines), 2 arms (underside line), 2 legs (inside line), 2 hands (back / palm), 2 feet (top + sole, heel line) |
+
+Islands stand upright, left/right are exact mirror images (not overlapping: both sides can be painted separately),
+and each set has one texel density (95% of faces within about -15% / +20% of it, for male and female alike: the
+unwrap uses the halfway shape). The seams are marked on the mesh, so the layout can be edited in Blender.
 
 ## Pipeline
 
@@ -27,7 +39,7 @@ head_front_bald, head_side_bald, hand_back, hand_palm, hand_side, foot_top, foot
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> renders (~5 min)
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> renders
 ```
 
 | script | what it does |
@@ -39,6 +51,8 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `hand_measure.py` | finger layout from `hand_back` |
 | `build_hull.py` | visual-hull target mesh (front+side silhouettes, head from close-ups, profile fit) |
 | `build_lowpoly.py`, `face_build.py`, `hand_build.py` | retopology, face loops, ears, hands, mirror, export |
+| `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
+| `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 

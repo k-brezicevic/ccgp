@@ -716,6 +716,7 @@ tpl_fold = (_Nt[fpairs[:, 0]] * _Nt[fpairs[:, 1]]).sum(1) < math.cos(math.radian
 fd0 = folds(P)
 n_fold_pass = 0
 stuck = set()                       # clusters (frozen vert sets) that cannot move without a crossing
+rings = 2                           # neighbour rings smoothed around the fold verts (widened when stuck)
 for n_fold_pass in range(FOLD_PASSES):
     fd = folds(P)
     if not len(fd):
@@ -723,7 +724,7 @@ for n_fold_pass in range(FOLD_PASSES):
     seeds_ = {v for fi in fd.ravel() for v in Fm[fi]}
     # connected clusters of fold verts (+2 rings), smoothed one at a time
     grow = set(seeds_)
-    for _ in range(2):
+    for _ in range(rings):
         grow |= {j for i in grow for j in nbrs[i]}
     grow -= {i for i in grow if hand_v[i]}
     clusters, seen_ = [], set()
@@ -754,9 +755,29 @@ for n_fold_pass in range(FOLD_PASSES):
             P = P_old
             stuck.add(key)
     if not moved_any:
+        if rings >= 5:
+            break
+        rings += 1                      # every cluster stuck: smooth a wider area around them
+        stuck.clear()
+# what is left is usually a sliver triangle flipped over its neighbour: move single verts of the folded faces
+# toward their neighbour average (smoothing a whole ring around them moves the wrong verts too)
+for _ in range(4):
+    fd = folds(P)
+    if not len(fd):
         break
-print("folds: %d face pairs > %d deg [%s], %d after %d passes" % (len(fd0), FOLD_DEG, where({v for fi in fd0.ravel() for v in Fm[fi]}, P),
-                                                              len(folds(P)), n_fold_pass), flush=True)
+    for vi in sorted({v for fi in fd.ravel() for v in Fm[fi]}):
+        n0 = len(folds(P))
+        for step in (0.25, 0.5, 1.0):
+            P_try = P.copy()
+            P_try[vi] = P[vi] + step * (nb_avg(P)[vi] - P[vi])
+            P_try = symmetrize(P_try)
+            if len(folds(P_try)) < n0 and not crossing(P_try):
+                P = P_try
+                break
+print("folds: %d face pairs > %d deg [%s], %d after %d passes"% (len(fd0), FOLD_DEG, where({v for fi in fd0.ravel() for v in Fm[fi]}, P),
+                                                              len(folds(P)), n_fold_pass + 1), flush=True)
+if len(folds(P)):
+    print("   folds left at [%s]" % where({v for fi in folds(P).ravel() for v in Fm[fi]}, P), flush=True)
 
 # ------------------------------------------------------------------ 6. round the arm under the armpit
 # Her own build turns sharply where her arm tube meets her small shoulder cap on the armpit side (the inner arm

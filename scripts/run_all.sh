@@ -37,11 +37,13 @@ for s in $SEXES; do
   [ $ok = 1 ] || { echo "low-poly FAILED for $s"; continue; }
 done
 # shared topology: the female is refitted with the male mesh's vertices and faces (her own build is kept in
-# work/female_own.blend); output/base_shared.blend holds the male mesh with a "female" shape key
+# work/female_own.blend); output/base_shared.blend holds the male mesh with a "Body_Sex" shape key
 if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.blend -nt work/female_hull.blend ]; then
   echo "== shared topology: male -> female"
   cp output/female_base.blend work/female_own.blend
   timeout 900 "$B" -b work/female_own.blend --factory-startup -P scripts/build_shared.py -- male female 2>&1 |     grep -E "pairs|RBF|fit:|untangle|distance|STATS|saved|Error|Traceback"
+  echo "== UVs + material slots (Head, Body)"
+  timeout 600 "$B" -b --factory-startup -P scripts/build_uvs.py 2>&1 | grep -E "islands|coverage|flipped|density|saved|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"
