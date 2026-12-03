@@ -47,6 +47,8 @@ BETA = (0.6, 0.12)                      # Laplacian weight, first -> last fit it
 TUBE_PIN_T = 0.8                        # arm tube verts pinned up to this fraction of the tube (the rest relax)
 RELAX_ITERS, RELAX_STEP = 40, 0.5      # 3b. tangential relaxation toward the template's proportions
 RELAX_Z, RELAX_FADE = (0.60, 0.91), 0.04
+FOLD_DEG, FOLD_PASSES = 100, 30          # 5. folds: neighbour faces turned more than this; smoothing passes
+PIT_R, PIT_PASSES = 0.06, 12             # 6. arm round-off under the armpit: radius (m), smoothing passes
 CAP_ARMPIT = 0.02                       # m above the template cap's lowest vert: cap verts below stay on her arm
 SMOOTH_ABOVE = 0.08                     # m above the template cap's lowest vert: smoothed surface only above
 RELAX_SUBDIV = 2                        # her surface is smoothed by this many subdivision levels for 3b  # its band (fraction of her height) and fade width
@@ -682,6 +684,71 @@ for n_pass in range(UNTANGLE_PASSES):
 left = crossing(P)
 print("untangle: %d verts in crossing faces, %d passes, %d left [%s]" % (n_bad0, n_pass, len(left), where(left, P)),
       flush=True)
+
+
+# ------------------------------------------------------------------ 5. open folds (faces turned back on a neighbour)
+# At the top of her armpit (arm and torso meet in a tight crease) faces could end up folded back on each other with
+# no crossing: a dark notch at the front of the crease. Faces whose normal turns > FOLD_DEG against a neighbour
+# (where the template's do not) get their verts and the ring around smoothed, until the folds open.
+_ef = collections.defaultdict(list)
+for fi, f in enumerate(Fm):
+    for k in range(len(f)):
+        _ef[tuple(sorted((f[k], f[(k + 1) % len(f)])))].append(fi)
+fpairs = np.array([v for v in _ef.values() if len(v) == 2])
+
+
+def fnormals(P):
+    Nf = np.zeros((len(Fm), 3))
+    a, b, c = P[Tm[:, 0]], P[Tm[:, 1]], P[Tm[:, 2]]
+    np.add.at(Nf, tri_face, np.cross(b - a, c - a))
+    return Nf / np.maximum(np.linalg.norm(Nf, axis=1, keepdims=True), 1e-15)
+
+
+def folds(P):
+    N = fnormals(P)
+    c = (N[fpairs[:, 0]] * N[fpairs[:, 1]]).sum(1)
+    return fpairs[(c < math.cos(math.radians(FOLD_DEG))) & ~tpl_fold]
+
+
+_Nt = fnormals(Vm)
+tpl_fold = (_Nt[fpairs[:, 0]] * _Nt[fpairs[:, 1]]).sum(1) < math.cos(math.radians(FOLD_DEG))
+fd0 = folds(P)
+n_fold_pass = 0
+for n_fold_pass in range(FOLD_PASSES):
+    fd = folds(P)
+    if not len(fd):
+        break
+    mv = {v for fi in fd.ravel() for v in Fm[fi]}
+    for _ in range(2):
+        mv |= {j for i in mv for j in nbrs[i]}
+    mv = [i for i in mv if not hand_v[i]]
+    P_old = P.copy()
+    for i in mv:
+        P[i] = 0.5 * P[i] + 0.5 * P[nbrs[i]].mean(0)
+    P = symmetrize(P)
+    if crossing(P):                 # never trade a fold for a crossing
+        P = P_old
+        break
+print("folds: %d face pairs > %d deg [%s], %d after %d passes" % (len(fd0), FOLD_DEG, where({v for fi in fd0.ravel() for v in Fm[fi]}, P),
+                                                              len(folds(P)), n_fold_pass), flush=True)
+
+# ------------------------------------------------------------------ 6. round the arm under the armpit
+# Her own build turns sharply where her arm tube meets her small shoulder cap on the armpit side (the inner arm
+# outline runs straight down from the armpit, then bends: a knob in the front view), and the fit copies it. Her arm
+# verts near the armpit apex are smoothed (weight fading out over PIT_R); a pass that makes faces cross is undone.
+_capx = np.flatnonzero((CAPm > 0) & (Vm[:, 0] > 0))
+_apex = _capx[np.argmin(Vm[_capx, 2])]
+_dist = np.minimum(np.linalg.norm(P - P[_apex], axis=1), np.linalg.norm(P - P[mi[_apex]], axis=1))
+w_pit = _sm(1 - _dist / PIT_R) * ((Lm == ARM) & ~hand_v)
+n_pit = 0
+for n_pit in range(PIT_PASSES):
+    P_old = P.copy()
+    P = P + 0.5 * w_pit[:, None] * (nb_avg(P) - P)
+    P = symmetrize(P)
+    if crossing(P):
+        P = P_old
+        break
+print("armpit round-off: %d arm verts, %d passes" % ((w_pit > 0).sum(), n_pit + 1), flush=True)
 
 # ------------------------------------------------------------------ stats
 bvh_r = BVHTree.FromPolygons([tuple(v) for v in P], Fm)
