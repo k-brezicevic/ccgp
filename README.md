@@ -58,7 +58,10 @@ masked out, and so is the hanging arm in the side photo for the body behind it (
 thigh); each photo is colour-matched, and its shading by viewing angle (skin turned away from the camera is darker)
 is divided out so the photos agree where they meet; unseen texels are filled from their surroundings). The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
-with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. Skin controls (object
+with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The eyes (R of
+`<sex>_Head_Mask.png`, the eye surface inside the lid margin) keep the photo colour (no skin tone), have a faint
+gloss (roughness 0.15, specular 0.1: the photo has its own catchlights) and no subsurface scattering, which washed the
+iris out milky. Skin controls (object
 custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 
 | property | range | effect |
@@ -68,7 +71,7 @@ custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 | `Roughness` | 0.2 .. 0.9 | skin roughness (0.5) |
 
 Not yet: the eyes look closed (no eyeballs in the mesh yet), areas no photo shows (under the underwear, back of the
-skull, soles) are smooth fill without detail, and Melanin also darkens the eye whites and lips (feature masks come
+skull, soles) are smooth fill without detail, and Melanin also darkens the lips (more feature masks come
 with the age / feature phase).
 
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
@@ -93,7 +96,8 @@ It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body>_BaseColor`)
 (male and female maps, blended by `BodySex`) on `SKM_CCGP_Base`, `MI_CCGP_Female_Head` / `_Body` (female maps) on
 `SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
 0, 1, 2 (Set Custom Primitive Data Float: per character, no dynamic material instance); `Roughness` is a material
-parameter.
+parameter. The Head instances (static switch `HasMask`) read the eye mask (`T_CCGP_<Sex>_Head_Mask`, linear):
+photo colour, `EyeRoughness` (0.15), `EyeSpecular` (0.1) and no subsurface (Opacity 0) in the eyes.
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),

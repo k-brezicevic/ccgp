@@ -19,6 +19,7 @@ Output: output/textures/<sex>_<Head|Body>_BaseColor.png (sRGB). Shared topology 
 mesh, so the sexes (and future subjects) can be blended.
 """
 import json
+import math
 import os
 import sys
 
@@ -445,6 +446,25 @@ def angle_shading(v, P, N, c, w, label):
     return np.interp(cs, centres, ratio)
 
 
+def eye_mask(sex, P, N):
+    """1 on the eye surface (inside the lid margin: the ellipse face_build.build_eye puts it on, from the face
+    landmarks), fading to 0 at the margin over the outer 15%; mirrored to -x"""
+    lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
+    f = HEAD.head_model(sex, lm)["face"]
+    eo, ei = f["eye_outer"], f["eye_inner"]
+    cx, cz = (eo[0] + ei[0]) / 2, (eo[1] + ei[1]) / 2
+    a = abs(eo[0] - ei[0]) / 2
+    t = math.atan2(eo[1] - ei[1], eo[0] - ei[0])
+    up, dn = f["lid_top"] - cz, cz - f["lid_bottom"]
+    dx, dz = np.abs(P[:, 0]) - cx, P[:, 2] - cz
+    x0 = dx * math.cos(t) + dz * math.sin(t)
+    z0 = -dx * math.sin(t) + dz * math.cos(t)
+    r = np.hypot(x0 / a, z0 / np.where(z0 > 0, up, dn))
+    s = np.clip((1.0 - r) / 0.15, 0, 1)
+    front = (P[:, 1] < f["eye_outer_y"] + 1.0) & (N[:, 1] < -0.2)
+    return s * s * (3 - 2 * s) * front
+
+
 def build(sex):
     m = load_mesh(sex)
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
@@ -458,7 +478,12 @@ def build(sex):
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
-        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
+        if name == "Head":       # material masks (linear): R = eyes (no subsurface, wet, no skin tone); G, B spare
+            mask = np.zeros((RES, RES, 3))
+            mask[sel, 0] = eye_mask(sex, P, N)
+            iu.save_rgb(os.path.join(TEX_DIR, f"{sex}_Head_Mask.png"), mask)
+            print(f"   eye mask: {(mask[..., 0] > 0.5).sum()} texels", flush=True)
+        samples =[v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
