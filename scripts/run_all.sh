@@ -50,6 +50,9 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
+  echo "== skin textures (photo projection) + materials"
+  timeout 1800 "$B" -b --factory-startup -P scripts/build_textures.py 2>&1 | grep -E "seen by a photo|gains|Error|Traceback"
+  timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"

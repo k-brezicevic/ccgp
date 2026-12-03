@@ -1,0 +1,481 @@
+"""Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
+
+  blender -b --factory-startup -P scripts/build_textures.py -- [male] [female]
+  env: TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
+       work/renders/<sex>_tex_*.png)
+
+Every texel of the Head and Body sets gets its 3D point and normal on <sex>_base (rest pose), and is coloured from
+the photos that see it: front, side and back full-body shots, and the bald head close-ups (front and side). The
+photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
+  facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
+  silhouette, skin-coloured: background, underwear and straps are excluded; feathered at the edges) x resolution
+  (the close-ups count 16x)
+The side photos show one side of the body; the other side uses them mirrored. Before blending, each photo's colour
+is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
+underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
+
+Output: output/textures/<sex>_<Head|Body>_BaseColor.png (sRGB). Shared topology and UVs: every texture fits every
+mesh, so the sexes (and future subjects) can be blended.
+"""
+import json
+import os
+import sys
+
+import bpy
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+import common as C  # noqa: E402
+import head as HEAD  # noqa: E402
+import imgutil as iu  # noqa: E402
+
+RES = int(os.environ.get("TEX_RES", "2048"))
+PREVIEW = os.environ.get("TEX_PREVIEW", "0") != "0"
+SETS = ("Head", "Body")                  # material index 0, 1
+TEX_DIR = os.path.join(C.OUTPUT, "textures")
+os.makedirs(TEX_DIR, exist_ok=True)
+CLOSEUP_WEIGHT = 16.0
+FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+# side photos: the hanging arm covers the side of the torso and the outer thigh, and the photo's hand reaches further
+# (lower, wider) than the mesh hand. The mesh arm's outline grown by ARM_MARGIN cm, and the hand's also extended
+# HAND_DROP cm downwards, is taken by arm texels only
+ARM_MARGIN = 2.0
+HAND_DROP = 8.0
+
+
+def srgb_to_lin(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def lin_to_srgb(c):
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+
+
+# ------------------------------------------------------------------ mesh -> texels
+def load_mesh(sex):
+    with bpy.data.libraries.load(os.path.join(C.OUTPUT, f"{sex}_base.blend")) as (src, dst):
+        dst.objects = [f"{sex}_base"]
+    ob = dst.objects[0]
+    me = ob.data
+    P = np.array([v.co for v in me.vertices]) * 100.0                  # cm
+    N = np.array([v.normal for v in me.vertices])
+    me.calc_loop_triangles()
+    tris = np.array([t.vertices[:] for t in me.loop_triangles])
+    loops = np.array([t.loops[:] for t in me.loop_triangles])
+    mat = np.array([t.material_index for t in me.loop_triangles])
+    uvl = me.uv_layers["UVMap"].data
+    UV = np.array([d.uv[:] for d in uvl])
+    # arm / hand membership from the rig's weights (UE Mannequin bone names)
+    names = [g.name for g in ob.vertex_groups]
+    hand_g = {i for i, n in enumerate(names) if n.startswith(("hand_",) + FINGERS)}
+    arm_g = hand_g | {i for i, n in enumerate(names) if n.startswith(("upperarm", "lowerarm"))}
+    arm = np.array([sum(g.weight for g in v.groups if g.group in arm_g) for v in me.vertices])
+    hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
+    if not arm_g:
+        print("WARNING: no arm vertex groups (run the rig step first): no arm occlusion mask", flush=True)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand)
+
+
+def rasterize_uv(m, set_index, res):
+    """texel -> (triangle, barycentrics) for the triangles of one material set"""
+    tri_id = np.full((res, res), -1, np.int32)
+    bary = np.zeros((res, res, 3), np.float32)
+    for t in np.where(m["mat"] == set_index)[0]:
+        uv = m["uv"][t] * res
+        x = uv[:, 0]
+        y = res - uv[:, 1]                         # image rows from the top
+        c0, c1 = int(np.floor(x.min())), int(np.ceil(x.max()))
+        r0, r1 = int(np.floor(y.min())), int(np.ceil(y.max()))
+        c0, r0 = max(c0, 0), max(r0, 0)
+        c1, r1 = min(c1, res - 1), min(r1, res - 1)
+        if c1 < c0 or r1 < r0:
+            continue
+        cc, rr = np.meshgrid(np.arange(c0, c1 + 1) + 0.5, np.arange(r0, r1 + 1) + 0.5)
+        d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+        if abs(d) < 1e-12:
+            continue
+        l0 = ((y[1] - y[2]) * (cc - x[2]) + (x[2] - x[1]) * (rr - y[2])) / d
+        l1 = ((y[2] - y[0]) * (cc - x[2]) + (x[0] - x[2]) * (rr - y[2])) / d
+        l2 = 1 - l0 - l1
+        inside = (l0 >= -1e-4) & (l1 >= -1e-4) & (l2 >= -1e-4)
+        if not inside.any():
+            continue
+        ri, ci = np.nonzero(inside)
+        tri_id[ri + r0, ci + c0] = t
+        bary[ri + r0, ci + c0] = np.stack([l0[inside], l1[inside], l2[inside]], 1)
+    return tri_id, bary
+
+
+def texel_points(m, tri_id, bary):
+    sel = tri_id >= 0
+    t = tri_id[sel]
+    b = bary[sel]
+    vi = m["tris"][t]
+    P = (m["P"][vi] * b[:, :, None]).sum(1)
+    N = (m["N"][vi] * b[:, :, None]).sum(1)
+    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+    arm = (m["arm"][vi] * b).sum(1) > 0.5
+    return sel, P, N, arm
+
+
+# ------------------------------------------------------------------ photo views
+class View:
+    """one photo: world cm -> pixel (col, row), viewing direction d (camera looks along d), validity mask"""
+
+    def __init__(self, name, img, to_px, d, valid, mirror_sign=0, weight=1.0, zlim=None):
+        self.name, self.img, self.to_px, self.zlim = name, img, to_px, zlim
+        self.d = np.array(d, float)
+        self.valid, self.mirror_sign, self.weight = valid, mirror_sign, weight
+        self.zbuf = None
+        self.arm_mask = None          # photo area that only arm texels may use (0..1)
+
+    def mirrored(self, P, N):
+        """the side photos: texels on the unseen side use the mirror image of their point"""
+        if not self.mirror_sign:
+            return P, N
+        P, N = P.copy(), N.copy()
+        flip = np.sign(P[:, 0]) == self.mirror_sign
+        P[flip, 0] *= -1
+        N[flip, 0] *= -1
+        return P, N
+
+    def build_arm_mask(self, m):
+        """the arm's outline in this photo, grown by ARM_MARGIN; the hand's also smeared HAND_DROP downwards"""
+        c0, r0 = self.to_px(np.zeros((1, 3)))
+        c1, _ = self.to_px(np.array([[0.0, 1.0, 0.0]]) if self.d[0] else np.array([[1.0, 0.0, 0.0]]))
+        _, r1 = self.to_px(np.array([[0.0, 0.0, 1.0]]))
+        px_cm = float(np.hypot(c1 - c0, 0)[0]), float(abs(r1 - r0)[0])
+        tri_arm = m["arm"][m["tris"]].mean(1) > 0.5
+        tri_hand = m["hand"][m["tris"]].mean(1) > 0.5
+        arm = np.isfinite(self.build_zbuffer(m, m["tris"][tri_arm], store=False))
+        hand = np.isfinite(self.build_zbuffer(m, m["tris"][tri_hand], store=False))
+        drop = int(round(HAND_DROP * px_cm[1]))
+        smear = hand.copy()
+        for k in range(1, drop + 1):
+            smear[k:] |= hand[:-k]
+        grow = max(int(round(ARM_MARGIN * px_cm[0])), 1)
+        mask = iu.box_blur((arm | smear).astype(np.float32), grow) > 0.01
+        soft = max(int(round(1.0 * px_cm[0])), 1)                       # 1 cm soft edge
+        self.arm_mask = np.clip(iu.box_blur(mask.astype(np.float32), soft) * 1.5, 0, 1)
+        return self.arm_mask
+
+    def arm_mask_at(self, P, N, arm):
+        """per texel: how much of it lies under the arm mask (0 for arm texels)"""
+        P, N = self.mirrored(P, N)
+        col, row = self.to_px(P)
+        h, w = self.img.shape[:2]
+        ci = np.clip(np.round(col).astype(int), 0, w - 1)
+        ri = np.clip(np.round(row).astype(int), 0, h - 1)
+        return np.where(arm, 0.0, self.arm_mask[ri, ci])
+
+    def build_zbuffer(self, m, tris=None, store=True):
+        h, w = self.img.shape[:2]
+        z = np.full((h, w), np.inf, np.float32)
+        col, row = self.to_px(m["P"])
+        dep = m["P"] @ self.d
+        for tri in (m["tris"] if tris is None else tris):
+            x, y, dz = col[tri], row[tri], dep[tri]
+            c0, c1 = max(int(np.floor(x.min())), 0), min(int(np.ceil(x.max())), w - 1)
+            r0, r1 = max(int(np.floor(y.min())), 0), min(int(np.ceil(y.max())), h - 1)
+            if c1 < c0 or r1 < r0:
+                continue
+            cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
+            d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+            if abs(d) < 1e-9:
+                continue
+            l0 = ((y[1] - y[2]) * (cc - x[2]) + (x[2] - x[1]) * (rr - y[2])) / d
+            l1 = ((y[2] - y[0]) * (cc - x[2]) + (x[0] - x[2]) * (rr - y[2])) / d
+            l2 = 1 - l0 - l1
+            ins = (l0 >= -0.02) & (l1 >= -0.02) & (l2 >= -0.02)
+            if not ins.any():
+                continue
+            zz = l0 * dz[0] + l1 * dz[1] + l2 * dz[2]
+            sub = z[r0:r1 + 1, c0:c1 + 1]
+            np.minimum(sub, np.where(ins, zz, np.inf), out=sub)
+        if store:
+            self.zbuf = z
+        return z
+
+    def sample(self, P, N, tol, arm=None):
+        """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
+        P, N = self.mirrored(P, N)
+        col, row = self.to_px(P)
+        h, w = self.img.shape[:2]
+        inside = (col >= 0) & (col <= w - 1) & (row >= 0) & (row <= h - 1)
+        ci = np.clip(np.round(col).astype(int), 0, w - 1)
+        ri = np.clip(np.round(row).astype(int), 0, h - 1)
+        vis = (P @ self.d) <= self.zbuf[ri, ci] + tol
+        facing = np.clip(-(N @ self.d), 0, 1) ** 3
+        wgt = facing * vis * inside * self.valid[ri, ci] * self.weight
+        if self.arm_mask is not None and arm is not None:
+            wgt = wgt * np.where(arm, 1.0, 1.0 - self.arm_mask[ri, ci])
+        zf = np.ones(len(P))
+        if self.zlim:                 # (z0, z1): fade in from z0 to z1; z0 > z1: fade out
+            z0, z1 = self.zlim
+            t = np.clip((P[:, 2] - z0) / (z1 - z0), 0, 1)
+            zf = t * t * (3 - 2 * t)
+        # bilinear colour
+        c0 = np.clip(np.floor(col).astype(int), 0, w - 2)
+        r0 = np.clip(np.floor(row).astype(int), 0, h - 2)
+        fx = np.clip(col - c0, 0, 1)[:, None]
+        fy = np.clip(row - r0, 0, 1)[:, None]
+        im = self.img
+        c = (im[r0, c0] * (1 - fx) * (1 - fy) + im[r0, c0 + 1] * fx * (1 - fy) +
+             im[r0 + 1, c0] * (1 - fx) * fy + im[r0 + 1, c0 + 1] * fx * fy)
+        return c, wgt, zf
+
+
+def skin_valid(img_srgb, silhouette, feather=6, erode=4, dark=0.0, sat=0.0, fabric_margin=0):
+    """inside the silhouette and skin coloured (not background, underwear, straps, hair); the silhouette eroded by
+    `erode` px (outline pixels mixed with the background), non-skin areas inside it grown by `fabric_margin` px
+    (shadows and light halos along fabric edges); zero at the image border; feathered"""
+    r, g, b = img_srgb[..., 0], img_srgb[..., 1], img_srgb[..., 2]
+    skin = (r - b > 0.05) & (r > 0.12) & (r >= g)
+    if sat:                           # fabric (white / beige / grey underwear, straps): much less saturated than skin
+        sa = (r - b) / np.maximum(r, 1e-3)
+        skin &= sa > sat * np.median(sa[skin & silhouette])
+    if dark:                          # hair and deep shadows: much darker than the median skin
+        lum = img_srgb @ np.array([0.3, 0.59, 0.11])
+        skin &= lum > dark * np.median(lum[skin & silhouette])
+    sil = iu.box_blur(silhouette.astype(np.float32), erode) > 0.99
+    v = skin & sil
+    if fabric_margin:
+        bad = (sil & ~skin).astype(np.float32)
+        bad = iu.box_blur(iu.box_blur(bad, 1), fabric_margin) > 0.02 # drop specks, then grow
+        v &= ~bad
+    v = (iu.box_blur(v.astype(np.float32), 1) > 0.99).astype(np.float32)
+    m = feather + 2
+    v[:m], v[-m:], v[:, :m], v[:, -m:] = 0, 0, 0, 0
+    v = np.clip((iu.box_blur(v, feather) - 0.5) * 2, 0, 1)
+    return v
+
+
+def skin_median(img_lin, valid):
+    return np.median(img_lin[valid > 0.99], 0)
+
+
+def views_for(sex, z_neck):
+    out = []
+    for name, d, mirror in (("front", (0, 1, 0), 0), ("back", (0, -1, 0), 0), ("side", (-1, 0, 0), -1)):
+        rv = C.RefView(sex, name)
+        img = iu.load_rgb(os.path.join(C.REF, sex, name + ".png"))
+        if name == "front":
+            f = lambda P, rv=rv: (rv.col_of_u(P[:, 0]), rv.row_of_z(P[:, 2]))
+        elif name == "back":
+            f = lambda P, rv=rv: (rv.col_of_u(-P[:, 0]), rv.row_of_z(P[:, 2]))
+        else:
+            f = lambda P, rv=rv: (rv.col_of_u(P[:, 1]), rv.row_of_z(P[:, 2]))
+        # above the neck the full-body shots show hair: the bald close-ups take over there
+        out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, rv.mask, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
+                        mirror, 1.0,
+                        (z_neck + 1, z_neck - 3)))
+    lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
+    dbg = HEAD.head_model(sex, lm)["dbg"]
+    H = lm["H"]
+    fm, sm = dbg["front_map"], dbg["side_map"]
+    s = dbg["s_front"]
+    img = iu.load_rgb(os.path.join(C.REF, sex, "head_front_bald.png"))
+    f = lambda P: (fm["cx"] + P[:, 0] / s, fm["top"] + (H - P[:, 2]) / s)
+    out.append(View("head_front", srgb_to_lin(img), f, (0, 1, 0),
+                    skin_valid(img, C.load_mask(sex, "head_front_bald"), 12, 8), 0, CLOSEUP_WEIGHT,
+                    (z_neck - 8, z_neck - 2)))
+    s2 = dbg["s_side"]
+    img = iu.load_rgb(os.path.join(C.REF, sex, "head_side_bald.png"))
+    msk = C.load_mask(sex, "head_side_bald")
+    W = img.shape[1]
+    if sm["flipped"]:        # the photo shows the right side (camera at -X), face to the image right
+        f = lambda P: ((W - 1) - sm["off"] - (P[:, 1] - sm["yc"]) / s2, sm["top"] + (H - P[:, 2]) / s2)
+        d, mirror = (1, 0, 0), 1
+    else:
+        f = lambda P: (sm["off"] + (P[:, 1] - sm["yc"]) / s2, sm["top"] + (H - P[:, 2]) / s2)
+        d, mirror = (-1, 0, 0), -1
+    out.append(View("head_side", srgb_to_lin(img), f, d, skin_valid(img, msk, 12, 8), mirror, CLOSEUP_WEIGHT,
+                    (z_neck - 8, z_neck - 2)))
+    return out
+
+
+# ------------------------------------------------------------------ fill
+def upsample2(a, shape):
+    """bilinear x2 (texel centres), padded to shape"""
+    h, w = a.shape[:2]
+    p = np.pad(a, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    out = np.empty((2 * h, 2 * w, a.shape[2]), a.dtype)
+    for dy in (0, 1):
+        for dx in (0, 1):
+            ny, nx = (0, 1)[dy] * 2 - 1 + 1, (0, 1)[dx] * 2 - 1 + 1     # neighbour offset: -1 or +1 (padded index)
+            out[dy::2, dx::2] = (0.5625 * p[1:-1, 1:-1] + 0.1875 * p[ny:ny + h, 1:-1] +
+                                 0.1875 * p[1:-1, nx:nx + w] + 0.0625 * p[ny:ny + h, nx:nx + w])
+    return np.pad(out, ((0, shape[0] - 2 * h), (0, shape[1] - 2 * w), (0, 0)), mode="edge")
+
+
+def pull_push(col, wgt):
+    """fill texels with weight 0 from their neighbourhood (mip pyramid); col (h, w, 3), wgt (h, w) in 0..1"""
+    levels = [(col * wgt[..., None], wgt)]
+    while levels[-1][1].shape[0] > 4:
+        c, w = levels[-1]
+        h2, w2 = c.shape[0] // 2, c.shape[1] // 2
+        c = c[:h2 * 2, :w2 * 2].reshape(h2, 2, w2, 2, 3).sum((1, 3))
+        w = w[:h2 * 2, :w2 * 2].reshape(h2, 2, w2, 2).sum((1, 3))
+        levels.append((c, w))
+    c, w = levels[-1]
+    filled = c / np.maximum(w, 1e-8)[..., None]
+    for c, w in reversed(levels[:-1]):
+        up = upsample2(filled, c.shape[:2])
+        a = np.clip(w, 0, 1)[..., None]
+        filled = (c / np.maximum(w, 1e-8)[..., None]) * a + up * (1 - a)
+    return filled
+
+
+# ------------------------------------------------------------------ build
+def build(sex):
+    m = load_mesh(sex)
+    z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
+    views = views_for(sex, z_neck)
+    for v in views:
+        v.build_zbuffer(m)
+        if v.name == "side" and m["arm"].any():
+            print(f"   {v.name}: arm mask {100 * (v.build_arm_mask(m) > 0.5).mean():.1f}% of the photo", flush=True)
+    print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
+    texels = {}
+    for si, name in enumerate(SETS):
+        tri_id, bary = rasterize_uv(m, si, RES)
+        sel, P, N, arm = texel_points(m, tri_id, bary)
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
+        # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
+        # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
+        hidden = np.zeros(len(P))
+        for v in views:
+            if v.arm_mask is not None:
+                sideways = np.clip((np.abs(N @ v.d) - 0.4) / 0.3, 0, 1)   # chest / back: the front / back photos
+                hidden = np.maximum(hidden, v.arm_mask_at(P, N, arm) * sideways)
+        samples = [(c, w * (1 - hidden) if v.weight == 1 else w, zf) for v, (c, w, zf) in zip(views, samples)]
+        texels[name] = (sel, samples)
+    # colour matching. Body photos (same studio): the median skin colour of each photo to the front one's. Close-ups:
+    # median ratio to the front photo where both see the face, side close-up chained to the front close-up.
+    idx = {v.name: i for i, v in enumerate(views)}
+    med = {v.name: skin_median(v.img, v.valid) for v in views if v.weight == 1}
+    gains = {n: med["front"] / med[n] for n in med}
+    for a, b in (("head_front", "front"), ("head_side", "side")):
+        ca, cb = [], []
+        for name in SETS:
+            sel, samples = texels[name]
+            (xa, wa, _), (xb, wb, _) = samples[idx[a]], samples[idx[b]]       # height limits ignored here
+            both = (wa > 0.3 * views[idx[a]].weight) & (wb > 0.3 * views[idx[b]].weight)
+            ca.append(xa[both]); cb.append(xb[both])
+        ca, cb = np.concatenate(ca), np.concatenate(cb)
+        gains[a] = np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b]
+        print(f"   colour match {a} -> {b}: {len(ca)} texels", flush=True)
+    print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
+    for name in SETS:
+        sel, samples = texels[name]
+        acc = np.zeros((sel.sum(), 3))
+        wsum = np.zeros(sel.sum())
+        for v, (c, w, zf) in zip(views, samples):
+            acc += c * gains[v.name] * (w * zf)[:, None]
+            wsum += w * zf
+        seen = wsum > 1e-4
+        col = np.zeros((RES, RES, 3))
+        wgt = np.zeros((RES, RES))
+        tmp = np.zeros((sel.sum(), 3))
+        tmp[seen] = acc[seen] / wsum[seen, None]
+        col[sel] = tmp
+        wgt[sel] = np.clip(wsum / 0.05, 0, 1) * seen          # weakly seen texels blend into the fill
+        out = pull_push(col, wgt)
+        path = os.path.join(TEX_DIR, f"{sex}_{name}_BaseColor.png")
+        iu.save_rgb(path, lin_to_srgb(out))
+        print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
+
+
+def preview(sex):
+    """textured mesh (flat, no lighting) from the photo directions next to the photos"""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    with bpy.data.libraries.load(os.path.join(C.OUTPUT, f"{sex}_base.blend")) as (src, dst):
+        dst.objects = [f"{sex}_base"]
+    ob = dst.objects[0]
+    ob.modifiers.clear()
+    ob.parent = None
+    sc = bpy.context.scene
+    sc.collection.objects.link(ob)
+    for i, name in enumerate(SETS):
+        mat = bpy.data.materials.new(name)
+        mat.use_nodes = True
+        nt = mat.node_tree
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.load(os.path.join(TEX_DIR, f"{sex}_{name}_BaseColor.png"))
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(tex.outputs[0], em.inputs[0])
+        nt.links.new(em.outputs[0], nt.nodes["Material Output"].inputs[0])
+        ob.data.materials[i] = mat
+    sc.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in {e.identifier for e in
+        bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items} else "BLENDER_EEVEE"
+    sc.view_settings.view_transform = "Standard"
+    sc.world = bpy.data.worlds.new("w")
+    sc.world.color = (0.08, 0.08, 0.08)
+    cam_data = bpy.data.cameras.new("cam"); cam_data.type = "ORTHO"
+    cam = bpy.data.objects.new("cam", cam_data); sc.collection.objects.link(cam); sc.camera = cam
+    sc.render.film_transparent = False
+    out_dir = os.path.join(C.WORK, "renders")
+    import math
+    panels = []
+    for view, loc, rot in (("front", (0, -5, 0.89), (math.pi / 2, 0, 0)), ("side", (5, 0, 0.89), (math.pi / 2, 0, math.pi / 2)),
+                           ("back", (0, 5, 0.89), (math.pi / 2, 0, math.pi))):
+        rv = C.RefView(sex, view)
+        sc.render.resolution_x, sc.render.resolution_y = rv.w_px, rv.h_px
+        cam_data.ortho_scale = max(rv.w_px, rv.h_px) * rv.s * 0.01
+        u = rv.u_of_col((rv.w_px - 1) / 2) * 0.01
+        z = rv.z_of_row((rv.h_px - 1) / 2) * 0.01
+        cam.location = {"front": (u, -5, z), "side": (5, u, z), "back": (-u, 5, z)}[view]
+        cam.rotation_euler = rot
+        p = os.path.join(out_dir, "_tex_tmp.png")
+        sc.render.filepath = p
+        bpy.ops.render.render(write_still=True)
+        r = iu.load_rgb(p); os.remove(p)
+        ph = iu.load_rgb(os.path.join(C.REF, sex, view + ".png"))
+        panels += [ph, r]
+    hmax = max(x.shape[0] for x in panels)
+    panels = [np.pad(x, ((0, hmax - x.shape[0]), (0, 0), (0, 0))) for x in panels]
+    strip = np.concatenate([iu.downscale(x, 2) for x in panels], 1)
+    iu.save_rgb(os.path.join(out_dir, f"{sex}_tex_body.png"), strip)
+    # head: the bald close-ups' framing
+    lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
+    dbg = HEAD.head_model(sex, lm)["dbg"]
+    H = lm["H"]
+    fm, sm = dbg["front_map"], dbg["side_map"]
+    panels = []
+    for view in ("front", "side", "back"):
+        ph = iu.load_rgb(os.path.join(C.REF, sex, "head_%s_bald.png" % ("side" if view == "back" else view)))
+        h, w = ph.shape[:2]
+        sc.render.resolution_x, sc.render.resolution_y = w, h
+        if view == "front":
+            s_ = dbg["s_front"]
+            u, z = ((w - 1) / 2 - fm["cx"]) * s_, H - ((h - 1) / 2 - fm["top"]) * s_
+            cam.location, cam.rotation_euler = (u * 0.01, -5, z * 0.01), (math.pi / 2, 0, 0)
+        else:
+            s_ = dbg["s_side"]
+            u = ((w - 1) / 2 - sm["off"]) * s_ + sm["yc"]
+            z = H - ((h - 1) / 2 - sm["top"]) * s_
+            if view == "back":
+                cam.location, cam.rotation_euler = (0, 5, z * 0.01), (math.pi / 2, 0, math.pi)
+            elif sm["flipped"]:
+                cam.location, cam.rotation_euler = (-5, u * 0.01, z * 0.01), (math.pi / 2, 0, -math.pi / 2)
+            else:
+                cam.location, cam.rotation_euler = (5, u * 0.01, z * 0.01), (math.pi / 2, 0, math.pi / 2)
+        cam_data.ortho_scale = max(w, h) * s_ * 0.01
+        p = os.path.join(out_dir, "_tex_tmp.png")
+        sc.render.filepath = p
+        bpy.ops.render.render(write_still=True)
+        r = iu.load_rgb(p); os.remove(p)
+        panels += ([ph] if view != "back" else []) + [r]
+    hmax = max(x.shape[0] for x in panels)
+    panels = [np.pad(x, ((0, hmax - x.shape[0]), (0, 0), (0, 0))) for x in panels]
+    iu.save_rgb(os.path.join(out_dir, f"{sex}_tex_head.png"), np.concatenate([iu.downscale(x, 2) for x in panels], 1))
+    print("preview:", os.path.join(out_dir, f"{sex}_tex_body.png"), os.path.join(out_dir, f"{sex}_tex_head.png"), flush=True)
+
+
+sexes = [a for a in (sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []) if a in ("male", "female")] \
+    or ["male", "female"]
+for sx in sexes:
+    build(sx)
+    if PREVIEW:
+        preview(sx)

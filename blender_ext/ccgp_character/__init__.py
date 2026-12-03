@@ -6,6 +6,7 @@ ranges and defaults come from the parameter file:
   1. params/ccgp_params.json in the CCGP repo, found by walking up from the open .blend (live edits, no rebuild)
   2. else the copy bundled with the extension (params.json, put there by scripts/build_extension.sh)
 Shape keys that the file does not list are still shown, grouped by their name prefix ("Face_Jaw" -> "Face").
+The skin material's controls (object custom properties Melanin, Haemoglobin, Roughness) are shown under "Skin".
 """
 import json
 import os
@@ -13,6 +14,7 @@ import os
 import bpy
 
 PARAMS_REL = os.path.join("params", "ccgp_params.json")
+SKIN_PROPS = ("Melanin", "Haemoglobin", "Roughness")   # object custom properties (scripts/build_materials.py)
 _cache = {"path": None, "mtime": None, "data": {"groups": []}}
 
 
@@ -139,6 +141,20 @@ def draw_param(layout, kb, p):
                   icon="INFO")
 
 
+def draw_skin(layout, ob):
+    """the skin material's object properties; False if the object has none"""
+    skin = [p for p in SKIN_PROPS if ob is not None and p in ob.keys()]
+    if not skin:
+        return False
+    header, body = layout.panel("ccgp_skin", default_closed=False)
+    header.label(text="Skin")
+    if body is not None:
+        col = body.column(align=True)
+        for p in skin:
+            col.prop(ob, f'["{p}"]', text=p, slider=True)
+    return True
+
+
 class CCGP_PT_character(bpy.types.Panel):
     bl_label = "Character"
     bl_idname = "CCGP_PT_character"
@@ -151,7 +167,8 @@ class CCGP_PT_character(bpy.types.Panel):
         ob = context.active_object
         sk = shape_keys(ob)
         if sk is None:
-            layout.label(text="Select the CCGP base mesh", icon="INFO")
+            if not draw_skin(layout, ob):
+                layout.label(text="Select the CCGP base mesh", icon="INFO")
             return
         data = load_params()
         if data.get("error"):
@@ -183,6 +200,7 @@ class CCGP_PT_character(bpy.types.Panel):
                 continue
             for kb in kbs:
                 draw_param(body, kb, {"label": kb.name.partition("_")[2] or kb.name})
+        draw_skin(layout, ob)
         row = layout.row(align=True)
         op = row.operator(CCGP_OT_reset_params.bl_idname, text="Reset All", icon="LOOP_BACK")
         op.key, op.group = "", ""

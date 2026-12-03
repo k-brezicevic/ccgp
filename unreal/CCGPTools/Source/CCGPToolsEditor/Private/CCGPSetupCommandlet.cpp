@@ -19,6 +19,16 @@
 #include "IAssetTools.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Engine/Texture2D.h"
+#include "Factories/MaterialFactoryNew.h"
+#include "Factories/MaterialInstanceConstantFactoryNew.h"
+#include "MaterialEditingLibrary.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -89,17 +99,178 @@ USkeletalMesh* ImportMesh(const FString& File, const FString& Name, USkeleton* S
 		UE_LOG(LogCCGP, Error, TEXT("import failed: %s"), *File);
 		return nullptr;
 	}
-	Mesh->Modify();
-	for (FSkeletalMaterial& Slot : Mesh->GetMaterials())
-	{
-		if (UMaterialInterface* Material = LoadAsset<UMaterialInterface>(Slot.MaterialSlotName.ToString()))
-		{
-			Slot.MaterialInterface = Material;
-		}
-	}
 	UE_LOG(LogCCGP, Display, TEXT("imported %s -> %s (%d bones, %d morph targets)"), *File, *Mesh->GetPathName(),
 		Mesh->GetRefSkeleton().GetNum(), Mesh->GetMorphTargets().Num());
 	return Mesh;
+}
+
+UTexture2D* ImportTexture(const FString& File, const FString& Name)
+{
+	if (!FPaths::FileExists(File))
+	{
+		UE_LOG(LogCCGP, Error, TEXT("missing %s"), *File);
+		return nullptr;
+	}
+	UAssetImportTask* Task = NewObject<UAssetImportTask>();
+	Task->Filename = File;
+	Task->DestinationPath = DestPath;
+	Task->DestinationName = Name;
+	Task->bReplaceExisting = true;
+	Task->bAutomated = true;
+	Task->bSave = false;
+	FAssetToolsModule::GetModule().Get().ImportAssetTasks({Task});
+	UTexture2D* Tex = LoadAsset<UTexture2D>(Name);
+	if (!Tex)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("texture import failed: %s"), *File);
+		return nullptr;
+	}
+	Tex->Modify();
+	Tex->SRGB = true;
+	Tex->LODGroup = TEXTUREGROUP_Character;
+	Tex->PostEditChange();
+	return Tex;
+}
+
+template <class T>
+T* NewExpression(UMaterial* M, int32 X, int32 Y)
+{
+	return CastChecked<T>(UMaterialEditingLibrary::CreateMaterialExpression(M, T::StaticClass(), X, Y));
+}
+
+UMaterialExpressionScalarParameter* Scalar(UMaterial* M, const TCHAR* Name, float Default, int32 PrimitiveData, int32 Y)
+{
+	UMaterialExpressionScalarParameter* P = NewExpression<UMaterialExpressionScalarParameter>(M, -900, Y);
+	P->ParameterName = Name;
+	P->DefaultValue = Default;
+	P->Group = TEXT("CCGP");
+	P->bUseCustomPrimitiveData = PrimitiveData >= 0;
+	P->PrimitiveDataIndex = FMath::Max(PrimitiveData, 0);
+	return P;
+}
+
+/**
+ * M_CCGP_Skin, the same skin model as the Blender materials (scripts/build_materials.py):
+ *   colour = lerp(BaseColor_Male, BaseColor_Female, BodySex) x exp(-(Melanin (0.88, 1, 1.18) + Haemoglobin (0, 1, 0.6)))
+ * BodySex, Melanin, Haemoglobin come from the component's Custom Primitive Data 0, 1, 2 (per character, no dynamic
+ * material instance needed); Roughness is a material parameter. Subsurface Profile shading (the engine's default skin
+ * profile).
+ */
+UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+{
+	const FString Name = TEXT("M_CCGP_Skin");
+	UMaterial* M = LoadAsset<UMaterial>(Name);
+	if (!M)
+	{
+		M = Cast<UMaterial>(FAssetToolsModule::GetModule().Get().CreateAsset(Name, DestPath, UMaterial::StaticClass(), NewObject<UMaterialFactoryNew>()));
+	}
+	if (!M)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not create %s"), *Name);
+		return nullptr;
+	}
+	M->Modify();
+	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
+	M->SetShadingModel(MSM_SubsurfaceProfile);
+	M->SetUsageByFlag(MATUSAGE_SkeletalMesh, true);
+	M->SetUsageByFlag(MATUSAGE_MorphTargets, true);
+
+	UMaterialExpressionTextureSampleParameter2D* Tex[2];
+	const TCHAR* TexNames[2] = {TEXT("BaseColor_Male"), TEXT("BaseColor_Female")};
+	UTexture2D* TexDefaults[2] = {DefaultMale, DefaultFemale};
+	for (int32 i = 0; i < 2; ++i)
+	{
+		Tex[i] = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -900, -400 + 300 * i);
+		Tex[i]->ParameterName = TexNames[i];
+		Tex[i]->Group = TEXT("CCGP");
+		Tex[i]->Texture = TexDefaults[i];
+		Tex[i]->SamplerType = SAMPLERTYPE_Color;
+	}
+	UMaterialExpressionScalarParameter* BodySex = Scalar(M, TEXT("BodySex"), 0.f, 0, 200);
+	UMaterialExpressionScalarParameter* Melanin = Scalar(M, TEXT("Melanin"), 0.f, 1, 300);
+	UMaterialExpressionScalarParameter* Haemoglobin = Scalar(M, TEXT("Haemoglobin"), 0.f, 2, 400);
+	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.5f, -1, 550);
+
+	UMaterialExpressionLinearInterpolate* Lerp = NewExpression<UMaterialExpressionLinearInterpolate>(M, -550, -250);
+	UMaterialExpressionCustom* Tone = NewExpression<UMaterialExpressionCustom>(M, -300, -100);
+	Tone->Description = TEXT("Skin Tone");
+	Tone->OutputType = CMOT_Float3;
+	Tone->Code = TEXT("return Color * exp(-(Melanin * float3(0.88, 1.0, 1.18) + Haemoglobin * float3(0.0, 1.0, 0.6)));");
+	Tone->Inputs.Reset();
+	for (const TCHAR* In : {TEXT("Color"), TEXT("Melanin"), TEXT("Haemoglobin")})
+	{
+		FCustomInput& CI = Tone->Inputs.AddDefaulted_GetRef();
+		CI.InputName = In;
+	}
+
+	bool bOk = UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[0], TEXT("RGB"), Lerp, TEXT("A")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[1], TEXT("RGB"), Lerp, TEXT("B")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(BodySex, TEXT(""), Lerp, TEXT("Alpha")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Lerp, TEXT(""), Tone, TEXT("Color")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Melanin, TEXT(""), Tone, TEXT("Melanin")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Haemoglobin, TEXT(""), Tone, TEXT("Haemoglobin")) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Tone, TEXT(""), MP_BaseColor) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness);
+	if (!bOk)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not connect the %s nodes"), *Name);
+		return nullptr;
+	}
+	const TArray<FString> Errors = UMaterialEditingLibrary::RecompileMaterial(M);
+	for (const FString& E : Errors)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: %s"), *Name, *E);
+	}
+	if (Errors.Num())
+	{
+		return nullptr;
+	}
+	UE_LOG(LogCCGP, Display, TEXT("built %s"), *M->GetPathName());
+	return M;
+}
+
+UMaterialInstanceConstant* SkinInstance(UMaterial* Parent, const FString& Name, UTexture2D* Male, UTexture2D* Female)
+{
+	UMaterialInstanceConstant* MI = LoadAsset<UMaterialInstanceConstant>(Name);
+	if (!MI)
+	{
+		MI = Cast<UMaterialInstanceConstant>(FAssetToolsModule::GetModule().Get().CreateAsset(Name, DestPath,
+			UMaterialInstanceConstant::StaticClass(), NewObject<UMaterialInstanceConstantFactoryNew>()));
+	}
+	if (!MI)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not create %s"), *Name);
+		return nullptr;
+	}
+	MI->Modify();
+	UMaterialEditingLibrary::SetMaterialInstanceParent(MI, Parent);
+	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("BaseColor_Male"), Male);
+	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("BaseColor_Female"), Female);
+	UMaterialEditingLibrary::UpdateMaterialInstance(MI);
+	return MI;
+}
+
+/** slot "Head..." -> Materials[0], "Body..." -> Materials[1] */
+void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body)
+{
+	Mesh->Modify();
+	for (FSkeletalMaterial& Slot : Mesh->GetMaterials())
+	{
+		const FString S = Slot.MaterialSlotName.ToString();
+		if (S.StartsWith(TEXT("Head")))
+		{
+			Slot.MaterialInterface = Head;
+		}
+		else if (S.StartsWith(TEXT("Body")))
+		{
+			Slot.MaterialInterface = Body;
+		}
+		else
+		{
+			UE_LOG(LogCCGP, Warning, TEXT("%s: unknown material slot %s"), *Mesh->GetName(), *S);
+		}
+	}
+	Mesh->PostEditChange();
 }
 
 TArray<FTransform> ComponentSpace(const FReferenceSkeleton& Ref)
@@ -255,9 +426,13 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	FString OutputDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../../output"));
 	FParse::Value(*Params, TEXT("Output="), OutputDir);
 	// the classic FBX importer (its options are set below); Interchange would take its own pipeline settings
-	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.Import.FBX")))
+	// (and the classic texture factory for the PNGs: synchronous)
+	for (const TCHAR* Flag : {TEXT("Interchange.FeatureFlags.Import.FBX"), TEXT("Interchange.FeatureFlags.Import.PNG")})
 	{
-		CVar->Set(false, ECVF_SetByCode);
+		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Flag))
+		{
+			CVar->Set(false, ECVF_SetByCode);
+		}
 	}
 	USkeleton* Skeleton = LoadObject<USkeleton>(nullptr, SkeletonPath);
 	if (!Skeleton)
@@ -271,6 +446,52 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		return 1;
 	}
+	// skin: T_CCGP_<Sex>_<Set>_BaseColor -> M_CCGP_Skin -> MI_CCGP_<Set> (male + female maps, blended by BodySex) on
+	// SKM_CCGP_Base, MI_CCGP_Female_<Set> (female maps only) on SKM_CCGP_Female
+	TArray<UPackage*> Packages;
+	TMap<FString, UTexture2D*> Tex;
+	for (const TCHAR* Sex : {TEXT("Male"), TEXT("Female")})
+	{
+		for (const TCHAR* Set : {TEXT("Head"), TEXT("Body")})
+		{
+			const FString File = OutputDir / TEXT("textures") / FString::Printf(TEXT("%s_%s_BaseColor.png"), *FString(Sex).ToLower(), Set);
+			UTexture2D* T = ImportTexture(File, FString::Printf(TEXT("T_CCGP_%s_%s_BaseColor"), Sex, Set));
+			if (!T)
+			{
+				return 1;
+			}
+			Tex.Add(FString(Sex) + Set, T);
+			Packages.Add(T->GetPackage());
+		}
+	}
+	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")]);
+	if (!Skin)
+	{
+		return 1;
+	}
+	Packages.Add(Skin->GetPackage());
+	UMaterialInstanceConstant* MI[4];
+	int32 k = 0;
+	for (const TCHAR* Set : {TEXT("Head"), TEXT("Body")})
+	{
+		UTexture2D* M = Tex[FString(TEXT("Male")) + Set];
+		UTexture2D* F = Tex[FString(TEXT("Female")) + Set];
+		MI[k] = SkinInstance(Skin, FString::Printf(TEXT("MI_CCGP_%s"), Set), M, F);
+		MI[k + 2] = SkinInstance(Skin, FString::Printf(TEXT("MI_CCGP_Female_%s"), Set), F, F);
+		if (!MI[k] || !MI[k + 2])
+		{
+			return 1;
+		}
+		++k;
+	}
+	for (UMaterialInstanceConstant* I : MI)
+	{
+		Packages.Add(I->GetPackage());
+	}
+	AssignMaterials(Base, MI[0], MI[1]);
+	AssignMaterials(Female, MI[2], MI[3]);
+	UE_LOG(LogCCGP, Display, TEXT("skin: 4 textures, M_CCGP_Skin, MI_CCGP_Head/Body (Base), MI_CCGP_Female_Head/Body (Female)"));
+
 	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, JointOffsets(Base, Female));
 	if (!ABP)
 	{
@@ -283,7 +504,8 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		Female->SetPhysicsAsset(Base->GetPhysicsAsset());
 	}
 	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
-	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages({Base->GetPackage(), Female->GetPackage(), ABP->GetPackage()}, false);
-	UE_LOG(LogCCGP, Display, TEXT("%s"), bSaved ? TEXT("saved SKM_CCGP_Base, SKM_CCGP_Female, ABP_CCGP_PostProcess") : TEXT("SAVE FAILED"));
+	Packages.Append({Base->GetPackage(), Female->GetPackage(), ABP->GetPackage()});
+	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, false);
+	UE_LOG(LogCCGP, Display, TEXT("%s %d packages"), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"), Packages.Num());
 	return bSaved ? 0 : 1;
 }

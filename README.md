@@ -50,6 +50,24 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 - The FBX files use the Mannequin's own conventions (Z up, front -Y, centimetres, no transform on `root`); the
   `.blend` files stay in metres.
 
+Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
+onto the UVs (front / side / back full-body shots and the bald head close-ups; background, underwear and hair are
+masked out, and so is the hanging arm in the side photo for the body behind it (side of the torso, outer
+thigh); each photo is colour-matched, unseen texels are filled from their surroundings). The textures share the
+UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
+with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. Skin controls (object
+custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
+
+| property | range | effect |
+|---|---|---|
+| `Melanin` | -1 .. 4 | colour x exp(-m (0.88, 1.00, 1.18)): + darker / browner (1 tan, 2 brown, 4 dark brown), - lighter |
+| `Haemoglobin` | -0.5 .. 0.5 | colour x exp(-h (0, 1, 0.6)): + redder, - paler |
+| `Roughness` | 0.2 .. 0.9 | skin roughness (0.5) |
+
+Not yet: the eyes look closed (no eyeballs in the mesh yet), areas no photo shows (under the underwear, back of the
+skull, soles) are smooth fill without detail, and Melanin also darkens the eye whites and lips (feature masks come
+with the age / feature phase).
+
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
 (for `base_shared` also tick Import Morph Targets).
 
@@ -67,9 +85,18 @@ skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex
 `SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
 and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
 
-`-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0]` sets up a
-character blueprint for it: Mesh = `SKM_CCGP_Base`, an instance-editable `BodySex` variable (0-1, category CCGP), and
-Mesh -> Set Morph Target (`Body_Sex`, `BodySex`) in the Construction Script (editor preview) and on BeginPlay (game).
+It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body>_BaseColor`) and builds the skin material
+`M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
+(male and female maps, blended by `BodySex`) on `SKM_CCGP_Base`, `MI_CCGP_Female_Head` / `_Body` (female maps) on
+`SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
+0, 1, 2 (Set Custom Primitive Data Float: per character, no dynamic material instance); `Roughness` is a material
+parameter.
+
+`-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
+[-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
+`Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5) variables (category CCGP), and Mesh -> Set Morph Target (`Body_Sex`,
+`BodySex`) -> Set Custom Primitive Data Float (0 `BodySex`, 1 `Melanin`, 2 `Haemoglobin`) in the Construction Script
+(editor preview) and on BeginPlay (game).
 
 ## Pipeline
 
@@ -82,7 +109,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> skin -> renders
 ```
 
 | script | what it does |
@@ -97,6 +124,8 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
+| `build_textures.py` | skin colour textures projected from the photos -> `output/textures` (`TEX_PREVIEW=1`: comparison renders) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface) on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 
@@ -116,6 +145,8 @@ grouped by name prefix (`Face_Jaw` -> "Face").
 ```bash
 bash scripts/build_extension.sh        # -> dist/ccgp_character-<version>.zip
 ```
+
+The panel also has a "Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties).
 
 Install: Blender > Edit > Preferences > Get Extensions > drop-down (top right) > Install from Disk, pick the zip (or
 drag the zip into Blender). With a .blend inside this repo open, the panel reads `params/ccgp_params.json` directly,
