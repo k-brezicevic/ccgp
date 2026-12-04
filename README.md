@@ -7,16 +7,17 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 13,140 / 25,792 | A-pose, symmetric; 12,582 quads, 578 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
-| `output/female_base.blend` / `.fbx` | 13,140 / 25,792 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 13,140 / 25,792 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 13,227 / 25,966 | A-pose, symmetric; 12,634 quads, 648 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
+| `output/female_base.blend` / `.fbx` | 13,227 / 25,966 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 13,227 / 25,966 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
-extruded ears with rim and concha. The centre-line profile is fitted to the side close-up to ~1 mm.
+extruded ears with rim and concha; the nose tip (lobule and columella) and the ridge strip subdivided once more for a round, even profile.
+The centre-line profile is fitted to the side close-up to ~1 mm (the nose from the nasion to below the tip to ~0.5 mm, build_nose.py).
 
 Eyes: the lid openings are open, with an inner lid rim (a strip from the lid margin back onto the eyeball, so no gap
 shows), and each holds an eyeball (12 mm radius, 1 mm corneal bulge, 24 x 16 segments, pole forward) in the third
@@ -176,6 +177,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
+| `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig, before the eyes) |
 | `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |

@@ -47,6 +47,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   if [ -f ue5/SKM_Manny_Simple.FBX ]; then
     echo "== rig (UE5 Mannequin skeleton)"
     timeout 900 "$B" -b --factory-startup -P scripts/build_rig.py 2>&1 | grep -E "^(male|female):|heat weights|weights:|Body_Sex|saved|ERROR|Error:|Traceback"
+    echo "== nose (finer tip, centre line fitted to the side close-up)"
+    timeout 600 "$B" -b --factory-startup -P scripts/build_nose.py 2>&1 | grep -E "tip vertex|verts,|Error|Traceback"
     echo "== eyeballs (lid opening, inner lid rim, eyeballs; Eye material slot)"
     timeout 600 "$B" -b --factory-startup -P scripts/build_eyes.py 2>&1 | grep -E "eye surface|eye [rl]:|verts,|Error|Traceback"
     echo "== eyebrows (hair cards; Brow material slot)"
