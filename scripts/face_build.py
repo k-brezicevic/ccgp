@@ -27,6 +27,7 @@ NOSTRIL_TILT = 0.0016   # back edge of the nostril raised into the nose (m): ope
 WING_BACK_PULL = 0.0    # extra pull of the wing ring toward the rim behind the nostril (0 = off)
 NOSE_PATCH = (1.0, 1.25, 1.5)   # nose patch radius x R: widen only until the patch has enough faces
 NOSE_PATCH_MIN_FACES = 11
+MOUTH_SLIT_BACK = 0.0015  # m: the closed mouth's middle row behind the lip line (a quad strip between the lips)
 NOSE_ZONE = {}   # set by build_nose: {'zone': (centre, radius)} for the mouth to avoid
 
 
@@ -344,15 +345,52 @@ def build_mouth(bm, face, surf_y, prof, project, avoid=None):
                 if c.x > 0: where.append((key, round(c.x * 100, 2), round((c.z - zl) * 100, 2)))
         print("MOUTHFOLDS", dict(cnt), sorted(where)[:12], flush=True)
         print("MOUTHPATCH faces", len(region), "loops", [len(l) for l in loops], "am", round(am * 100, 2), flush=True)
-    relax(inner, iters=10, factor=0.6, fixed=loops[-1])
-    for v in inner:   # closed mouth: squeeze toward the lip line and tuck inward
-        v.co.z = zl + (v.co.z - zl) * 0.3
-        if v in mid:
-            v.co.x = 0.0
-        v.co.y = surf_y(v.co.x, zl) + 0.004
+    # closed mouth: the faces inside the lip line (the head grid's own faces, any shape) are replaced by a strip of
+    # quads from the upper half of the lip line to the lower, through a middle row MOUTH_SLIT_BACK behind it
+    inner = mouth_strip(bm, region, loops[-1], inner)
     feat = set().union(*map(set, loops), inner)
     relax(list(ring_neighbours(loops[0], feat, 2)), iters=3, factor=0.35, project=project)
     return loops, inner
+
+
+def mouth_strip(bm, region, ring, inner):
+    """replace the faces inside the lip-line ring by a quad strip (upper half -> middle row -> lower half); the two
+    halves meet at the corners (the ring's vertices furthest out in x). -> the middle row's vertices"""
+    rs = set(ring)
+    inside = [f for f in region if f.is_valid and all(v in rs or v in set(inner) for v in f.verts)]
+    bmesh.ops.delete(bm, geom=inside, context="FACES")          # (with the edges / vertices only they used)
+    bmesh.ops.delete(bm, geom=[v for v in inner if v.is_valid], context="VERTS")
+    adj = {v: [e.other_vert(v) for e in v.link_edges if e.is_boundary and e.other_vert(v) in rs] for v in ring}
+    assert all(len(n) == 2 for n in adj.values()), "mouth: the lip line is not one open loop"
+    c0 = min(ring, key=lambda v: (v.co.x, v.co.z))
+    c1 = max(ring, key=lambda v: (v.co.x, -v.co.z))
+    paths = []
+    for first in adj[c0]:
+        path, prev = [c0, first], c0
+        while path[-1] is not c1:
+            nxt = [w for w in adj[path[-1]] if w is not prev][0]
+            prev = path[-1]
+            path.append(nxt)
+        paths.append(path)
+    lo, up = sorted(paths, key=lambda p: sum(v.co.z for v in p) / len(p))
+    if len(up) != len(lo):                     # the ring is symmetric top / bottom only if the grid was: resample
+        raise AssertionError("mouth: lip line halves %d / %d vertices" % (len(up), len(lo)))
+    mid = [c0]
+    for a, b in zip(up[1:-1], lo[1:-1]):
+        c = (a.co + b.co) / 2
+        c.y += MOUTH_SLIT_BACK
+        if abs(a.co.x) < 1e-5 and abs(b.co.x) < 1e-5:
+            c.x = 0.0
+        mid.append(bm.verts.new(c))
+    mid.append(c1)
+    for row_a, row_b in ((up, mid), (mid, lo)):
+        for i in range(len(up) - 1):
+            vs = []
+            for v in (row_a[i], row_a[i + 1], row_b[i + 1], row_b[i]):
+                if v not in vs:
+                    vs.append(v)
+            bm.faces.new(vs)
+    return mid[1:-1]
 
 
 def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):

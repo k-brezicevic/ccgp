@@ -957,6 +957,7 @@ for f in hb.faces:
     bm.faces.new([vmap[v] for v in f.verts])
 head_set = set(vmap.values())
 ear_flap = [vmap[v] for v in ear_verts if v.is_valid and v in vmap]   # tagged "ear" at the end (build_shared.py)
+mouth_mid = [vmap[v] for v in mouth_inner if v.is_valid and v in vmap]   # tagged "mouth_slit" (build_lips.py)
 hb.free(); _hbm.free()
 bpy.data.objects.remove(headob)
 bm.edges.ensure_lookup_table()
@@ -1038,6 +1039,9 @@ ARM_TOP = 0.70          # rings perpendicular to the arm up to here (fraction of
 ARM_TOP_MAX = 0.95      # tube may grow up to here while the arm section stays clean
 NOSE_DEBUG_ARM = bool(os.environ.get('ARM_DEBUG'))
 J_LIFT = 0.01           # m, shoulder joint lifted this far above the slit top
+STAR_MIN = 9            # verts with this many edges or more: the triangles around them paired into quads
+SLIVER_MIN = 10.0       # degrees: triangles with a smaller angle have their shortest edge collapsed
+ZIP_ARC = 0.5           # the cap -> hole zipper's parameter: this much arc length along the loops, the rest azimuth
 JOIN_RINGS = 3           # edge rings either side of the cap/body join that are relaxed
 JOIN_ITERS = 12          # relax iterations (each snapped back onto the hull)
 PIT_SLIT = 0.02         # m, arm/torso slit width cut in the hull (build_hull PIT_SLIT), closed to PIT_CONTACT here
@@ -1310,6 +1314,15 @@ def unwrap(seq):
 LA, LB = ordered(rings[-1]), ordered(top_loop)
 AA, AB = unwrap(LA), unwrap(LB)
 AB = [x + 2 * math.pi * round((AA[0] - AB[0]) / (2 * math.pi)) for x in AB]
+# by azimuth alone, the hole's long run down the armpit slit (many verts in a narrow azimuth) fanned into one cap
+# vert (stars of 12-14 edges joined by long slivers): blend in the arc length along each loop (ZIP_ARC)
+def arcpar(seq, a0):
+    d_ = [0.0] + [(seq[k + 1].co - seq[k].co).length for k in range(len(seq) - 1)]
+    c_ = np.cumsum(d_)
+    tot = c_[-1] + (seq[0].co - seq[-1].co).length
+    return [a0 + 2 * math.pi * x / tot for x in c_]
+AA = [(1 - ZIP_ARC) * a + ZIP_ARC * b for a, b in zip(AA, arcpar(LA, AA[0]))]
+AB = [(1 - ZIP_ARC) * a + ZIP_ARC * b for a, b in zip(AB, arcpar(LB, AB[0]))]
 na, nb = len(LA), len(LB)
 i = j = 0
 nfaces = 0
@@ -1645,6 +1658,7 @@ bm.verts.index_update()
 _hand_idx = [v.index for v in hand_verts]
 _arm_idx = [v.index for r_ in rings for v in r_ if v.is_valid] + _hand_idx
 _ear_idx = [v.index for v in ear_flap if v.is_valid]
+_mouth_idx = [v.index for v in mouth_mid if v.is_valid]
 _ring_idx = [(v.index, r_i, k_i) for r_i, r_ in enumerate(rings) for k_i, v in enumerate(r_) if v.is_valid]
 relink_legs()
 _leg_idx = [(v.index, r_i, k_i) for r_i, r_ in enumerate(leg_rings) for k_i, v in enumerate(r_) if v.is_valid]
@@ -1667,6 +1681,12 @@ _ear = [0] * len(body.data.vertices)
 for vi in _ear_idx:
     _ear[vi] = 1
 body.data.attributes.new("ear", "INT", "POINT").data.foreach_set("value", _ear)
+# mouth_slit = 1 on the middle row of the closed mouth's strip (face_build.mouth_strip): build_lips.py tells the
+# strip from the lips by it
+_ms = [0] * len(body.data.vertices)
+for vi in _mouth_idx:
+    _ms[vi] = 1
+body.data.attributes.new("mouth_slit", "INT", "POINT").data.foreach_set("value", _ms)
 # arm_ring = 1 + ring index (wrist ring 0 .. top of the shoulder cap), arm_col = position around the ring
 # (ARM_SEGS columns, same frame for both sexes): build_shared.py maps the arm column by column
 _ar, _ac = [0] * len(body.data.vertices), [0] * len(body.data.vertices)
@@ -1715,8 +1735,111 @@ for _ in range(5):
         break
     bmesh.ops.dissolve_verts(_cb, verts=_v2)
     n_v2 += len(_v2)
-_cb.to_mesh(body.data); _cb.free()
 print("two-edge verts dissolved: %d" % n_v2, flush=True)
+# slivers: triangles with an angle under SLIVER_MIN (the shoulder zipper's ends leave fans of needles in the armpit,
+# some folded over): their shortest edge collapsed to its middle, in mirrored pairs. Not on the face's front, the ears or the hands.
+_lear, _lhand = _cb.verts.layers.int.get("ear"), _cb.verts.layers.int.get("hand_id")
+z_face = (hmod["z_men"] - 1.0) * 0.01, (FACE["brow"] + 1.0) * 0.01
+_free = lambda v: not v[_lear] and not v[_lhand] and not (v.co.y < -0.03 and z_face[0] < v.co.z < z_face[1])
+from mathutils.geometry import normal as _normal
+def _collapse_ok(e):
+    """the faces around the edge (not on it) keep their facing with its ends moved to its middle"""
+    m = (e.verts[0].co + e.verts[1].co) / 2
+    for f in {f for v in e.verts for f in v.link_faces} - set(e.link_faces):
+        co = [m if v in e.verts else v.co for v in f.verts]
+        n = _normal(co) if len(co) > 2 else None
+        if n is None or n.length < 1e-9 or n.dot(f.normal) < 0.5:
+            return False
+    return True
+n_sliver = 0
+_cb.normal_update()
+from mathutils.kdtree import KDTree
+def _mirror_edge(e, kd, vs):
+    """the edge mirrored in x (the mesh is symmetric), or None"""
+    ws = []
+    for v in e.verts:
+        co, i, d = kd.find(Vector((-v.co.x, v.co.y, v.co.z)))
+        if d > 1e-5:
+            return None
+        ws.append(vs[i])
+    return next((x for x in ws[0].link_edges if x.other_vert(ws[0]) is ws[1]), None)
+for _ in range(4):
+    _cb.verts.ensure_lookup_table()
+    vs = _cb.verts
+    kd = KDTree(len(vs))
+    for i, v in enumerate(vs):
+        kd.insert(v.co, i)
+    kd.balance()
+    cand = []
+    for f in _cb.faces:
+        if len(f.verts) != 3 or min(math.degrees(l.calc_angle()) for l in f.loops) >= SLIVER_MIN:
+            continue
+        e = min(f.edges, key=lambda e: e.calc_length())
+        if min(v.co.x for v in e.verts) < 1e-5 or not all(_free(v) for v in f.verts):
+            continue            # the +x side picks; its mirror edge goes with it (the centre line is left alone)
+        me_ = _mirror_edge(e, kd, vs)
+        if me_ is not None and _collapse_ok(e) and _collapse_ok(me_):
+            cand.append((round(e.calc_length(), 6), round(e.verts[0].co.z + e.verts[1].co.z, 5), e, me_))
+    cand.sort(key=lambda t: t[:2])
+    used, col = set(), []
+    for t in cand:
+        near = {w for e in t[2:] for v in e.verts for w in [v] + [x.other_vert(v) for x in v.link_edges]}
+        if not (near & used):
+            col += t[2:]
+            used |= near
+    if not col:
+        break
+    bmesh.ops.collapse(_cb, edges=col, uvs=False)
+    _cb.normal_update()
+    n_sliver += len(col)
+print("slivers: %d short edges collapsed" % n_sliver, flush=True)
+# stars: verts with STAR_MIN or more edges, fanned by triangles (the head's collapsed pole, the shoulder zipper's run
+# down the armpit slit). Pair the triangles around each into quads (the spoke between two dissolved), best-shaped
+# quads first; the scores do not depend on the side, so both halves pair alike. Not on the face's front, the ears or
+# the hands (their own loops).
+def _quad_score(vs):
+    worst = 0.0
+    for k in range(4):
+        a_, b_, c_ = vs[k - 1].co, vs[k].co, vs[(k + 1) % 4].co
+        d1, d2 = a_ - b_, c_ - b_
+        if d1.length < 1e-9 or d2.length < 1e-9:
+            return None
+        ang = math.degrees(d1.angle(d2))
+        if ang > 165:
+            return None
+        worst = max(worst, abs(ang - 90))
+    return worst
+n_star, n_quad = 0, 0
+for _ in range(3):
+    stars = [v for v in _cb.verts if len(v.link_edges) >= STAR_MIN and not v[_lear] and not v[_lhand]
+             and not (v.co.y < -0.03 and z_face[0] < v.co.z < z_face[1])]
+    cand = []
+    for v in stars:
+        for e in v.link_edges:
+            fs = e.link_faces
+            if len(fs) != 2 or any(len(f.verts) != 3 for f in fs):
+                continue
+            a_ = [w for w in fs[0].verts if w not in e.verts][0]
+            c_ = [w for w in fs[1].verts if w not in e.verts][0]
+            o_ = e.other_vert(v)
+            sc = _quad_score([v, a_, o_, c_])
+            if sc is not None:
+                cand.append((round(sc, 3), round(abs(v.co.x), 5), round(v.co.y, 5), round(v.co.z, 5),
+                             round(abs(o_.co.x), 5), round(o_.co.y, 5), round(o_.co.z, 5), e))
+    if not cand:
+        break
+    n_star = max(n_star, len(stars))
+    cand.sort(key=lambda t: t[:7])
+    used, dis = set(), []
+    for t in cand:
+        e = t[-1]
+        if not (set(e.link_faces) & used):
+            dis.append(e)
+            used |= set(e.link_faces)
+    bmesh.ops.dissolve_edges(_cb, edges=dis, use_verts=False)
+    n_quad += len(dis)
+_cb.to_mesh(body.data); _cb.free()
+print("stars: %d verts with %d+ edges, %d triangle pairs joined into quads" % (n_star, STAR_MIN, n_quad), flush=True)
 
 me = body.data
 tris = sum(len(p.vertices) - 2 for p in me.polygons)

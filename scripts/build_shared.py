@@ -74,6 +74,7 @@ for ob in (tpl_ob, tgt_ob):
 
 
 ATTRS = ("hand_id", "arm", "ear", "arm_ring", "arm_col", "leg_ring", "leg_col", "arm_cap")
+OPT_ATTRS = ("mouth_slit",)             # copied from the template when it has them (not needed on the target)
 
 
 def arrays(ob):
@@ -630,13 +631,21 @@ A_SCALE = float(np.median(face_areas(P) / np.maximum(A_TPL, 1e-12)))     # overa
 A_MIN = MIN_AREA * A_SCALE * A_TPL                                      # per face
 
 
+# quads split along both diagonals: the final check (BVHTree.FromBMesh) splits each quad along the diagonal that suits
+# her shape, not always the template's, and a twisted quad in her armpit crossed only along the other one
+_q = np.array([f for f in Fm if len(f) == 4], dtype=np.int64).reshape(-1, 4)
+_qi = np.array([fi for fi, f in enumerate(Fm) if len(f) == 4], dtype=np.int64)
+Tx = np.vstack([Tm, _q[:, [0, 1, 2]], _q[:, [0, 2, 3]], _q[:, [0, 1, 3]], _q[:, [1, 2, 3]]])
+tri_fx = np.concatenate([tri_face, _qi, _qi, _qi, _qi])
+
+
 def crossing(P):
     """verts of faces that cross another face, or that have (nearly) collapsed"""
     # triangles, as the final self-intersection check sees them (whole quads missed folds inside the armpit)
-    b = BVHTree.FromPolygons([tuple(v) for v in P], [tuple(t) for t in Tm])
+    b = BVHTree.FromPolygons([tuple(v) for v in P], [tuple(t) for t in Tx])
     bad = set()
     for ti, tj in b.overlap(b):
-        i, j = tri_face[ti], tri_face[tj]
+        i, j = tri_fx[ti], tri_fx[tj]
         if i < j and not (set(Fm[i]) & set(Fm[j])):
             bad |= set(Fm[i]) | set(Fm[j])
     for i in np.flatnonzero(face_areas(P) < A_MIN):
@@ -812,7 +821,7 @@ me_new.from_pydata(P.tolist(), [], Fm)
 me_new.update()
 for p in me_new.polygons:
     p.use_smooth = True
-for a in ATTRS:
+for a in ATTRS + tuple(a for a in OPT_ATTRS if a in tpl_ob.data.attributes):
     me_new.attributes.new(a, "INT", "POINT").data.foreach_set(
         "value", [d.value for d in tpl_ob.data.attributes[a].data])
 old = tgt_ob.data

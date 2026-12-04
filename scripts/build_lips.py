@@ -3,15 +3,18 @@ side close-up (run after build_nose.py, before build_eyes.py).
 
   blender -b --factory-startup -P scripts/build_lips.py
 
-The low-poly mouth (face_build.build_mouth: rings around a closed mouth) has only a few vertices across each lip, so
+The low-poly mouth (face_build.build_mouth: rings around a closed mouth, closed by a strip of quads between the upper
+and the lower lip edge whose middle row, the lip line, is the point attribute "mouth_slit") has only a few vertices
+across each lip, so
 the profile could not follow the photo: the male lower lip stood up to 2.5 mm proud, the female crease below the lower
 lip was 2 mm too shallow. This step (profile_fit.py: one topology in the three files, a rerun only refits)
   1. subdivides the skin faces of the lips once: those with their centre inside an ellipse around the mouth (the
      mouth corners x 1.05 across, MARGIN above the top and below the bottom of the lips) and of a strip below the
      lower lip down to the pogonion (CHIN_X x the half-width of the mouth: the crease above the chin; the male's
-     landmarks, the same faces in the three files), but not the closed mouth's interior; the lips' edges along it are split on
-     the edge (no smoothing, which bowed them out over the slit); the new vertices are marked by the point
-     attribute "lips" (1).
+     landmarks, the same faces in the three files) and the mouth's strip; the strip's edges are split on the edge
+     (no smoothing, which bowed them out over the slit); the new vertices are marked by the point attribute "lips"
+     (1). (Older low-poly meshes without "mouth_slit": the closed mouth's interior is found by interior() and left
+     out, only the lips' edges around it split flat.)
   2. moves the centre-line vertices from below the subnasale (the move fades in over TAPER) down to the pogonion
      (fading out over TAPER) onto the profile of the side close-up with hair, along their normal in the profile
      plane. The closed mouth's interior is left out; the lips' edges around it move only forward / back, onto the
@@ -45,7 +48,10 @@ FADE = (0.8, 1.2)       # x the half-width of the mouth: the fit and the push-ba
                         # height alone they moved a band at the lip line out past the mouth corners)
 ARCH = 0.12             # 1/cm: off the centre line the lips stay behind the photo's silhouette + ARCH x^2
 SLIT_DEPTH = 0.05       # cm: the closed mouth's interior behind the surface spanning the lip line
-RIM_SMOOTH = 4          # rounds of smoothing the lips' edges along the lip line
+CORNER_R = 0.25         # cm around each mouth corner: smoothed after the fit ...
+CORNER_SMOOTH = 4       # ... this many rounds
+RIM_SMOOTH = 4         # rounds of smoothing the lips' edges along the lip line
+STRIP = "_mouth_strip"  # face layer (male file, first run): the closed mouth's strip, kept through the subdivision
 
 
 def region(bm, P, skin, prof):
@@ -53,6 +59,9 @@ def region(bm, P, skin, prof):
     f = prof["face"]
     am, zt, zl, zb = f["mouth_corner"][0], f["lip_top"], f["lip_line"], f["lip_bottom"]
     up, down = zt - zl + MARGIN, zl - zb + MARGIN
+    ms = bm.verts.layers.int.get("mouth_slit")
+    if ms is not None:          # the low-poly mouth's strip (face_build.mouth_strip): subdivided with the lips, flat
+        return strip_region(bm, P, skin, prof, ms)
     # the closed mouth's interior: not subdivided (the smooth subdivision would push its new vertices out of the slit)
     inside = interior(P, skin, prof["face"])
     out = []
@@ -62,11 +71,7 @@ def region(bm, P, skin, prof):
         idx = [v.index for v in fc.verts]
         if not all(skin[i] for i in idx) or any(i in inside for i in idx):
             continue
-        m = P[idx].mean(0)
-        dz = m[2] - zl
-        lips = (m[0] / (1.05 * am)) ** 2 + (dz / (up if dz > 0 else down)) ** 2 < 1.0
-        crease = abs(m[0]) <= CHIN_X * am and prof["d"]["z_pog"] <= m[2] <= zb
-        if m[1] < -3.0 and (lips or crease):
+        if lips_face(P[idx].mean(0), am, zl, up, down, prof["d"]["z_pog"], zb):
             out.append(tuple(sorted(idx)))
     # the lips' edges along the lip line (around the interior): split on the edge, not smoothed out over the slit
     bm.verts.ensure_lookup_table()
@@ -75,6 +80,38 @@ def region(bm, P, skin, prof):
             if all(v.index in rim for v in e.verts)}
     print("lips: mouth half-width %.2f cm, lip top %.2f / line %.2f / bottom %.2f cm; %d vertices of the mouth's "
           "interior left out, %d lip-edge edges split flat" % (am, zt, zl, zb, len(inside), len(flat)), flush=True)
+    return out, flat
+
+
+def lips_face(m, am, zl, up, down, z_pog, zb):
+    """a face centre m on the lips (ellipse around the mouth) or on the strip below them down to the pogonion"""
+    dz = m[2] - zl
+    lips = (m[0] / (1.05 * am)) ** 2 + (dz / (up if dz > 0 else down)) ** 2 < 1.0
+    crease = abs(m[0]) <= CHIN_X * am and z_pog <= m[2] <= zb
+    return m[1] < -3.0 and (lips or crease)
+
+
+def strip_region(bm, P, skin, prof, ms):
+    """the lips' faces and the closed mouth's strip (faces with a "mouth_slit" vertex: marked by the face layer
+    STRIP for fit_sex); flat: all the strip's edges (its new vertices stay on it, between the lips)"""
+    f = prof["face"]
+    am, zt, zl, zb = f["mouth_corner"][0], f["lip_top"], f["lip_line"], f["lip_bottom"]
+    up, down = zt - zl + MARGIN, zl - zb + MARGIN
+    lay = bm.faces.layers.int.get(STRIP) or bm.faces.layers.int.new(STRIP)
+    out, flat, n_strip = [], set(), 0
+    for fc in bm.faces:
+        idx = [v.index for v in fc.verts]
+        strip = any(v[ms] for v in fc.verts)
+        fc[lay] = int(strip)
+        if strip:
+            n_strip += 1
+            flat |= {tuple(sorted(v.index for v in e.verts)) for e in fc.edges}
+        elif fc.material_index != 0 or not all(skin[i] for i in idx) or not lips_face(
+                P[idx].mean(0), am, zl, up, down, prof["d"]["z_pog"], zb):
+            continue
+        out.append(tuple(sorted(idx)))
+    print("lips: mouth half-width %.2f cm, lip top %.2f / line %.2f / bottom %.2f cm; the closed mouth's strip: %d "
+          "faces, %d edges split flat" % (am, zt, zl, zb, n_strip, len(flat)), flush=True)
     return out, flat
 
 
@@ -115,6 +152,23 @@ def tidy_mouth(bm, inside):
         v.co.y += SLIT_DEPTH / 100
 
 
+def smooth_corners(bm, rim):
+    """the vertices within CORNER_R of each mouth corner (the outermost lip-edge vertex) smoothed: the lips' rows
+    converge there, and the fit and the push-back moved them by different amounts (the upper and the lower lip's
+    faces crossed by a few tenths of a millimetre)"""
+    bm.verts.ensure_lookup_table()
+    out = []
+    for side in (1, -1):
+        c = max((bm.verts[i] for i in rim), key=lambda v: side * v.co.x).co.copy()
+        out += [v for v in bm.verts if v.link_faces and all(f.material_index == 0 for f in v.link_faces)
+                and (v.co - c).length < CORNER_R / 100]
+    for _ in range(CORNER_SMOOTH):
+        new = {v: sum((e.other_vert(v).co for e in v.link_edges), v.co * 0) / len(v.link_edges) for v in out}
+        for v, m in new.items():
+            v.co = v.co.lerp(m, 0.5)
+    return len(out)
+
+
 def fit_sex(bm, sex, prof):
     d, am = prof["d"], prof["face"]["mouth_corner"][0]
     bm.verts.ensure_lookup_table()
@@ -123,10 +177,15 @@ def fit_sex(bm, sex, prof):
     first = lay_in is None                          # the interior is found once and kept (point attribute
     if first:                                       # "mouth_in"): relaxed, it no longer stands out clearly
         lay_in = bm.verts.layers.int.new("mouth_in")
-        if sex == "male":                           # one topology: the male's (deeper, clearer) interior for both
+        st = bm.faces.layers.int.get(STRIP)
+        if sex == "male" and st is not None:        # the strip (subdivided): its vertices off the lips
+            INSIDE[:] = sorted(v.index for v in bm.verts if v.link_faces and all(f[st] for f in v.link_faces))
+        elif sex == "male":                         # one topology: the male's (deeper, clearer) interior for both
             lay = bm.verts.layers.int["lips"]       # among the low-poly vertices: the new rows lie closer together
             old = np.array([v[lay] == 0 for v in bm.verts])
             INSIDE[:] = sorted(interior(P, PF.skin_mask(bm) & old, prof["face"]))
+        if st is not None:
+            bm.faces.layers.int.remove(st)
         for i in INSIDE:
             bm.verts[i][lay_in] = 1
     inside = {v.index for v in bm.verts if v[lay_in]}
@@ -145,8 +204,9 @@ def fit_sex(bm, sex, prof):
                 v.co.y = row[:, 0].min() / 100
     pushed = PF.silhouette(bm, prof["pts"], d["z_sub"] - TOP, d["z_pog"], ARCH, FADE[1] * am,
                            x_fade=(FADE[0] * am, FADE[1] * am))
-    print("%s: mouth interior %d vertices%s; sides pushed back up to %.2f mm" % (
-        sex, len(inside), ", relaxed" if first else "", pushed), flush=True)
+    n_c = smooth_corners(bm, rim)
+    print("%s: mouth interior %d vertices%s; sides pushed back up to %.2f mm; %d corner vertices smoothed" % (
+        sex, len(inside), ", relaxed" if first else "", pushed, n_c), flush=True)
     return max(moved, pushed), n_mid
 
 

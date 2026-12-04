@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 14,716 / 28,944 | A-pose, symmetric; 13,884 quads, 1,086 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
-| `output/female_base.blend` / `.fbx` | 14,716 / 28,944 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 14,716 / 28,944 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 14,830 / 29,172 | A-pose, symmetric; 14,044 quads, 1,024 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); the low-poly body without self-intersections (a few sub-millimetre crossings remain deep in the ear folds) |
+| `output/female_base.blend` / `.fbx` | 14,830 / 29,172 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 14,830 / 29,172 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -18,6 +18,12 @@ Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joi
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
 extruded ears with rim and concha (their front subdivided twice for the relief: below); the nose tip (lobule and
 columella), the nose ridge, the lips and the crease below them subdivided once more for a round, even profile.
+The closed mouth is a strip of quads between the upper and the lower lip edge, its middle row (the lip line, point
+attribute `mouth_slit`) 1.5 mm behind them (triangles at the corners). On the body, QuadriFlow's star poles (9+ edges,
+from triangle fans: armpits, shoulder join) are reduced: sliver triangles (an angle under 10°) have their shortest
+edge collapsed where no neighbouring face flips, then the stars are thinned by dissolving the spokes between two triangles that leave the
+most square quad (`build_lowpoly.py`, not on the face front or the hands/ears); the shoulder join pairs the rings by
+azimuth blended with arc length.
 The centre-line profile is fitted to the side close-up to ~1 mm (the nose and the lips, from the nasion to the chin, to
 ~0.5 mm: build_nose.py, build_lips.py; where the lips meet, the front close-up's lip line is kept, 1-2 mm below the
 side close-up's).
@@ -190,7 +196,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |
-| `build_lips.py` | finer lips and chin crease (one subdivision), profile from below the nose to the chin fitted to the side close-up, the lips' sides kept behind its silhouette, the closed mouth's interior tidied (after the nose, before the eyes) |
+| `build_lips.py` | finer lips and chin crease (one subdivision), profile from below the nose to the chin fitted to the side close-up, the lips' sides kept behind its silhouette, the mouth's strip subdivided flat, its lip line set behind the lips (after the nose, before the eyes) |
 | `profile_fit.py` | shared by the nose, lips and ears steps: photo outline, one subdivision with the same topology in the three files (new vertices renumbered alike: `renumber`), centre-line fit with falloff, `Body_Sex` |
 | `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
