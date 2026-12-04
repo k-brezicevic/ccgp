@@ -61,10 +61,14 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 600 "$B" -b --factory-startup -P scripts/build_hair.py 2>&1 | grep -E "thickness|shell|verts,|Error|Traceback"
     echo "== ears (relief in the head mesh, traced on the bald side close-up)"
     timeout 600 "$B" -b --factory-startup -P scripts/build_ears.py 2>&1 | grep -E "ear verts|Error|Traceback"
+    echo "== mouth (the lips cut open, mouth bag, teeth, tongue; Mouth material slot)"
+    timeout 900 "$B" -b --factory-startup -P scripts/build_mouth.py 2>&1 | grep -E "mouth:|verts,|Error|Traceback"
+    echo "== expressions (morph targets: eyeBlinkLeft / Right, jawOpen, mouthSmileLeft / Right)"
+    timeout 900 "$B" -b --factory-startup -P scripts/build_expressions.py 2>&1 | grep -E "^(male|female):|morph targets|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
-  echo "== skin, eye, brow, lash and hair textures (photo projection) + materials"
+  echo "== skin, eye, brow, lash, hair and mouth textures (photo projection, procedural) + materials"
   timeout 1800 "$B" -b --factory-startup -P scripts/build_textures.py 2>&1 | grep -E "seen by a photo|gains|Error|Traceback"
   timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
 fi

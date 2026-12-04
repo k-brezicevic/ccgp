@@ -284,6 +284,7 @@ for _it in range(40):
         else:
             q.x = max(q.x, 3e-4)
         v.co = q
+POLE_SPLIT = 8          # a tiny-face cluster of this many verts or more collapses into two verts, not one
 # some head layouts put a pole of concentric rings on the forehead centre line whose innermost rings shrink to a
 # few mm (tiny folded faces: a notch). Collapse each cluster of tiny faces into one pole vert on the hull.
 _med_a = float(np.median([f.calc_area() for f in hb.faces]))
@@ -300,12 +301,20 @@ while _tf:
     if len(comp) < 3:
         continue
     cv = list({v for f in comp for v in f.verts if v.is_valid})
-    c = sum((v.co for v in cv), Vector()) / len(cv)
-    hit = bvh.find_nearest(c)[0]
-    c = hit if hit is not None else c
-    if any(v.is_boundary and abs(v.co.x) < 1e-6 for v in cv):
-        c = Vector((0.0, c.y, c.z))
-    bmesh.ops.pointmerge(hb, verts=cv, merge_co=c)
+    # into two verts (front and back half along the cluster's long axis): one would be a pole of ~15 edges
+    _c0 = sum((v.co for v in cv), Vector()) / len(cv)
+    _u = np.linalg.svd(np.array([v.co - _c0 for v in cv]))[2][0]
+    _t = np.array([np.dot(v.co - _c0, _u) for v in cv])
+    halves = [[v for v, t in zip(cv, _t) if t < np.median(_t)], [v for v, t in zip(cv, _t) if t >= np.median(_t)]]
+    if len(cv) < POLE_SPLIT or min(len(h) for h in halves) < 2:
+        halves = [cv]
+    for hv in halves:
+        c = sum((v.co for v in hv), Vector()) / len(hv)
+        hit = bvh.find_nearest(c)[0]
+        c = hit if hit is not None else c
+        if any(v.is_boundary and abs(v.co.x) < 1e-6 for v in hv):
+            c = Vector((0.0, c.y, c.z))
+        bmesh.ops.pointmerge(hb, verts=hv, merge_co=c)
     n_pole += 1
 bmesh.ops.dissolve_degenerate(hb, edges=hb.edges[:], dist=2e-4)
 print("head untangle: %d verts in crossing/degenerate faces, %d passes, %d tiny pole clusters collapsed" %

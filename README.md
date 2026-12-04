@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 14,830 / 29,172 | A-pose, symmetric; 14,044 quads, 1,024 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); the low-poly body without self-intersections (a few sub-millimetre crossings remain deep in the ear folds) |
-| `output/female_base.blend` / `.fbx` | 14,830 / 29,172 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 14,830 / 29,172 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets (`eyeBlinkLeft` / `Right`, `jawOpen`, `mouthClose`, `mouthSmileLeft` / `Right`, `mouthUpperUpLeft` / `Right`, `mouthLowerDownLeft` / `Right`) |
+| `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
+| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) and the male expression morph targets |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -22,7 +22,8 @@ The closed mouth is a strip of quads between the upper and the lower lip edge, i
 attribute `mouth_slit`) 1.5 mm behind them (triangles at the corners). On the body, QuadriFlow's star poles (9+ edges,
 from triangle fans: armpits, shoulder join) are reduced: sliver triangles (an angle under 10°) have their shortest
 edge collapsed where no neighbouring face flips, then the stars are thinned by dissolving the spokes between two triangles that leave the
-most square quad (`build_lowpoly.py`, not on the face front or the hands/ears); the shoulder join pairs the rings by
+most square quad (`build_lowpoly.py`, not on the face front or the hands/ears); a cluster of tiny faces on the scalp's
+centre line (concentric rings shrunk to a point) collapses into two poles, not one of 15 edges; the shoulder join pairs the rings by
 azimuth blended with arc length.
 The centre-line profile is fitted to the side close-up to ~1 mm (the nose and the lips, from the nasion to the chin, to
 ~0.5 mm: build_nose.py, build_lips.py; where the lips meet, the front close-up's lip line is kept, 1-2 mm below the
@@ -66,8 +67,36 @@ traced on the bald side close-up (`face_landmarks.json`: antihelix and its crura
 tragus, ear canal): each place stands off the head a fraction of the rim's height there (antihelix 0.8-0.9, scapha
 0.45, fossa 0.42, concha 0.14 down to 0.6 mm at the canal; tragus raised 2.8 mm), smoothed, faded in from the edge of
 the refined part and towards the rim, and never below the skin in front of the ear. Before that, the flap's front wall
-(where it meets the head) is relaxed: the rim's rounding stacked thin faces there. Each sex uses its own photo; in
+(where it meets the head) is relaxed: the rim's rounding stacked thin faces there. Where the relief would fold that
+wall over itself (male, at the notch in front of the lobe), the change of the crossing faces' vertices is evened out
+until nothing crosses. Each sex uses its own photo; in
 `base_shared` `Body_Sex` moves the ears to the female shape.
+
+Mouth: the closed mouth (the strip of quads between the lips) is cut open along its middle row, corner to corner
+(the corners stay joined); the two sides stay 0.2 mm apart, fading to touching at the corners, so the mouth looks
+closed until `jawOpen` opens it. Behind the cut, in the seventh material slot `Mouth` (its own 0-1 UV square, the
+`<sex>_Mouth_BaseColor.png` map): a mouth bag (rings straight back from the cut, then boxy, around the teeth and
+the tongue with 3 mm to spare, kept 1.5 mm inside the skin, as deep as the back teeth / the tongue reach, closed at
+the back), an upper and a lower dental arch (14 teeth each, sizes after average adult dentitions, notched between
+the teeth, gums above / below the crowns; the upper incisors 8.5 mm behind the front of the lips, the lower arch
+behind the upper one with the usual overbite; female x 0.92) and a tongue (a flattened ellipsoid behind the lower
+incisors, narrowed until it clears the teeth). All weighted to the head bone; each sex is placed from its own lips;
+in `base_shared` `Body_Sex` moves the interior with the lips. Point attribute `mouth` (1 bag, 2 / 3 upper / lower
+teeth, 4 tongue, 5 / 6 the cut's upper / lower side).
+
+Expressions: morph targets named after ARKit's blend shapes, in all three files (each sex its own; `base_shared`
+the male deltas, which then act on the female shape too): `eyeBlinkLeft` / `eyeBlinkRight` (both lids turned about
+the eyeball's centre until they meet, 30% of the way up from the lower lid; the lid rims and lashes with them, the
+skin fading out towards the brow and the cheek), `jawOpen` (the lower jaw turned 18 degrees about the jaw joint, in
+front of the tragus and below the ear canal, and slid 2.5 mm forward; the weights a harmonic field between the chin,
+lower teeth and tongue and the fixed upper face. The lips are soft tissue rather than part of the jaw: the lower lip
+lags (80% of the jaw's move in the middle, stretching below it), the upper lip lifts a little, the corners go 30% of
+the way down and are drawn in, so the opening is an oval rather than a hinged slot), `mouthClose` (the lips back
+together with the jaw open, on top of `jawOpen`, as ARKit's), `mouthUpperUpLeft` / `Right` and
+`mouthLowerDownLeft` / `Right` (the upper lip up / the lower lip down on that side, with no jaw movement: lip-only
+openings, also combined with `jawOpen`) and `mouthSmileLeft` / `mouthSmileRight` (the mouth corner up, back and out,
+falling off around it). Left / right
+are the character's own. None of them, alone or combined with `jawOpen`, makes skin, eye or mouth faces cross.
 
 UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
 0-1 square:
@@ -120,7 +149,9 @@ flattening towards the tail; the colour of the photo's brow hair), alpha dithere
 colour, darker), two-sided, alpha dithered. The `Hair` material: `<sex>_Hair_BaseColor.png` (1024 px; alpha = the
 hair coverage from the close-ups, with a ragged hairline; colour = the side close-up's hair, blurred and partly evened
 out, unseen parts the median hair colour, times procedural short strands running down from the crown), alpha
-dithered, roughness 0.6. Skin controls
+dithered, roughness 0.6. The `Mouth` material: `<sex>_Mouth_BaseColor.png` (1024 px, procedural: the bag dark red,
+darker towards the back; ivory crowns with dark gaps between the teeth, pink gums, the back teeth in the shade; a pink
+tongue with a groove), no skin tone, wet (roughness 0.3), a little subsurface scattering. Skin controls
 (object
 custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 
@@ -135,7 +166,7 @@ skull, soles) are smooth fill without detail, and Melanin also darkens the lips 
 with the age / feature phase).
 
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
-(for `base_shared` also tick Import Morph Targets).
+(tick Import Morph Targets for the expressions and `base_shared`'s `Body_Sex`).
 
 `Body_Sex` in UE (`base_shared` only): the `unreal/CCGPTools` plugin has the `CCGP Body Sex` anim node (adds
 weight x joint offset to each bone's local translation, weight = the mesh's `Body_Sex` morph target value) and a
@@ -146,7 +177,7 @@ setup commandlet. With the editor closed:
 ```
 
 It imports `base_shared.fbx` -> `/Game/CCGP/SKM_CCGP_Base` (with the morph target) and `female_base.fbx` ->
-`SKM_CCGP_Female` (existing assets are replaced in place), computes the joint offsets from the two reference
+`SKM_CCGP_Female` (existing assets are replaced in place; material slots the FBX no longer has are removed), computes the joint offsets from the two reference
 skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex -> Output Pose) and sets it as
 `SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
 and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
@@ -161,7 +192,9 @@ parameter. The eyeballs: `T_CCGP_<Sex>_Eye_BaseColor` -> `M_CCGP_Eye` (Clear Coa
 brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity mask from the texture's alpha,
 `Roughness` 0.55) -> `MI_CCGP_Brow` / `MI_CCGP_Female_Brow`; the lashes the same way, two-sided: `M_CCGP_Lash` ->
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
-`MI_CCGP_Female_Hair`.
+`MI_CCGP_Female_Hair`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
+`MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
+`Body_Sex` and the expressions; `SKM_CCGP_Female`: the expressions).
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
@@ -181,7 +214,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> eyes -> brows -> lashes -> hair -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> skin -> renders
 ```
 
 | script | what it does |
@@ -193,7 +226,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `hand_measure.py` | finger layout from `hand_back` |
 | `build_hull.py` | visual-hull target mesh (front+side silhouettes, head from close-ups, profile fit) |
 | `build_lowpoly.py`, `face_build.py`, `hand_build.py` | retopology, face loops, ears, hands, mirror, export |
-| `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
+| `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key); her nostrils take the male's ring layout (affine fit to the skin around them: the fit crumpled them on her smaller nose) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |
@@ -204,11 +237,13 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |
 | `build_lashes.py` | eyelash cards (upper and lower lid), `Lash` material slot (after the brows) |
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
-| `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the textures) |
+| `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
+| `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
+| `build_expressions.py` | expression morph targets `eyeBlinkLeft` / `Right`, `jawOpen`, `mouthClose`, `mouthSmileLeft` / `Right`, `mouthUpperUpLeft` / `Right`, `mouthLowerDownLeft` / `Right` (after the mouth, before the textures) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
-| `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash and hair steps) |
-| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash and hair textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow, lash and hair materials on the three outputs |
+| `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
+| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow, lash, hair and mouth materials on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 
@@ -218,7 +253,7 @@ nostril/eye/mouth proportions in `face_build.py`.
 ## Parameters (Blender extension)
 
 `output/base_shared.blend` / `.fbx` holds the male mesh with the character parameters as shape keys (morph targets
-in UE5). Currently one: `Body_Sex` (0 = male, 1 = female).
+in UE5). Currently one: `Body_Sex` (0 = male, 1 = female). The expression morph targets (above) are shape keys too.
 
 `params/ccgp_params.json` lists the parameters: group, label, range, default and end labels. The **CCGP Character**
 extension (`blender_ext/ccgp_character/`) shows them as grouped sliders in the 3D view sidebar (N panel, "CCGP" tab),

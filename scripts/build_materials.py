@@ -8,7 +8,9 @@ shape key (driver), like the mesh and the joints. The Eye material (the eyeballs
 (<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea). The Brow material (the brow
 cards, build_brows.py) and the Lash material (the lash cards, build_lashes.py; two-sided): the strand maps
 (<sex>_<Brow|Lash>_BaseColor.png, alpha = hair), dithered alpha. The Hair material (the scalp hair shell,
-build_hair.py): the same with the hair map (<sex>_Hair_BaseColor.png, alpha = the hairline).
+build_hair.py): the same with the hair map (<sex>_Hair_BaseColor.png, alpha = the hairline). The Mouth material (the
+mouth bag, teeth and tongue, build_mouth.py): the mouth map (<sex>_Mouth_BaseColor.png), no skin tone, wet (glossy),
+a little subsurface scattering.
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -37,6 +39,8 @@ EYE_ROUGHNESS = 0.35         # eyeball (slot "Eye", build_eyes.py): satin sclera
 EYE_COAT_ROUGHNESS = 0.03
 BROW_ROUGHNESS = 0.55        # brow cards (slot "Brow", build_brows.py)
 HAIR_ROUGHNESS = 0.6         # scalp hair shell (slot "Hair", build_hair.py)
+MOUTH_ROUGHNESS = 0.3        # mouth interior (slot "Mouth", build_mouth.py): wet
+MOUTH_SUBSURFACE = 0.15
 
 
 def tone_group():
@@ -169,6 +173,21 @@ def eye_material(mat, ob, sexes):
     nt.links.new(bsdf.outputs[0], out.inputs[0])
 
 
+def mouth_material(mat, ob, sexes):
+    """mouth bag, teeth, tongue: the mouth map, no skin tone; wet, a little subsurface scattering"""
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
+    nt.links.new(sex_texture(nt, ob, "Mouth", sexes, "BaseColor", 300), bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = MOUTH_ROUGHNESS
+    bsdf.inputs["Subsurface Weight"].default_value = MOUTH_SUBSURFACE
+    bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
+    bsdf.inputs["Subsurface Scale"].default_value = 0.005             # metres
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
+
+
 def hair_material(mat, ob, sexes, set_name, two_sided, roughness=None):
     """brow / lash cards, the scalp hair shell: the hair map's colour and alpha (alpha-tested in UE: masked), skin
     tone not applied"""
@@ -213,6 +232,9 @@ def build(blend, obj_name, sexes):
     mat = ob.material_slots[5].material
     assert mat and mat.name.startswith("Hair"), "slot 5 is %s" % (mat and mat.name)
     hair_material(mat, ob, sexes, "Hair", False, HAIR_ROUGHNESS)
+    mat = ob.material_slots[6].material
+    assert mat and mat.name.startswith("Mouth"), "slot 6 is %s" % (mat and mat.name)
+    mouth_material(mat, ob, sexes)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 

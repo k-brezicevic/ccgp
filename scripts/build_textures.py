@@ -1,6 +1,7 @@
 """Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
 
   blender -b --factory-startup -P scripts/build_textures.py -- [male] [female] [hair]
+  mouth: only the mouth interior's map (procedural)
   hair: only the brow, lash and scalp hair textures (with the photo colour gains of the last full run,
         work/<sex>_tex_gains.json)
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
@@ -19,8 +20,8 @@ The side photos show one side of the body; the other side uses them mirrored. Be
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
 
-Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor.png (sRGB; Eye: procedural, colours from the
-close-up; Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
+Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair|Mouth>_BaseColor.png (sRGB; Eye: procedural, colours from
+the close-up; Mouth: procedural (mouth bag, teeth and gums, tongue); Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
 lashes with alpha, the brow hair colour darkened; Hair: the scalp hair shell, colour and hairline (alpha) projected
 from the close-ups with hair, hair.py).
 Shared topology and UVs: every texture fits every
@@ -551,6 +552,63 @@ def eye_texture(sex, view, gain):
     print(f"{sex} Eye: -> {path}", flush=True)
 
 
+MOUTH_RES = 1024
+MOUTH_COL = dict(bag_front=(0.30, 0.07, 0.07), bag=(0.17, 0.025, 0.03), bag_back=(0.04, 0.006, 0.008),
+                 gum=(0.42, 0.11, 0.11), enamel=(0.60, 0.54, 0.42), cervical=(0.52, 0.42, 0.27),
+                 edge=(0.54, 0.51, 0.45), tongue=(0.42, 0.10, 0.10))   # linear
+MOUTH_GAP = 0.0035      # u: the dark gap between two teeth (half-width)
+
+
+def mouth_texture(sex):
+    """mouth interior (UVs from build_mouth.py): bag [0, .5] x [0, .5] (u around the opening, v depth), tongue
+    [.5, 1] x [0, .5] (u across, the middle at .75; v from the tip), lower teeth [0, 1] x [.5, .75], upper [.75, 1]
+    (u along the arch: tooth boundaries at .5 +- k / 14; v across the band: back gum, crown, edge, crown, front gum).
+    Procedural, the same for both sexes but the noise"""
+    n = MOUTH_RES
+    c = (np.arange(n) + 0.5) / n
+    U, V = np.meshgrid(c, 1 - c)                                   # row 0 = top = v 1
+    K = {k: np.array(v) for k, v in MOUTH_COL.items()}
+    rng = np.random.default_rng(3 if sex == "male" else 5)
+    noise = rng.normal(0, 1, (n // 8, n // 8, 1))
+    noise = upsample2(upsample2(upsample2(noise, (n // 4, n // 4)), (n // 2, n // 2)), (n, n))[..., 0]
+    fine = rng.normal(0, 1, (n, n))
+    out = np.zeros((n, n, 3))
+    # bag
+    d = np.clip(V / 0.5, 0, 1)                                      # 0 at the lips .. 1 at the back
+    bag = (K["bag_front"] * (1 - smooth(0.0, 0.15, d))[..., None] + K["bag"] * smooth(0.0, 0.15, d)[..., None])
+    bag = bag * (1 - smooth(0.3, 1.0, d))[..., None] + K["bag_back"] * smooth(0.3, 1.0, d)[..., None]
+    bag *= (1 + 0.12 * noise)[..., None]
+    m = (U < 0.5) & (V < 0.5)
+    out[m] = bag[m]
+    # tongue
+    a = np.abs(U - 0.75) / 0.25                                     # 0 middle .. 1 the sides
+    t = np.clip(V / 0.5, 0, 1)                                      # 0 tip .. 1 back
+    tg = K["tongue"] * (1 + 0.18 * noise + 0.10 * fine)[..., None]
+    tg *= (1 - 0.35 * np.exp(-(a / 0.05) ** 2) * smooth(0.05, 0.3, t))[..., None]    # the groove
+    tg *= (1 - 0.6 * smooth(0.5, 1.0, t))[..., None]                                 # darker towards the throat
+    tg *= (1 - 0.2 * smooth(0.6, 1.0, a))[..., None]
+    m = (U >= 0.5) & (V < 0.5)
+    out[m] = tg[m]
+    # teeth
+    f = (V % 0.25) / 0.25                                           # across the band
+    crown = (f > 0.28) & (f < 0.72)
+    e = np.abs(f - 0.5) / 0.22                                      # 0 at the edge .. 1 at the gum line
+    en = K["edge"] * (1 - smooth(0.0, 0.2, e))[..., None] + K["enamel"] * smooth(0.0, 0.2, e)[..., None]
+    en = en * (1 - smooth(0.6, 1.0, e))[..., None] + K["cervical"] * smooth(0.6, 1.0, e)[..., None]
+    en *= (1 + 0.03 * noise)[..., None]
+    k = np.abs(U - 0.5) * 14
+    gap = np.exp(-((k - np.round(k)) / 14 / MOUTH_GAP) ** 2) * (np.round(k) > 0)
+    en *= (1 - 0.75 * gap)[..., None]
+    gum = K["gum"] * (1 + 0.08 * noise)[..., None] * (1 - 0.3 * gap)[..., None]
+    te = np.where(crown[..., None], en, gum)
+    te *= (1 - 0.45 * smooth(1.5, 6.5, k))[..., None]               # the back teeth in the shade
+    m = V >= 0.5
+    out[m] = te[m]
+    path = os.path.join(TEX_DIR, f"{sex}_Mouth_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(out, 0, 1)))
+    print(f"{sex} Mouth: -> {path}", flush=True)
+
+
 BROW_W, BROW_H = 1024, 256
 BROW_STRANDS = {"male": 1600, "female": 1150}     # hairs per brow
 BROW_HAIR_LEN = {"male": (0.40, 0.80), "female": (0.30, 0.60)}   # cm
@@ -901,6 +959,7 @@ def build(sex):
         iu.save_rgb(path, lin_to_srgb(out))
         print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
     eye_texture(sex, views[idx["head_front"]], gains["head_front"])
+    mouth_texture(sex)
     json.dump({k: list(map(float, g)) for k, g in gains.items()}, open(os.path.join(C.WORK, f"{sex}_tex_gains.json"), "w"))
     lash_texture(sex, brow_texture(sex, gains["head_front"]))
     hair_texture(sex, m, gains)
@@ -995,6 +1054,9 @@ def preview(sex):
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 sexes = [a for a in ARGS if a in ("male", "female")] or ["male", "female"]
 for sx in sexes:
+    if "mouth" in ARGS:                  # the mouth interior's map only (procedural)
+        mouth_texture(sx)
+        continue
     if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp), with the colour gains of the last full run
         gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}
         lash_texture(sx, brow_texture(sx, gains["head_front"]))

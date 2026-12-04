@@ -20,7 +20,8 @@ edges where it joins the body (so never across those gaps).
  3. fit: alternate projection onto the same part of the target surface (nearest point whose normal agrees with the
     vertex normal) with a Laplacian step that keeps the warped template's local shape (edge layout and density);
     hand and arm verts pinned to their exact target positions; left/right kept symmetric
- 4. untangle crossing or collapsed faces (relax along the surface), stats
+ 4. untangle crossing or collapsed faces (relax along the surface); 5. open folds; 6. round the arm under the armpit;
+ 7. nostrils: the template's ring layout, mapped onto her skin around them; stats
 """
 import sys, os, json, math, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -57,6 +58,7 @@ NORMAL_OK = 0.3                         # projection target accepted if its norm
 RAY_MAX = 0.03                          # m, fallback projection along +-normal reaches this far
 MAX_PAIR = 0.25                         # m, pairs further apart than this are discarded (bad slice)
 UNTANGLE_PASSES, UNTANGLE_PROJ = 60, 40  # untangle passes in all / with projection onto the surface
+NOS_R, NOS_CTL = (1.6, 2.6), 0.8         # x the nostril radius: template layout inside, blended out to; control ring
 MIN_AREA = 0.05                         # faces below this x their template area (scaled) count as collapsed
 PART_BLEND = 3                          # edge rings over which a part's warp blends into the body's at the join
 BODY, ARM, EAR = 0, 1, 2
@@ -805,6 +807,32 @@ for n_pit in range(PIT_PASSES):
         P = P_old
         break
 print("armpit round-off: %d arm verts, %d passes" % ((w_pit > 0).sum(), n_pit + 1), flush=True)
+
+# ------------------------------------------------------------------ 7. nostrils from the template's layout
+# Her nose is smaller: the fit squeezes the template's nostril rings into crumpled stars (ragged dark openings).
+# Around each nostril (template nostril verts: radius r0 about their centre) her verts take the template's layout,
+# mapped by the affine fit of template -> her positions on a ring of verts just outside (NOS_R[1]..+NOS_CTL x r0),
+# blended in from NOS_R[1] to NOS_R[0] x r0; undone if faces would cross.
+if "nostril" in tpl_ob.data.attributes:
+    _nos = np.array([d.value for d in tpl_ob.data.attributes["nostril"].data]) > 0
+    P_old, n_nos = P.copy(), 0
+    for _s in (1, -1):
+        _sel = _nos & (np.sign(Vm[:, 0]) == _s)
+        _c = Vm[_sel].mean(0)
+        _r0 = np.linalg.norm(Vm[_sel] - _c, axis=1).max()
+        _d = np.linalg.norm(Vm - _c, axis=1) / _r0
+        _ctl = (_d > NOS_R[1]) & (_d < NOS_R[1] + NOS_CTL)
+        _A = np.linalg.lstsq(np.c_[Vm[_ctl], np.ones(_ctl.sum())], P[_ctl], rcond=None)[0]
+        _t = np.clip((NOS_R[1] - _d) / (NOS_R[1] - NOS_R[0]), 0, 1)
+        _w = (_t * _t * (3 - 2 * _t))[:, None]
+        P = P * (1 - _w) + (np.c_[Vm, np.ones(n)] @ _A) * _w
+        n_nos += int((_w > 0).sum())
+    P = symmetrize(P)
+    if crossing(P):
+        P = P_old
+        print("nostrils: template layout makes faces cross - kept the fit", flush=True)
+    else:
+        print("nostrils: %d verts from the template's layout" % n_nos, flush=True)
 
 # ------------------------------------------------------------------ stats
 bvh_r = BVHTree.FromPolygons([tuple(v) for v in P], Fm)

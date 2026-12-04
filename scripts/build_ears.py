@@ -66,6 +66,10 @@ SMOOTH = 6              # rounds of smoothing the change
 WALL_SECTOR = 80.0      # deg from the front, WALL_R x the outline and out: the flap's front wall (between the rim and
 WALL_R = 0.75           # the head: the rim's bevel stacked thin faces there, folded at the notch) ...
 WALL_RELAX = 12         # ... relaxed this many rounds (its root on the head fixed), once
+UNTANGLE = 40           # passes at most: where the relief folds the steep front wall over itself (sheets stacked in
+UNTANGLE_PULL = 0.3     # y / z take different changes: the ring fade, the smoothing along the mesh), the change of
+                        # each crossing pair's vertices is pulled this much towards their mean (the positions before
+                        # the fit do not cross; spreading it wider stood out as a bump at the notch)
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 
@@ -278,7 +282,7 @@ def relief(bm, sex, x0):
     # deepened concha would sink under it (only hits on this side, near: under the ear itself is no head surface)
     head = [f for f in bm.faces if f.material_index in (0, 1) and not f[auf]]
     hb = BVHTree.FromPolygons([v.co for v in bm.verts], [[v.index for v in f.verts] for f in head])
-    out, n_clamped = {}, 0
+    out, lims, n_clamped = {}, {}, 0
     for v in M:
         w = (FADE_RINGS + (1.0,))[min(ring[v], 2)] if v in ring else 1.0
         w *= float(smooth_step(E.z_lobe, E.z_lobe + LOBE_GAP, v.co.z * 100))
@@ -288,10 +292,50 @@ def relief(bm, sex, x0):
         hit = hb.ray_cast(Vector((s * 0.3, v.co.y, v.co.z)), Vector((-s, 0, 0)))
         if hit[0] is not None and hit[0].x * s > 0 and abs(abs(hit[0].x) * 100 - a0) < 1.5:
             lim = min(a0, abs(hit[0].x) * 100 + FLOOR)
+            lims[v] = lim
             if a1 < lim:
                 a1, n_clamped = lim, n_clamped + 1
         out[v.index] = s * (a1 - a0)
-    return out, len(M), len(root), n_clamped
+    n_x, n_fix = untangle(bm, out, x0, lims)
+    return out, len(M), len(root), n_clamped, n_x, n_fix
+
+
+def crossings(bm, out, x0):
+    """the ear's skin faces that cross another (no shared vertex) with the change out applied -> the vertices of
+    each crossing pair"""
+    auf = bm.faces.layers.int["auricle_face"]
+    co = [Vector((x0[v.index] + out[v.index] / 100, v.co.y, v.co.z)) if v.index in out else v.co.copy()
+          for v in bm.verts]
+    faces = [f for f in bm.faces if f.material_index in (0, 1) and (f[auf] or any(v.index in out for v in f.verts))]
+    bvh = BVHTree.FromPolygons(co, [[v.index for v in f.verts] for f in faces])
+    return [set(faces[a].verts) | set(faces[b].verts) for a, b in bvh.overlap(bvh)
+            if a < b and not set(faces[a].verts) & set(faces[b].verts)]
+
+
+def untangle(bm, out, x0, lims):
+    """where the relief folds the ear over itself, pull the change of each crossing pair's vertices towards their
+    mean (in place; kept above the head: lims) -> (vertices on crossing faces before, passes)"""
+    n0 = len(set().union(*crossings(bm, out, x0)))
+    for k in range(UNTANGLE):
+        pairs = crossings(bm, out, x0)
+        if not pairs:
+            return n0, k
+        corr = {}
+        for P in pairs:
+            P = [v for v in P if v.index in out]
+            m = float(np.mean([out[v.index] for v in P]))
+            for v in P:
+                corr.setdefault(v, []).append(UNTANGLE_PULL * (m - out[v.index]))
+        for v, c in corr.items():
+            s = 1.0 if v.co.x > 0 else -1.0
+            o = out[v.index] + float(np.mean(c))
+            if v in lims:
+                a0 = abs(x0[v.index]) * 100
+                o = s * max(a0 + s * o, lims[v]) - s * a0
+            out[v.index] = o
+    print("  untangle: %d ear vertices still on crossing faces" % len(set().union(*crossings(bm, out, x0))),
+          flush=True)
+    return n0, UNTANGLE
 
 
 def build(blend, obj_name, sexes):
@@ -343,12 +387,13 @@ def build(blend, obj_name, sexes):
     lx0 = bm.verts.layers.float["ear_x0"]
     x0 = np.array([v[lx0] for v in bm.verts])
     if not shared:
-        d, n_m, n_root, n_cl = relief(bm, sexes[0], x0)
+        d, n_m, n_root, n_cl, n_x, n_fix = relief(bm, sexes[0], x0)
         FINAL[sexes[0]] = d
         for i, dx in d.items():
             bm.verts[i].co.x = x0[i] + dx / 100
-        info += "relief on %d verts (head surface from %d root verts; %d kept above the head), moved up to %.2f mm" % (
-            n_m, n_root, n_cl, 10 * max(abs(x) for x in d.values()))
+        info += ("relief on %d verts (head surface from %d root verts; %d kept above the head; %d verts on folded "
+                 "faces, %d untangle passes), moved up to %.2f mm") % (
+            n_m, n_root, n_cl, n_x, n_fix, 10 * max(abs(x) for x in d.values()))
     else:
         sh = bm.verts.layers.shape
         lx0f = bm.verts.layers.float["ear_x0f"]

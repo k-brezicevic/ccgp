@@ -5,6 +5,7 @@
 #include "AnimGraphNode_Root.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "AssetImportTask.h"
 #include "AssetToolsModule.h"
@@ -32,6 +33,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "Rendering/SkeletalMeshLODModel.h"
+#include "Rendering/SkeletalMeshModel.h"
 #include "SkinnedAssetCompiler.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CCGPSetupCommandlet)
@@ -312,6 +315,27 @@ UMaterial* HairMaterial(const FString& Name, const TCHAR* Prefix, bool bTwoSided
 	return Finish(M, bOk);
 }
 
+/**
+ * M_CCGP_Mouth (the mouth bag, teeth and tongue, scripts/build_mouth.py): lerp(Mouth_Male, Mouth_Female, BodySex), no
+ * skin tone; wet (low Roughness), as the Blender material.
+ */
+UMaterial* MouthMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+{
+	UMaterial* M = NewMaterial(TEXT("M_CCGP_Mouth"), MSM_DefaultLit);
+	if (!M)
+	{
+		return nullptr;
+	}
+	bool bOk = false;
+	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("Mouth"), DefaultMale, DefaultFemale, bOk);
+	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.3f, -1, 550);
+	UMaterialExpressionScalarParameter* Specular = Scalar(M, TEXT("Specular"), 0.4f, -1, 650);
+	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialProperty(Lerp, TEXT(""), MP_BaseColor) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Specular, TEXT(""), MP_Specular);
+	return Finish(M, bOk);
+}
+
 /** instance of Parent with <Prefix>_Male / <Prefix>_Female set */
 UMaterialInstanceConstant* SexInstance(UMaterial* Parent, const FString& Name, const TCHAR* Prefix, UTexture2D* Male,
 	UTexture2D* Female)
@@ -335,10 +359,90 @@ UMaterialInstanceConstant* SexInstance(UMaterial* Parent, const FString& Name, c
 	return MI;
 }
 
-/** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye, "Brow..." -> Brow, "Lash..." -> Lash, "Hair..." -> Hair */
-void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body, UMaterialInterface* Eye,
-	UMaterialInterface* Brow, UMaterialInterface* Lash, UMaterialInterface* Hair)
+/** A reimport keeps the asset's material slots that the FBX no longer has (an old "Ear" slot): drop the slots no
+ *  section of any LOD uses and remap the section and LOD material indices. */
+void RemoveUnusedSlots(USkeletalMesh* Mesh)
 {
+	FSkeletalMeshModel* Model = Mesh->GetImportedModel();
+	TArray<FSkeletalMaterial>& Materials = Mesh->GetMaterials();
+	TArray<bool> Used;
+	Used.Init(false, Materials.Num());
+	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
+	{
+		const FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(L);
+		for (int32 S = 0; S < Model->LODModels[L].Sections.Num(); ++S)
+		{
+			int32 I = Model->LODModels[L].Sections[S].MaterialIndex;
+			if (Info && Info->LODMaterialMap.IsValidIndex(S) && Info->LODMaterialMap[S] != INDEX_NONE)
+			{
+				I = Info->LODMaterialMap[S];
+			}
+			if (Used.IsValidIndex(I))
+			{
+				Used[I] = true;
+			}
+		}
+	}
+	TArray<int32> Remap;
+	TArray<FSkeletalMaterial> Kept;
+	for (int32 I = 0; I < Materials.Num(); ++I)
+	{
+		Remap.Add(Used[I] ? Kept.Num() : INDEX_NONE);
+		if (Used[I])
+		{
+			Kept.Add(Materials[I]);
+		}
+		else
+		{
+			UE_LOG(LogCCGP, Display, TEXT("%s: removing unused material slot %s"), *Mesh->GetName(),
+				*Materials[I].MaterialSlotName.ToString());
+		}
+	}
+	if (Kept.Num() == Materials.Num())
+	{
+		return;
+	}
+	Mesh->Modify();
+	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
+	{
+		for (FSkelMeshSection& Section : Model->LODModels[L].Sections)
+		{
+			if (Remap.IsValidIndex(Section.MaterialIndex) && Remap[Section.MaterialIndex] != INDEX_NONE)
+			{
+				Section.MaterialIndex = (uint16)Remap[Section.MaterialIndex];
+			}
+		}
+		if (FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(L))
+		{
+			for (int32& I : Info->LODMaterialMap)
+			{
+				if (Remap.IsValidIndex(I))
+				{
+					I = Remap[I];
+				}
+			}
+		}
+	}
+	Materials = Kept;
+	Mesh->PostEditChange();
+	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
+	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
+	{
+		for (const FSkelMeshSection& Section : Model->LODModels[L].Sections)
+		{
+			UE_LOG(LogCCGP, Display, TEXT("%s: LOD %d section -> slot %s"), *Mesh->GetName(), L,
+				Mesh->GetMaterials().IsValidIndex(Section.MaterialIndex)
+					? *Mesh->GetMaterials()[Section.MaterialIndex].MaterialSlotName.ToString() : TEXT("?"));
+		}
+	}
+}
+
+/** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye, "Brow..." -> Brow, "Lash..." -> Lash, "Hair..." -> Hair,
+ * "Mouth..." -> Mouth */
+void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body, UMaterialInterface* Eye,
+	UMaterialInterface* Brow, UMaterialInterface* Lash, UMaterialInterface* Hair, UMaterialInterface* Mouth)
+{
+	RemoveUnusedSlots(Mesh);
 	Mesh->Modify();
 	for (FSkeletalMaterial& Slot : Mesh->GetMaterials())
 	{
@@ -366,6 +470,10 @@ void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInt
 		else if (S.StartsWith(TEXT("Hair")))
 		{
 			Slot.MaterialInterface = Hair;
+		}
+		else if (S.StartsWith(TEXT("Mouth")))
+		{
+			Slot.MaterialInterface = Mouth;
 		}
 		else
 		{
@@ -543,19 +651,20 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	USkeletalMesh* Base = ImportMesh(OutputDir / TEXT("base_shared.fbx"), TEXT("SKM_CCGP_Base"), Skeleton, true);
-	USkeletalMesh* Female = ImportMesh(OutputDir / TEXT("female_base.fbx"), TEXT("SKM_CCGP_Female"), Skeleton, false);
+	USkeletalMesh* Female = ImportMesh(OutputDir / TEXT("female_base.fbx"), TEXT("SKM_CCGP_Female"), Skeleton, true);
 	if (!Base || !Female)
 	{
 		return 1;
 	}
 	// skin: T_CCGP_<Sex>_<Set>_BaseColor -> M_CCGP_Skin (Head, Body) / M_CCGP_Eye / M_CCGP_Brow / M_CCGP_Lash /
-	// M_CCGP_Hair ->
+	// M_CCGP_Hair / M_CCGP_Mouth ->
 	// MI_CCGP_<Set> (male + female maps, blended by BodySex) on SKM_CCGP_Base, MI_CCGP_Female_<Set> (female maps
 	// only) on SKM_CCGP_Female
 	TArray<UPackage*> Packages;
 	TMap<FString, UTexture2D*> Tex;
-	const int32 NumSets = 6;
-	const TCHAR* Sets[NumSets] = {TEXT("Head"), TEXT("Body"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair")};
+	const int32 NumSets = 7;
+	const TCHAR* Sets[NumSets] = {TEXT("Head"), TEXT("Body"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair"),
+		TEXT("Mouth")};
 	for (const TCHAR* Sex : {TEXT("Male"), TEXT("Female")})
 	{
 		for (const TCHAR* Set : Sets)
@@ -575,7 +684,8 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	UMaterial* BrowM = HairMaterial(TEXT("M_CCGP_Brow"), TEXT("Brow"), false, 0.55f, Tex[TEXT("MaleBrow")], Tex[TEXT("FemaleBrow")]);
 	UMaterial* LashM = HairMaterial(TEXT("M_CCGP_Lash"), TEXT("Lash"), true, 0.55f, Tex[TEXT("MaleLash")], Tex[TEXT("FemaleLash")]);
 	UMaterial* HairM = HairMaterial(TEXT("M_CCGP_Hair"), TEXT("Hair"), false, 0.6f, Tex[TEXT("MaleHair")], Tex[TEXT("FemaleHair")]);
-	if (!Skin || !EyeM || !BrowM || !LashM || !HairM)
+	UMaterial* MouthM = MouthMaterial(Tex[TEXT("MaleMouth")], Tex[TEXT("FemaleMouth")]);
+	if (!Skin || !EyeM || !BrowM || !LashM || !HairM || !MouthM)
 	{
 		return 1;
 	}
@@ -584,8 +694,10 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	Packages.Add(BrowM->GetPackage());
 	Packages.Add(LashM->GetPackage());
 	Packages.Add(HairM->GetPackage());
-	UMaterial* Parents[NumSets] = {Skin, Skin, EyeM, BrowM, LashM, HairM};
-	const TCHAR* Prefixes[NumSets] = {TEXT("BaseColor"), TEXT("BaseColor"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair")};
+	Packages.Add(MouthM->GetPackage());
+	UMaterial* Parents[NumSets] = {Skin, Skin, EyeM, BrowM, LashM, HairM, MouthM};
+	const TCHAR* Prefixes[NumSets] = {TEXT("BaseColor"), TEXT("BaseColor"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair"),
+		TEXT("Mouth")};
 	UMaterialInstanceConstant* MI[2 * NumSets];
 	for (int32 k = 0; k < NumSets; ++k)
 	{
@@ -602,9 +714,18 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		Packages.Add(I->GetPackage());
 	}
-	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4], MI[5]);
-	AssignMaterials(Female, MI[6], MI[7], MI[8], MI[9], MI[10], MI[11]);
-	UE_LOG(LogCCGP, Display, TEXT("skin: 12 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, M_CCGP_Hair, MI_CCGP_Head/Body/Eye/Brow/Lash/Hair (Base), MI_CCGP_Female_* (Female)"));
+	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4], MI[5], MI[6]);
+	AssignMaterials(Female, MI[7], MI[8], MI[9], MI[10], MI[11], MI[12], MI[13]);
+	UE_LOG(LogCCGP, Display, TEXT("skin: 14 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, M_CCGP_Hair, M_CCGP_Mouth, MI_CCGP_Head/Body/Eye/Brow/Lash/Hair/Mouth (Base), MI_CCGP_Female_* (Female)"));
+	for (USkeletalMesh* Mesh : {Base, Female})
+	{
+		TArray<FString> Morphs;
+		for (UMorphTarget* T : Mesh->GetMorphTargets())
+		{
+			Morphs.Add(T->GetName());
+		}
+		UE_LOG(LogCCGP, Display, TEXT("%s morph targets: %s"), *Mesh->GetName(), *FString::Join(Morphs, TEXT(", ")));
+	}
 
 	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, JointOffsets(Base, Female));
 	if (!ABP)
