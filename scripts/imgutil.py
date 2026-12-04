@@ -32,14 +32,16 @@ def downscale(a, f):
     return a.reshape(h2, f, w2, f, *a.shape[2:]).mean(axis=(1, 3))
 
 
-def save_rgb(path, arr):
-    """arr: (H, W, 3) or (H, W) float 0..1, row 0 = top."""
+def save_rgb(path, arr, alpha=None):
+    """arr: (H, W, 3) or (H, W) float 0..1, row 0 = top; alpha: (H, W) 0..1 (RGBA PNG) or None (opaque)"""
     if arr.ndim == 2:
         arr = np.repeat(arr[:, :, None], 3, axis=2)
     h, w = arr.shape[:2]
     img = bpy.data.images.new("tmp_save", w, h, alpha=True)
     rgba = np.ones((h, w, 4), dtype=np.float32)
     rgba[:, :, :3] = arr[::-1]
+    if alpha is not None:
+        rgba[:, :, 3] = alpha[::-1]
     img.pixels.foreach_set(rgba.ravel())
     img.filepath_raw = path
     img.file_format = "PNG"

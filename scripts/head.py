@@ -236,7 +236,7 @@ def head_model(sex, lm):
                ear_y=float(ear_y), side_lm=lc, body_side_lm=lb,
                side_map=dict(top=tcs, off=float(off_px), yc=float(yc_body), flipped=bool(_flip),
                              W=int(ms.shape[1]), Hpx=int(ms.shape[0])),
-               front_map=dict(top=tcf, cx=float(cxf), W=int(mf.shape[1]), Hpx=int(mf.shape[0])))
+               front_map=dict(top=float(tcf), cx=float(cxf), W=int(mf.shape[1]), Hpx=int(mf.shape[0]), H=float(H)))
     # ---- world-space face landmarks (cm) from face_landmarks.json
     face = None
     if FL:

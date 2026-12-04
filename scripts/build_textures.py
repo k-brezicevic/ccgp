@@ -1,6 +1,7 @@
 """Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
 
-  blender -b --factory-startup -P scripts/build_textures.py -- [male] [female]
+  blender -b --factory-startup -P scripts/build_textures.py -- [male] [female] [brows]
+  brows: only the brow textures (with the photo colour gains of the last full run, work/<sex>_tex_gains.json)
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
        work/renders/<sex>_tex_*.png)
 
@@ -15,7 +16,8 @@ The side photos show one side of the body; the other side uses them mirrored. Be
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
 
-Output: output/textures/<sex>_<Head|Body|Eye>_BaseColor.png (sRGB; Eye: procedural, colours from the close-up).
+Output: output/textures/<sex>_<Head|Body|Eye|Brow>_BaseColor.png (sRGB; Eye: procedural, colours from the
+close-up; Brow: procedural hair strands with alpha, shape / density / colour from the close-up).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
@@ -28,6 +30,7 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
+import brow as BR  # noqa: E402
 import common as C  # noqa: E402
 import head as HEAD  # noqa: E402
 import imgutil as iu  # noqa: E402
@@ -517,12 +520,101 @@ def eye_texture(sex, view, gain):
     print(f"{sex} Eye: -> {path}", flush=True)
 
 
+BROW_W, BROW_H = 1024, 256
+BROW_STRANDS = {"male": 1600, "female": 1150}     # hairs per brow
+BROW_HAIR_LEN = {"male": (0.40, 0.80), "female": (0.30, 0.60)}   # cm
+BROW_HAIR_W = {"male": 1.2, "female": 0.9}      # strand weight (thickness)
+# hair direction (deg from the brow axis towards the tail, + = up) along the brow, from its head to its tail
+BROW_DIR = ((0.0, 0.12, 0.3, 0.7, 1.0), (75.0, 55.0, 25.0, 12.0, 0.0))
+
+
+def brow_texture(sex, gain):
+    """brow card colour + alpha (UVs: brow.py's card (u, v)). Procedural hair strands: density from the darkness of
+    the bald front close-up over the card (both brows, mirrored), direction by the usual growth pattern (upright at
+    the head, flattening towards the tail; lower hairs angled up, upper ones down), colour of the photo's brow hair"""
+    b = BR.detect(sex)
+    cd = BR.card(b)
+    v = 1 - (np.arange(BROW_H) + 0.5) / BROW_H                          # row 0 = top of the image = v 1
+    u = (np.arange(BROW_W) + 0.5) / BROW_W
+    U, V = np.meshgrid(u, v)
+    xz = BR.card_point(cd, U, V)
+    lum_s, col_l = [], []
+    lum_img = b["photo"] @ np.array([0.30, 0.59, 0.11])
+    lin = srgb_to_lin(b["photo"]) * gain
+    for side in (1, -1):
+        c, r = BR.to_px(b, xz, side)
+        c = np.clip(np.round(c).astype(int), 0, lin.shape[1] - 1)
+        r = np.clip(np.round(r).astype(int), 0, lin.shape[0] - 1)
+        lum_s.append(lum_img[r, c])
+        col_l.append(lin[r, c])
+    lum, col = np.mean(lum_s, 0), np.mean(col_l, 0)
+    ref = np.percentile(lum, 90, axis=0)[None, :]                       # skin, per column
+    dark = np.percentile(lum, 3)
+    dens = np.clip((BR.DARK * ref - lum) / np.maximum(BR.DARK * ref - dark, 1e-3), 0, 1)
+    dens = iu.box_blur(dens, 3)
+    core = dens > 0.6                                                    # the hair itself: the darkest brow pixels
+    lc = lum[core]                                                       # (the rest is hair mixed with skin)
+    hair = np.median(col[core][lc <= np.percentile(lc, 15)], 0)
+    rng = np.random.default_rng(3 if sex == "male" else 5)
+    L = cd["length"]
+    half = lambda uu: np.interp(uu, cd["u"], cd["half"])
+    u0, u1 = cd["u"][0], cd["u"][-1]
+    seeds = []
+    while len(seeds) < BROW_STRANDS[sex]:
+        su, sv = rng.uniform(0, 1, 4096), rng.uniform(0, 1, 4096)
+        d = dens[np.clip(((1 - sv) * BROW_H).astype(int), 0, BROW_H - 1), np.clip((su * BROW_W).astype(int), 0, BROW_W - 1)]
+        keep = rng.uniform(0, 1, 4096) < d
+        seeds += list(zip(su[keep], sv[keep]))
+    seeds = np.array(seeds[:BROW_STRANDS[sex]])
+    n = len(seeds)
+    ub = np.clip((seeds[:, 0] - u0) / (u1 - u0), 0, 1)
+    vrel = (seeds[:, 1] - 0.5) * 2 * BR.CARD_WIDEN
+    th = np.radians(np.interp(ub, *BROW_DIR) - 20 * np.clip(vrel, -1, 1) + rng.normal(0, 8, n))
+    bend = np.radians(rng.uniform(10, 25, n))                           # curving towards the tail / down
+    ln = rng.uniform(*BROW_HAIR_LEN[sex], n)
+    shade = rng.uniform(0.6, 1.25, n)
+    a0 = seeds[:, 0] * L
+    d0 = (seeds[:, 1] - 0.5) * 2 * half(seeds[:, 0])
+    px = L / BROW_W                                                      # cm per texel along
+    steps = 2 * int(np.ceil(BROW_HAIR_LEN[sex][1] / px))                 # half-texel steps
+    t = np.linspace(0, 1, steps)[None, :]
+    ang = th[:, None] - bend[:, None] * t
+    ds = (ln / steps)[:, None]
+    da, dd = np.cumsum(np.cos(ang) * ds, 1), np.cumsum(np.sin(ang) * ds, 1)
+    A = a0[:, None] + da - da[:, -1:] / 2                               # the seed is the strand's middle
+    D = d0[:, None] + dd - dd[:, -1:] / 2
+    uu = A / L
+    vv = D / (2 * half(np.clip(uu, 0, 1))) + 0.5
+    x = uu * BROW_W - 0.5
+    y = (1 - vv) * BROW_H - 0.5
+    wgt = BROW_HAIR_W[sex] * 0.5 * (1 - 0.7 * t) * np.ones((n, 1))      # tapering to the tip
+    cs = hair[None, None, :] * shade[:, None, None] * (1 + 0.4 * t)[..., None]   # lighter tips
+    x, y, wgt, cs = x.ravel(), y.ravel(), wgt.ravel(), cs.reshape(-1, 3)
+    acc = np.zeros((BROW_H, BROW_W))
+    csum = np.zeros((BROW_H, BROW_W, 3))
+    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+    fx, fy = x - x0, y - y0
+    for ox, oy, w in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+        xi, yi = x0 + ox, y0 + oy
+        ok = (xi >= 0) & (xi < BROW_W) & (yi >= 0) & (yi < BROW_H)
+        np.add.at(acc, (yi[ok], xi[ok]), (w * wgt)[ok])
+        np.add.at(csum, (yi[ok], xi[ok]), (w * wgt)[ok, None] * cs[ok])
+    alpha = 1 - np.exp(-1.6 * acc)
+    edge = smooth(0, 0.03, V) * smooth(1, 0.97, V) * smooth(0, 0.01, U) * smooth(1, 0.99, U)
+    alpha *= edge
+    rgb = np.where(acc[..., None] > 1e-4, csum / np.maximum(acc, 1e-6)[..., None], hair[None, None, :])
+    path = os.path.join(TEX_DIR, f"{sex}_Brow_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
+    print("%s Brow: %d hairs, colour (linear) %s, %.0f%% covered -> %s" % (
+        sex, n, np.round(hair, 3), 100 * (alpha > 0.5).mean(), path), flush=True)
+
+
 def build(sex):
     m = load_mesh(sex)
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
     views = views_for(sex, z_neck)
     for v in views:
-        v.build_zbuffer(m)
+        v.build_zbuffer(m, m["tris"][m["mat"] < len(SETS)])     # the skin (not the eyeballs, brow cards)
         if v.name == "side" and m["arm"].any():
             print(f"   {v.name}: arm mask {100 * (v.build_arm_mask(m) > 0.5).mean():.1f}% of the photo", flush=True)
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
@@ -590,6 +682,8 @@ def build(sex):
         iu.save_rgb(path, lin_to_srgb(out))
         print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
     eye_texture(sex, views[idx["head_front"]], gains["head_front"])
+    json.dump({k: list(map(float, g)) for k, g in gains.items()}, open(os.path.join(C.WORK, f"{sex}_tex_gains.json"), "w"))
+    brow_texture(sex, gains["head_front"])
 
 
 def preview(sex):
@@ -678,9 +772,12 @@ def preview(sex):
     print("preview:", os.path.join(out_dir, f"{sex}_tex_body.png"), os.path.join(out_dir, f"{sex}_tex_head.png"), flush=True)
 
 
-sexes = [a for a in (sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []) if a in ("male", "female")] \
-    or ["male", "female"]
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+sexes = [a for a in ARGS if a in ("male", "female")] or ["male", "female"]
 for sx in sexes:
+    if "brows" in ARGS:                  # brow textures only, with the photo colour gains of the last full run
+        brow_texture(sx, np.array(json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json")))["head_front"]))
+        continue
     build(sx)
     if PREVIEW:
         preview(sx)

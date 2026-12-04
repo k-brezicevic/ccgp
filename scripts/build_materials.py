@@ -5,7 +5,8 @@
 The Head and Body materials: the photo colour map (output/textures/<sex>_<set>_BaseColor.png) -> skin tone ->
 Principled BSDF with subsurface scattering. In base_shared the male and female maps are blended by the Body_Sex
 shape key (driver), like the mesh and the joints. The Eye material (the eyeballs, build_eyes.py): the eye map
-(<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea).
+(<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea). The Brow material (the brow
+cards, build_brows.py): the strand map (<sex>_Brow_BaseColor.png, alpha = hair), dithered alpha.
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -32,6 +33,7 @@ GROUP = "CCGP Skin Tone"
 SUBSURFACE = 0.2
 EYE_ROUGHNESS = 0.35         # eyeball (slot "Eye", build_eyes.py): satin sclera / iris under a glossy coat
 EYE_COAT_ROUGHNESS = 0.03
+BROW_ROUGHNESS = 0.55        # brow cards (slot "Brow", build_brows.py)
 
 
 def tone_group():
@@ -90,8 +92,19 @@ def image(path):
     return im
 
 
-def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True):
-    """the per-sex <sex>_<set>_<kind>.png maps; in base_shared blended by the Body_Sex shape key -> socket"""
+def body_sex_driver(socket, ob):
+    fc = socket.driver_add("default_value")
+    v = fc.driver.variables.new()
+    v.name = "s"
+    v.targets[0].id_type = "KEY"
+    v.targets[0].id = ob.data.shape_keys
+    v.targets[0].data_path = 'key_blocks["Body_Sex"].value'
+    fc.driver.expression = "s"
+
+
+def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True, alpha=False):
+    """the per-sex <sex>_<set>_<kind>.png maps; in base_shared blended by the Body_Sex shape key -> colour socket
+    (alpha: -> (colour, alpha) sockets)"""
     texs = []
     for i, sx in enumerate(sexes):
         t = nt.nodes.new("ShaderNodeTexImage")
@@ -102,18 +115,18 @@ def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True):
         t.label = f"{sx} {set_name} {kind}"
         texs.append(t)
     if len(texs) == 1:
-        return texs[0].outputs["Color"]
+        return (texs[0].outputs["Color"], texs[0].outputs["Alpha"]) if alpha else texs[0].outputs["Color"]
     mix = nt.nodes.new("ShaderNodeMix"); mix.data_type = "RGBA"; mix.location = (-600, y)
     nt.links.new(texs[0].outputs["Color"], mix.inputs[6])
     nt.links.new(texs[1].outputs["Color"], mix.inputs[7])
-    fc = mix.inputs[0].driver_add("default_value")
-    v = fc.driver.variables.new()
-    v.name = "s"
-    v.targets[0].id_type = "KEY"
-    v.targets[0].id = ob.data.shape_keys
-    v.targets[0].data_path = 'key_blocks["Body_Sex"].value'
-    fc.driver.expression = "s"
-    return mix.outputs[2]
+    body_sex_driver(mix.inputs[0], ob)
+    if not alpha:
+        return mix.outputs[2]
+    mixa = nt.nodes.new("ShaderNodeMix"); mixa.data_type = "FLOAT"; mixa.location = (-600, y - 250)
+    nt.links.new(texs[0].outputs["Alpha"], mixa.inputs[2])
+    nt.links.new(texs[1].outputs["Alpha"], mixa.inputs[3])
+    body_sex_driver(mixa.inputs[0], ob)
+    return mix.outputs[2], mixa.outputs[0]
 
 
 def skin_material(mat, ob, set_name, sexes):
@@ -153,6 +166,23 @@ def eye_material(mat, ob, sexes):
     nt.links.new(bsdf.outputs[0], out.inputs[0])
 
 
+def brow_material(mat, ob, sexes):
+    """brow cards: the strand map's colour and alpha (alpha-tested in UE: masked), skin tone not applied (hair)"""
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
+    col, alpha = sex_texture(nt, ob, "Brow", sexes, "BaseColor", 300, alpha=True)
+    nt.links.new(col, bsdf.inputs["Base Color"])
+    nt.links.new(alpha, bsdf.inputs["Alpha"])
+    bsdf.inputs["Roughness"].default_value = BROW_ROUGHNESS
+    bsdf.inputs["Specular IOR Level"].default_value = 0.3
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
+    mat.surface_render_method = "DITHERED"
+    mat.use_backface_culling = True
+
+
 def build(blend, obj_name, sexes):
     path = os.path.join(C.OUTPUT, blend + ".blend")
     bpy.ops.wm.open_mainfile(filepath=path)
@@ -170,6 +200,9 @@ def build(blend, obj_name, sexes):
     mat = ob.material_slots[2].material
     assert mat and mat.name.startswith("Eye"), "slot 2 is %s" % (mat and mat.name)
     eye_material(mat, ob, sexes)
+    mat = ob.material_slots[3].material
+    assert mat and mat.name.startswith("Brow"), "slot 3 is %s" % (mat and mat.name)
+    brow_material(mat, ob, sexes)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 
