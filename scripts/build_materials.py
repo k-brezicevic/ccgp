@@ -6,7 +6,8 @@ The Head and Body materials: the photo colour map (output/textures/<sex>_<set>_B
 Principled BSDF with subsurface scattering. In base_shared the male and female maps are blended by the Body_Sex
 shape key (driver), like the mesh and the joints. The Eye material (the eyeballs, build_eyes.py): the eye map
 (<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea). The Brow material (the brow
-cards, build_brows.py): the strand map (<sex>_Brow_BaseColor.png, alpha = hair), dithered alpha.
+cards, build_brows.py) and the Lash material (the lash cards, build_lashes.py; two-sided): the strand maps
+(<sex>_<Brow|Lash>_BaseColor.png, alpha = hair), dithered alpha.
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -166,21 +167,21 @@ def eye_material(mat, ob, sexes):
     nt.links.new(bsdf.outputs[0], out.inputs[0])
 
 
-def brow_material(mat, ob, sexes):
-    """brow cards: the strand map's colour and alpha (alpha-tested in UE: masked), skin tone not applied (hair)"""
+def hair_material(mat, ob, sexes, set_name, two_sided):
+    """brow / lash cards: the strand map's colour and alpha (alpha-tested in UE: masked), skin tone not applied"""
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
-    col, alpha = sex_texture(nt, ob, "Brow", sexes, "BaseColor", 300, alpha=True)
+    col, alpha = sex_texture(nt, ob, set_name, sexes, "BaseColor", 300, alpha=True)
     nt.links.new(col, bsdf.inputs["Base Color"])
     nt.links.new(alpha, bsdf.inputs["Alpha"])
     bsdf.inputs["Roughness"].default_value = BROW_ROUGHNESS
     bsdf.inputs["Specular IOR Level"].default_value = 0.3
     nt.links.new(bsdf.outputs[0], out.inputs[0])
     mat.surface_render_method = "DITHERED"
-    mat.use_backface_culling = True
+    mat.use_backface_culling = not two_sided
 
 
 def build(blend, obj_name, sexes):
@@ -202,7 +203,10 @@ def build(blend, obj_name, sexes):
     eye_material(mat, ob, sexes)
     mat = ob.material_slots[3].material
     assert mat and mat.name.startswith("Brow"), "slot 3 is %s" % (mat and mat.name)
-    brow_material(mat, ob, sexes)
+    hair_material(mat, ob, sexes, "Brow", False)
+    mat = ob.material_slots[4].material
+    assert mat and mat.name.startswith("Lash"), "slot 4 is %s" % (mat and mat.name)
+    hair_material(mat, ob, sexes, "Lash", True)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 

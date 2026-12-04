@@ -14,7 +14,8 @@ base_shared the Body_Sex morph target moves them to the female brows, joint-comp
 The painted brows in the Head texture stay underneath (shading and density under the strands).
 
 The same vertices are added in all three files (one topology). Brow geometry is marked by the point attribute
-"brow" (1); a rerun removes it first. build_eyes.py removes the brows as well: run this after it.
+"brow" (1); a rerun removes it first. build_eyes.py removes the brows as well: run this after it (and
+build_lashes.py after this).
 The FBX files are re-exported.
 """
 import json
@@ -55,11 +56,11 @@ def card_faces():
 
 
 def skin_bm(me):
-    """bmesh of the skin only (no eye, no brow geometry)"""
+    """bmesh of the skin only (no eye, brow or lash geometry)"""
     bm = bmesh.new()
     bm.from_mesh(me)
     drop = []
-    for name in ("eye", "brow"):
+    for name in ("eye", "brow", "lash"):
         lay = bm.verts.layers.int.get(name)
         if lay is not None:
             drop += [v for v in bm.verts if v[lay] > 0]
@@ -167,10 +168,10 @@ def build(blend, obj_name, sexes):
     bm.verts.index_update()
     bm.verts.ensure_lookup_table()
     n_skin = len(bm.verts)
-    eye = bm.verts.layers.int.get("eye")
+    other = [bm.verts.layers.int.get(n) for n in ("eye", "lash")]
     kd = KDTree(n_skin)
     for v in bm.verts:
-        if eye is None or v[eye] == 0:
+        if all(l is None or v[l] == 0 for l in other):
             kd.insert(v.co, v.index)
     kd.balance()
     skin = list(bm.verts)

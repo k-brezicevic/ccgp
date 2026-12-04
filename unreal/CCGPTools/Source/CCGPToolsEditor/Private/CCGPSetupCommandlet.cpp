@@ -284,22 +284,25 @@ UMaterial* EyeMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
 }
 
 /**
- * M_CCGP_Brow (the brow cards, scripts/build_brows.py): lerp(Brow_Male, Brow_Female, BodySex), colour = the strand
- * map's RGB, opacity mask = its alpha (Masked, dithered), no skin tone; as the Blender material.
+ * M_CCGP_Brow / M_CCGP_Lash (the brow and lash cards, scripts/build_brows.py, build_lashes.py): lerp(<Prefix>_Male,
+ * <Prefix>_Female, BodySex), colour = the strand map's RGB, opacity mask = its alpha (Masked, dithered), no skin tone;
+ * the lashes two-sided; as the Blender materials.
  */
-UMaterial* BrowMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+UMaterial* HairMaterial(const FString& Name, const TCHAR* Prefix, bool bTwoSided, UTexture2D* DefaultMale,
+	UTexture2D* DefaultFemale)
 {
-	UMaterial* M = NewMaterial(TEXT("M_CCGP_Brow"), MSM_DefaultLit);
+	UMaterial* M = NewMaterial(Name, MSM_DefaultLit);
 	if (!M)
 	{
 		return nullptr;
 	}
+	M->TwoSided = bTwoSided;
 	M->BlendMode = BLEND_Masked;
 	M->OpacityMaskClipValue = 0.4f;
 	M->DitherOpacityMask = true;
 	bool bOk = false;
 	UMaterialExpressionLinearInterpolate* Alpha = nullptr;
-	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("Brow"), DefaultMale, DefaultFemale, bOk, &Alpha);
+	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, Prefix, DefaultMale, DefaultFemale, bOk, &Alpha);
 	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.55f, -1, 550);
 	UMaterialExpressionScalarParameter* Specular = Scalar(M, TEXT("Specular"), 0.3f, -1, 650);
 	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialProperty(Lerp, TEXT(""), MP_BaseColor) &&
@@ -332,9 +335,9 @@ UMaterialInstanceConstant* SexInstance(UMaterial* Parent, const FString& Name, c
 	return MI;
 }
 
-/** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye, "Brow..." -> Brow */
+/** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye, "Brow..." -> Brow, "Lash..." -> Lash */
 void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body, UMaterialInterface* Eye,
-	UMaterialInterface* Brow)
+	UMaterialInterface* Brow, UMaterialInterface* Lash)
 {
 	Mesh->Modify();
 	for (FSkeletalMaterial& Slot : Mesh->GetMaterials())
@@ -355,6 +358,10 @@ void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInt
 		else if (S.StartsWith(TEXT("Brow")))
 		{
 			Slot.MaterialInterface = Brow;
+		}
+		else if (S.StartsWith(TEXT("Lash")))
+		{
+			Slot.MaterialInterface = Lash;
 		}
 		else
 		{
@@ -537,12 +544,13 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		return 1;
 	}
-	// skin: T_CCGP_<Sex>_<Set>_BaseColor -> M_CCGP_Skin (Head, Body) / M_CCGP_Eye (Eye) / M_CCGP_Brow (Brow) ->
+	// skin: T_CCGP_<Sex>_<Set>_BaseColor -> M_CCGP_Skin (Head, Body) / M_CCGP_Eye / M_CCGP_Brow / M_CCGP_Lash ->
 	// MI_CCGP_<Set> (male + female maps, blended by BodySex) on SKM_CCGP_Base, MI_CCGP_Female_<Set> (female maps
 	// only) on SKM_CCGP_Female
 	TArray<UPackage*> Packages;
 	TMap<FString, UTexture2D*> Tex;
-	const TCHAR* Sets[4] = {TEXT("Head"), TEXT("Body"), TEXT("Eye"), TEXT("Brow")};
+	const int32 NumSets = 5;
+	const TCHAR* Sets[NumSets] = {TEXT("Head"), TEXT("Body"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash")};
 	for (const TCHAR* Sex : {TEXT("Male"), TEXT("Female")})
 	{
 		for (const TCHAR* Set : Sets)
@@ -559,24 +567,26 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	}
 	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")]);
 	UMaterial* EyeM = EyeMaterial(Tex[TEXT("MaleEye")], Tex[TEXT("FemaleEye")]);
-	UMaterial* BrowM = BrowMaterial(Tex[TEXT("MaleBrow")], Tex[TEXT("FemaleBrow")]);
-	if (!Skin || !EyeM || !BrowM)
+	UMaterial* BrowM = HairMaterial(TEXT("M_CCGP_Brow"), TEXT("Brow"), false, Tex[TEXT("MaleBrow")], Tex[TEXT("FemaleBrow")]);
+	UMaterial* LashM = HairMaterial(TEXT("M_CCGP_Lash"), TEXT("Lash"), true, Tex[TEXT("MaleLash")], Tex[TEXT("FemaleLash")]);
+	if (!Skin || !EyeM || !BrowM || !LashM)
 	{
 		return 1;
 	}
 	Packages.Add(Skin->GetPackage());
 	Packages.Add(EyeM->GetPackage());
 	Packages.Add(BrowM->GetPackage());
-	UMaterial* Parents[4] = {Skin, Skin, EyeM, BrowM};
-	const TCHAR* Prefixes[4] = {TEXT("BaseColor"), TEXT("BaseColor"), TEXT("Eye"), TEXT("Brow")};
-	UMaterialInstanceConstant* MI[8];
-	for (int32 k = 0; k < 4; ++k)
+	Packages.Add(LashM->GetPackage());
+	UMaterial* Parents[NumSets] = {Skin, Skin, EyeM, BrowM, LashM};
+	const TCHAR* Prefixes[NumSets] = {TEXT("BaseColor"), TEXT("BaseColor"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash")};
+	UMaterialInstanceConstant* MI[2 * NumSets];
+	for (int32 k = 0; k < NumSets; ++k)
 	{
 		UTexture2D* M = Tex[FString(TEXT("Male")) + Sets[k]];
 		UTexture2D* F = Tex[FString(TEXT("Female")) + Sets[k]];
 		MI[k] = SexInstance(Parents[k], FString::Printf(TEXT("MI_CCGP_%s"), Sets[k]), Prefixes[k], M, F);
-		MI[k + 4] = SexInstance(Parents[k], FString::Printf(TEXT("MI_CCGP_Female_%s"), Sets[k]), Prefixes[k], F, F);
-		if (!MI[k] || !MI[k + 4])
+		MI[k + NumSets] = SexInstance(Parents[k], FString::Printf(TEXT("MI_CCGP_Female_%s"), Sets[k]), Prefixes[k], F, F);
+		if (!MI[k] || !MI[k + NumSets])
 		{
 			return 1;
 		}
@@ -585,9 +595,9 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		Packages.Add(I->GetPackage());
 	}
-	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3]);
-	AssignMaterials(Female, MI[4], MI[5], MI[6], MI[7]);
-	UE_LOG(LogCCGP, Display, TEXT("skin: 8 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, MI_CCGP_Head/Body/Eye/Brow (Base), MI_CCGP_Female_Head/Body/Eye/Brow (Female)"));
+	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4]);
+	AssignMaterials(Female, MI[5], MI[6], MI[7], MI[8], MI[9]);
+	UE_LOG(LogCCGP, Display, TEXT("skin: 10 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, MI_CCGP_Head/Body/Eye/Brow/Lash (Base), MI_CCGP_Female_* (Female)"));
 
 	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, JointOffsets(Base, Female));
 	if (!ABP)

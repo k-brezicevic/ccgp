@@ -1,7 +1,7 @@
 """Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
 
-  blender -b --factory-startup -P scripts/build_textures.py -- [male] [female] [brows]
-  brows: only the brow textures (with the photo colour gains of the last full run, work/<sex>_tex_gains.json)
+  blender -b --factory-startup -P scripts/build_textures.py -- [male] [female] [hair]
+  hair: only the brow and lash textures (with the photo colour gains of the last full run, work/<sex>_tex_gains.json)
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
        work/renders/<sex>_tex_*.png)
 
@@ -16,8 +16,9 @@ The side photos show one side of the body; the other side uses them mirrored. Be
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
 
-Output: output/textures/<sex>_<Head|Body|Eye|Brow>_BaseColor.png (sRGB; Eye: procedural, colours from the
-close-up; Brow: procedural hair strands with alpha, shape / density / colour from the close-up).
+Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash>_BaseColor.png (sRGB; Eye: procedural, colours from the
+close-up; Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
+lashes with alpha, the brow hair colour darkened).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
@@ -607,6 +608,52 @@ def brow_texture(sex, gain):
     iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
     print("%s Brow: %d hairs, colour (linear) %s, %.0f%% covered -> %s" % (
         sex, n, np.round(hair, 3), 100 * (alpha > 0.5).mean(), path), flush=True)
+    return hair
+
+
+LASH_W, LASH_H = 1024, 512
+LASH_COUNT = {"male": (110, 55), "female": (140, 70)}     # upper, lower lashes
+LASH_ROOT_PX = {"male": 2.6, "female": 3.0}               # upper lash width at the root (texels), tapering to the tip
+LASH_LOWER_W = 0.6                                        # lower lashes: this x thinner
+LASH_DARK = 0.5                                           # lash colour = the brow hair colour x this
+
+
+def lash_texture(sex, hair):
+    """eyelash card colour + alpha (UVs: build_lashes.py: u from the inner to the outer corner, v from the root to the
+    tip, common.LASH_V_UP / LASH_V_LO). Procedural lashes: roots along the lid, lengths 65-100% of the card, leaning
+    towards the outer corner, a little curved, tapering; the colour of the brow hair, darker"""
+    rng = np.random.default_rng(13 if sex == "male" else 17)
+    acc = np.zeros((LASH_H, LASH_W))
+    col = hair * LASH_DARK
+    for (v_root, v_tip), n, wf in zip((C.LASH_V_UP, C.LASH_V_LO), LASH_COUNT[sex], (1.0, LASH_LOWER_W)):
+        ur = np.sort(rng.uniform(0.01, 0.99, n))
+        frac = rng.uniform(0.65, 1.0, n)
+        drift = (ur - 0.35) * 0.08 + rng.normal(0, 0.012, n)         # in u over the full length
+        curl = rng.normal(0, 0.012, n)
+        steps = 2 * int(abs(v_tip - v_root) * LASH_H)
+        t = np.linspace(0, 1, steps)[None, :]
+        uu = ur[:, None] + drift[:, None] * t + curl[:, None] * t * t
+        vv = v_root + (v_tip - v_root) * frac[:, None] * t
+        w = wf * LASH_ROOT_PX[sex] * (1 - 0.8 * t) * np.ones((n, 1))
+        x = (uu * LASH_W - 0.5).ravel()
+        y = ((1 - vv) * LASH_H - 0.5).ravel()
+        w = w.ravel()
+        for k in np.linspace(-2, 2, 9):                                # across the lash (it runs along v)
+            wk = np.clip(w / 2 - abs(k) + 0.25, 0, 1) * 0.5
+            xk = x + k
+            x0, y0 = np.floor(xk).astype(int), np.floor(y).astype(int)
+            fx, fy = xk - x0, y - y0
+            for ox, oy, b in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+                xi, yi = x0 + ox, y0 + oy
+                ok = (xi >= 0) & (xi < LASH_W) & (yi >= 0) & (yi < LASH_H) & (wk > 0)
+                np.add.at(acc, (yi[ok], xi[ok]), (b * wk)[ok])
+    alpha = 1 - np.exp(-2.5 * acc)
+    u = (np.arange(LASH_W) + 0.5) / LASH_W
+    alpha *= (smooth(0, 0.01, u) * smooth(1, 0.99, u))[None, :]
+    rgb = np.broadcast_to(col, (LASH_H, LASH_W, 3))
+    path = os.path.join(TEX_DIR, f"{sex}_Lash_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
+    print("%s Lash: %d + %d lashes, colour (linear) %s -> %s" % (sex, *LASH_COUNT[sex], np.round(col, 3), path), flush=True)
 
 
 def build(sex):
@@ -683,7 +730,7 @@ def build(sex):
         print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
     eye_texture(sex, views[idx["head_front"]], gains["head_front"])
     json.dump({k: list(map(float, g)) for k, g in gains.items()}, open(os.path.join(C.WORK, f"{sex}_tex_gains.json"), "w"))
-    brow_texture(sex, gains["head_front"])
+    lash_texture(sex, brow_texture(sex, gains["head_front"]))
 
 
 def preview(sex):
@@ -775,8 +822,9 @@ def preview(sex):
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 sexes = [a for a in ARGS if a in ("male", "female")] or ["male", "female"]
 for sx in sexes:
-    if "brows" in ARGS:                  # brow textures only, with the photo colour gains of the last full run
-        brow_texture(sx, np.array(json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json")))["head_front"]))
+    if "hair" in ARGS:                   # brow and lash textures only, with the photo colour gains of the last full run
+        gain = np.array(json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json")))["head_front"])
+        lash_texture(sx, brow_texture(sx, gain))
         continue
     build(sx)
     if PREVIEW:

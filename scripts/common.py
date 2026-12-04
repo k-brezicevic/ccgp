@@ -20,6 +20,8 @@ HEIGHT = {"male": 178.0, "female": 165.0}
 # front pole (theta: angle from the gaze axis); the cornea / iris edge at EYE_IRIS_DEG
 EYE_UV_POW = 0.6
 EYE_IRIS_DEG = 30.0
+LASH_V_UP = (0.52, 0.98)  # eyelash cards (build_lashes.py, build_textures.lash_texture): v of the root and
+LASH_V_LO = (0.48, 0.02)  # the tip, upper lid in the upper half of the UV square, lower lid in the lower half
 TRI_BUDGET = (5000, 10000)
 HAND_LEN_RATIO = 0.108   # wrist crease -> middle fingertip, fraction of stature
 

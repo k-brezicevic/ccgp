@@ -21,8 +21,8 @@ eyeballs follow the head bone (weight 1), the rim copies the lid margin's weight
 
 The same vertices and faces are removed and added in all three files, so they keep one topology. Eye geometry is
 marked by the point attribute "eye" (1 eyeball, 2 lid rim); a rerun removes it first, and the lid fit has absolute
-targets (a rerun moves nothing), so the step can be repeated. It removes the brow cards too (build_brows.py, run
-after this).
+targets (a rerun moves nothing), so the step can be repeated. It removes the brow and lash cards too (build_brows.py,
+build_lashes.py: run after this).
 The FBX files are re-exported.
 """
 import json
@@ -82,7 +82,7 @@ def strip(bm, r_male):
     (r_male: ellipse radius per vertex of the male mesh, same order). -> remaining vertex count"""
     bm.verts.ensure_lookup_table()
     old = [v for v in bm.verts if any(l is not None and v[l] > 0 for l in
-                                      (bm.verts.layers.int.get("eye"), bm.verts.layers.int.get("brow")))]
+                                      [bm.verts.layers.int.get(n) for n in ("eye", "brow", "lash")])]
     inside = set(i for i in np.nonzero(r_male < 1.001)[0])
     faces = [f for f in bm.faces if all(v.index in inside for v in f.verts) and not any(v in old for v in f.verts)]
     bmesh.ops.delete(bm, geom=old, context="VERTS")
@@ -267,8 +267,8 @@ def mesh_copy(blend, obj):
 
 male = mesh_copy("male_base", "male_base")
 P_male = np.array([v.co for v in male.data.vertices])
-old_eye = np.zeros(len(P_male), bool)                 # eye and brow geometry of an earlier run
-for name in ("eye", "brow"):
+old_eye = np.zeros(len(P_male), bool)                 # eye, brow and lash geometry of an earlier run
+for name in ("eye", "brow", "lash"):
     lay = male.data.attributes.get(name)
     if lay:
         old_eye |= np.array([d.value for d in lay.data]) > 0
