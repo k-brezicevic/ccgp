@@ -274,6 +274,16 @@ def head_model(sex, lm):
                 ec = [(y, z if z <= z_mid else z_mid + (z - z_mid) * k_) for y, z in ec]
                 dbg["ear_top_raise"] = z_top_f - z_top_s
             face["ear_contour"] = ec
+        # the ear's anatomy traced on the bald side close-up (build_ears.py): world (y, z) cm, where the photo shows it
+        # (not stretched like the outline above: the texture is projected from the same photo)
+        anat = {}
+        for k in ("ear_antihelix", "ear_crus_sup", "ear_crus_inf", "ear_scapha", "ear_concha", "ear_fossa",
+                  "ear_tragus", "ear_canal"):
+            if k in s:
+                pts = s[k] if isinstance(s[k][0], list) else [s[k]]
+                anat[k[4:]] = [(ys_(c), float(zc(r))) for c, r in pts]
+        if anat:
+            face["ear_anat"] = anat
         # ear protrusion per height from the front close-up silhouette (outer edge, both sides averaged)
         ez, ex = [], []
         for r in range(int(f["ear_top_row"]) - 5, int(f["ear_bottom_row"]) + 6):

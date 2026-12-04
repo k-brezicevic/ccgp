@@ -7,17 +7,17 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 13,476 / 26,464 | A-pose, symmetric; 12,828 quads, 754 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
-| `output/female_base.blend` / `.fbx` | 13,476 / 26,464 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 13,476 / 26,464 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 14,716 / 28,944 | A-pose, symmetric; 13,884 quads, 1,086 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
+| `output/female_base.blend` / `.fbx` | 14,716 / 28,944 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 14,716 / 28,944 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
-extruded ears with rim and concha; the nose tip (lobule and columella), the nose ridge, the lips and the crease below
-them subdivided once more for a round, even profile.
+extruded ears with rim and concha (their front subdivided twice for the relief: below); the nose tip (lobule and
+columella), the nose ridge, the lips and the crease below them subdivided once more for a round, even profile.
 The centre-line profile is fitted to the side close-up to ~1 mm (the nose and the lips, from the nasion to the chin, to
 ~0.5 mm: build_nose.py, build_lips.py; where the lips meet, the front close-up's lip line is kept, 1-2 mm below the
 side close-up's).
@@ -53,6 +53,15 @@ the normals by the hair's thickness: the median gap between the side close-ups' 
 and over the shell's outer two rings. One UV island (angle-based unwrap, the same in all three files). Each shell
 vertex takes the weights of the skin vertex under it, and in `base_shared` `Body_Sex` moves it with that vertex to the
 female shell (where only one sex has hair, the other's texture is transparent).
+
+Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix
+rim, and out to the head at the front, above the lobe) is subdivided twice, flat (1,240 new vertices), and given relief
+traced on the bald side close-up (`face_landmarks.json`: antihelix and its crura, scapha, triangular fossa, concha,
+tragus, ear canal): each place stands off the head a fraction of the rim's height there (antihelix 0.8-0.9, scapha
+0.45, fossa 0.42, concha 0.14 down to 0.6 mm at the canal; tragus raised 2.8 mm), smoothed, faded in from the edge of
+the refined part and towards the rim, and never below the skin in front of the ear. Before that, the flap's front wall
+(where it meets the head) is relaxed: the rim's rounding stacked thin faces there. Each sex uses its own photo; in
+`base_shared` `Body_Sex` moves the ears to the female shape.
 
 UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
 0-1 square:
@@ -182,12 +191,13 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |
 | `build_lips.py` | finer lips and chin crease (one subdivision), profile from below the nose to the chin fitted to the side close-up, the lips' sides kept behind its silhouette, the closed mouth's interior tidied (after the nose, before the eyes) |
-| `profile_fit.py` | shared by the nose and lips steps: photo outline, one subdivision with the same topology in the three files, centre-line fit with falloff, `Body_Sex` |
+| `profile_fit.py` | shared by the nose, lips and ears steps: photo outline, one subdivision with the same topology in the three files (new vertices renumbered alike: `renumber`), centre-line fit with falloff, `Body_Sex` |
 | `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |
 | `build_lashes.py` | eyelash cards (upper and lower lid), `Lash` material slot (after the brows) |
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
+| `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the textures) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash and hair steps) |
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash and hair textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only) |

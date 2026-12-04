@@ -59,6 +59,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 600 "$B" -b --factory-startup -P scripts/build_lashes.py 2>&1 | grep -E "eye [rl]:|verts,|Error|Traceback"
     echo "== scalp hair (shell from the close-ups with hair; Hair material slot)"
     timeout 600 "$B" -b --factory-startup -P scripts/build_hair.py 2>&1 | grep -E "thickness|shell|verts,|Error|Traceback"
+    echo "== ears (relief in the head mesh, traced on the bald side close-up)"
+    timeout 600 "$B" -b --factory-startup -P scripts/build_ears.py 2>&1 | grep -E "ear verts|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi

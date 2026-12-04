@@ -1,5 +1,5 @@
 {
- "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed). front.iris: iris centres (template match, 6 mm dark disc); side.cornea_front: front of the cornea at the eye.",
+ "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed). front.iris: iris centres (template match, 6 mm dark disc); side.cornea_front: front of the cornea at the eye. side.ear_antihelix (lower end -> fork), ear_crus_sup / ear_crus_inf (fork -> end), ear_scapha (the groove inside the helix: top -> bottom), ear_concha (closed, cymba + cavum), ear_fossa (closed, triangular fossa), ear_tragus, ear_canal: traced on the bald side close-up for build_ears.py.",
  "male": {
   "front": {
    "eye_outer": [
@@ -141,6 +141,158 @@
    "cornea_front": [
     857,
     500
+   ],
+   "ear_antihelix": [
+    [
+     440,
+     653
+    ],
+    [
+     442,
+     623
+    ],
+    [
+     447,
+     597
+    ],
+    [
+     452,
+     577
+    ]
+   ],
+   "ear_crus_sup": [
+    [
+     452,
+     577
+    ],
+    [
+     443,
+     547
+    ],
+    [
+     437,
+     520
+    ]
+   ],
+   "ear_crus_inf": [
+    [
+     452,
+     577
+    ],
+    [
+     470,
+     563
+    ],
+    [
+     490,
+     553
+    ],
+    [
+     498,
+     550
+    ]
+   ],
+   "ear_concha": [
+    [
+     458,
+     578
+    ],
+    [
+     478,
+     570
+    ],
+    [
+     497,
+     565
+    ],
+    [
+     507,
+     580
+    ],
+    [
+     530,
+     593
+    ],
+    [
+     537,
+     623
+    ],
+    [
+     537,
+     640
+    ],
+    [
+     500,
+     645
+    ],
+    [
+     460,
+     643
+    ],
+    [
+     447,
+     617
+    ],
+    [
+     449,
+     592
+    ]
+   ],
+   "ear_fossa": [
+    [
+     460,
+     513
+    ],
+    [
+     490,
+     517
+    ],
+    [
+     497,
+     543
+    ],
+    [
+     477,
+     552
+    ],
+    [
+     457,
+     540
+    ]
+   ],
+   "ear_tragus": [
+    540,
+    612
+   ],
+   "ear_canal": [
+    515,
+    603
+   ],
+   "ear_scapha": [
+    [
+     437,
+     515
+    ],
+    [
+     420,
+     523
+    ],
+    [
+     410,
+     550
+    ],
+    [
+     410,
+     583
+    ],
+    [
+     415,
+     617
+    ],
+    [
+     428,
+     648
+    ]
    ]
   }
  },
@@ -285,6 +437,158 @@
    "cornea_front": [
     914,
     494
+   ],
+   "ear_antihelix": [
+    [
+     500,
+     630
+    ],
+    [
+     497,
+     600
+    ],
+    [
+     500,
+     567
+    ],
+    [
+     510,
+     543
+    ]
+   ],
+   "ear_crus_sup": [
+    [
+     510,
+     543
+    ],
+    [
+     500,
+     510
+    ],
+    [
+     493,
+     487
+    ]
+   ],
+   "ear_crus_inf": [
+    [
+     510,
+     543
+    ],
+    [
+     533,
+     533
+    ],
+    [
+     550,
+     527
+    ],
+    [
+     557,
+     520
+    ]
+   ],
+   "ear_concha": [
+    [
+     512,
+     555
+    ],
+    [
+     535,
+     545
+    ],
+    [
+     553,
+     538
+    ],
+    [
+     567,
+     550
+    ],
+    [
+     580,
+     560
+    ],
+    [
+     590,
+     593
+    ],
+    [
+     593,
+     613
+    ],
+    [
+     557,
+     607
+    ],
+    [
+     510,
+     613
+    ],
+    [
+     500,
+     587
+    ],
+    [
+     503,
+     562
+    ]
+   ],
+   "ear_fossa": [
+    [
+     510,
+     487
+    ],
+    [
+     547,
+     483
+    ],
+    [
+     553,
+     510
+    ],
+    [
+     533,
+     525
+    ],
+    [
+     507,
+     512
+    ]
+   ],
+   "ear_tragus": [
+    597,
+    590
+   ],
+   "ear_canal": [
+    573,
+    577
+   ],
+   "ear_scapha": [
+    [
+     505,
+     478
+    ],
+    [
+     487,
+     492
+    ],
+    [
+     475,
+     533
+    ],
+    [
+     474,
+     567
+    ],
+    [
+     483,
+     607
+    ],
+    [
+     497,
+     635
+    ]
    ]
   }
  }

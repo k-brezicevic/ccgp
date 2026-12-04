@@ -70,12 +70,13 @@ def skin_mask(bm):
     return np.array([all(l is None or v[l] == 0 for l in lays) for v in bm.verts])
 
 
-def subdivide(bm, faces, ref=None, flat=()):
+def subdivide(bm, faces, ref=None, flat=(), smooth=1.0):
     """subdivide the faces (vertex index tuples) once; -> new vertices. The vertex positions must be the same in all
     files (the male ones): bmesh numbers the new elements in its internal edge order, which differs between the
     files, so the new vertices are renumbered: by position in the first file; in the others after their place in the
     mesh (topology keys, the first file's in order: ref). The new / split faces are sorted by their vertices.
-    flat: edges (sorted vertex index pairs) whose new vertex stays on the edge's midpoint (no smoothing).
+    flat: edges (sorted vertex index pairs) whose new vertex stays on the edge's midpoint (no smoothing); smooth:
+    bmesh's smoothing of the new vertices (0: they stay on the faces).
     -> new vertices, their topology keys (in order)"""
     bm.normal_update()
     bm.verts.ensure_lookup_table()
@@ -87,7 +88,7 @@ def subdivide(bm, faces, ref=None, flat=()):
     assert len(sel) == len(faces), "region: %d of %d faces found" % (len(sel), len(faces))
     edges = sorted({e for f in sel for e in f.edges}, key=lambda e: tuple(sorted(v.index for v in e.verts)))
     n0 = len(bm.verts)
-    bmesh.ops.subdivide_edges(bm, edges=edges, cuts=1, smooth=1.0, use_grid_fill=True, use_single_edge=True,
+    bmesh.ops.subdivide_edges(bm, edges=edges, cuts=1, smooth=smooth, use_grid_fill=True, use_single_edge=True,
                               quad_corner_type="INNER_VERT")
     bm.verts.index_update()
     new = [v for v in bm.verts if v.index >= n0]
@@ -97,6 +98,17 @@ def subdivide(bm, faces, ref=None, flat=()):
         ends = tuple(sorted(e.other_vert(v).index for e in v.link_edges if e.other_vert(v).index < n0))
         if len(ends) == 2 and ends in flat:
             v.co = (bm.verts[ends[0]].co + bm.verts[ends[1]].co) / 2
+    return renumber(bm, n0, n_f0, before, ref)
+
+
+def renumber(bm, n0, n_f0, before, ref=None):
+    """the vertices from n0 on (new) in one order in all files: by position in the first, in the others after their
+    place in the mesh (topology keys, the first file's in order: ref); the faces made since (not among `before`, the
+    vertex index tuples of the faces before, or from n_f0 on) after them, sorted by their vertices.
+    -> new vertices, their topology keys (in order)"""
+    bm.verts.index_update()
+    bm.verts.ensure_lookup_table()
+    new = [v for v in bm.verts if v.index >= n0]
     keys = topo_keys(new, n0)
     assert len(set(keys.values())) == len(new), "new vertices without unique topology keys"
     if ref is None:
