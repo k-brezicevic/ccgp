@@ -53,10 +53,12 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 600 "$B" -b --factory-startup -P scripts/build_brows.py 2>&1 | grep -E "brows:|verts,|Error|Traceback"
     echo "== eyelashes (hair cards; Lash material slot)"
     timeout 600 "$B" -b --factory-startup -P scripts/build_lashes.py 2>&1 | grep -E "eye [rl]:|verts,|Error|Traceback"
+    echo "== scalp hair (shell from the close-ups with hair; Hair material slot)"
+    timeout 600 "$B" -b --factory-startup -P scripts/build_hair.py 2>&1 | grep -E "thickness|shell|verts,|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
-  echo "== skin, eye, brow and lash textures (photo projection) + materials"
+  echo "== skin, eye, brow, lash and hair textures (photo projection) + materials"
   timeout 1800 "$B" -b --factory-startup -P scripts/build_textures.py 2>&1 | grep -E "seen by a photo|gains|Error|Traceback"
   timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
 fi

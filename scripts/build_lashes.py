@@ -14,7 +14,8 @@ Male and female each get their own lashes (from their own lids); in base_shared 
 joint-compensated like the rest of the mesh. The cards take the weights of the nearest lid-margin vertex.
 
 The same vertices are added in all three files (one topology). Lash geometry is marked by the point attribute
-"lash" (1); a rerun removes it first. build_eyes.py removes the lashes as well: run this after it.
+"lash" (1); a rerun removes it first. build_eyes.py removes the lashes as well: run this after it (and
+build_hair.py after this).
 The FBX files are re-exported.
 """
 import json

@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 12,014 / 23,672 | A-pose, symmetric; 11,528 quads, 566 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris); no self-intersections |
-| `output/female_base.blend` / `.fbx` | 12,014 / 23,672 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 12,014 / 23,672 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 13,140 / 25,792 | A-pose, symmetric; 12,582 quads, 578 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,126 verts, 2,120 tris); no self-intersections |
+| `output/female_base.blend` / `.fbx` | 13,140 / 25,792 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 13,140 / 25,792 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -39,6 +39,16 @@ near the inner corner to near the outer one, leaving the lid forward and curling
 towards the outer corner (upper 6.8 mm male / 8.5 mm female, lower about half). The fifth material slot `Lash`
 (two-sided) with its own 0-1 UV square (upper lid in the upper half, lower lid in the lower half). The cards take the
 lid margin's weights, and in `base_shared` `Body_Sex` moves them with the female lids.
+
+Hair: both reference subjects wear a buzz cut, modelled as a shell over the scalp in the sixth material slot `Hair`.
+The head close-ups come in pixel-aligned pairs with and without hair (`scripts/hair.py`): where the photo with hair is
+clearly darker than the bald one, the scalp has hair (front close-up for the front of the head, side close-up
+elsewhere, mirrored). The shell copies the skin faces with hair (either sex, not the ears) plus one ring, lifted along
+the normals by the hair's thickness: the median gap between the side close-ups' outlines with and without hair
+(male 2.9 mm, female 4.6 mm; the front pair's bald edit is less reliable). The lift tapers to 0.3 mm at the hairline
+and over the shell's outer two rings. One UV island (angle-based unwrap, the same in all three files). Each shell
+vertex takes the weights of the skin vertex under it, and in `base_shared` `Body_Sex` moves it with that vertex to the
+female shell (where only one sex has hair, the other's texture is transparent).
 
 UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
 0-1 square:
@@ -87,7 +97,10 @@ glossy clear coat (the wet cornea). The `Brow` material: `<sex>_Brow_BaseColor.p
 alpha: density from the darkness of the photo's brow, directions by the usual growth pattern: upright at the head,
 flattening towards the tail; the colour of the photo's brow hair), alpha dithered, no skin tone. The `Lash` material:
 `<sex>_Lash_BaseColor.png` (procedural lashes with alpha, leaning towards the outer corner, tapering; the brow hair
-colour, darker), two-sided, alpha dithered. Skin controls
+colour, darker), two-sided, alpha dithered. The `Hair` material: `<sex>_Hair_BaseColor.png` (1024 px; alpha = the
+hair coverage from the close-ups, with a ragged hairline; colour = the side close-up's hair, blurred and partly evened
+out, unseen parts the median hair colour, times procedural short strands running down from the crown), alpha
+dithered, roughness 0.6. Skin controls
 (object
 custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 
@@ -118,7 +131,7 @@ skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex
 `SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
 and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
 
-It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash>_BaseColor`) and builds the skin material
+It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor`) and builds the skin material
 `M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
 (male and female maps, blended by `BodySex`) on `SKM_CCGP_Base`, `MI_CCGP_Female_Head` / `_Body` (female maps) on
 `SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
@@ -127,7 +140,8 @@ parameter. The eyeballs: `T_CCGP_<Sex>_Eye_BaseColor` -> `M_CCGP_Eye` (Clear Coa
 `ClearCoatRoughness` 0.03; male / female maps blended by `BodySex`) -> `MI_CCGP_Eye` / `MI_CCGP_Female_Eye`. The
 brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity mask from the texture's alpha,
 `Roughness` 0.55) -> `MI_CCGP_Brow` / `MI_CCGP_Female_Brow`; the lashes the same way, two-sided: `M_CCGP_Lash` ->
-`MI_CCGP_Lash` / `MI_CCGP_Female_Lash`.
+`MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
+`MI_CCGP_Female_Hair`.
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
@@ -147,7 +161,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> eyes -> brows -> lashes -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> eyes -> brows -> lashes -> hair -> skin -> renders
 ```
 
 | script | what it does |
@@ -166,9 +180,11 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |
 | `build_lashes.py` | eyelash cards (upper and lower lid), `Lash` material slot (after the brows) |
-| `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow and lash steps) |
-| `build_textures.py` | skin colour textures projected from the photos, eye, brow and lash textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow and lash textures only) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow and lash materials on the three outputs |
+| `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
+| `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
+| `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash and hair steps) |
+| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash and hair textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow, lash and hair materials on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 

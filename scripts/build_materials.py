@@ -7,7 +7,8 @@ Principled BSDF with subsurface scattering. In base_shared the male and female m
 shape key (driver), like the mesh and the joints. The Eye material (the eyeballs, build_eyes.py): the eye map
 (<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea). The Brow material (the brow
 cards, build_brows.py) and the Lash material (the lash cards, build_lashes.py; two-sided): the strand maps
-(<sex>_<Brow|Lash>_BaseColor.png, alpha = hair), dithered alpha.
+(<sex>_<Brow|Lash>_BaseColor.png, alpha = hair), dithered alpha. The Hair material (the scalp hair shell,
+build_hair.py): the same with the hair map (<sex>_Hair_BaseColor.png, alpha = the hairline).
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -35,6 +36,7 @@ SUBSURFACE = 0.2
 EYE_ROUGHNESS = 0.35         # eyeball (slot "Eye", build_eyes.py): satin sclera / iris under a glossy coat
 EYE_COAT_ROUGHNESS = 0.03
 BROW_ROUGHNESS = 0.55        # brow cards (slot "Brow", build_brows.py)
+HAIR_ROUGHNESS = 0.6         # scalp hair shell (slot "Hair", build_hair.py)
 
 
 def tone_group():
@@ -167,8 +169,9 @@ def eye_material(mat, ob, sexes):
     nt.links.new(bsdf.outputs[0], out.inputs[0])
 
 
-def hair_material(mat, ob, sexes, set_name, two_sided):
-    """brow / lash cards: the strand map's colour and alpha (alpha-tested in UE: masked), skin tone not applied"""
+def hair_material(mat, ob, sexes, set_name, two_sided, roughness=None):
+    """brow / lash cards, the scalp hair shell: the hair map's colour and alpha (alpha-tested in UE: masked), skin
+    tone not applied"""
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -177,7 +180,7 @@ def hair_material(mat, ob, sexes, set_name, two_sided):
     col, alpha = sex_texture(nt, ob, set_name, sexes, "BaseColor", 300, alpha=True)
     nt.links.new(col, bsdf.inputs["Base Color"])
     nt.links.new(alpha, bsdf.inputs["Alpha"])
-    bsdf.inputs["Roughness"].default_value = BROW_ROUGHNESS
+    bsdf.inputs["Roughness"].default_value = BROW_ROUGHNESS if roughness is None else roughness
     bsdf.inputs["Specular IOR Level"].default_value = 0.3
     nt.links.new(bsdf.outputs[0], out.inputs[0])
     mat.surface_render_method = "DITHERED"
@@ -207,6 +210,9 @@ def build(blend, obj_name, sexes):
     mat = ob.material_slots[4].material
     assert mat and mat.name.startswith("Lash"), "slot 4 is %s" % (mat and mat.name)
     hair_material(mat, ob, sexes, "Lash", True)
+    mat = ob.material_slots[5].material
+    assert mat and mat.name.startswith("Hair"), "slot 5 is %s" % (mat and mat.name)
+    hair_material(mat, ob, sexes, "Hair", False, HAIR_ROUGHNESS)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 

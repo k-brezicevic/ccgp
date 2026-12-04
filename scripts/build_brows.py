@@ -15,7 +15,7 @@ The painted brows in the Head texture stay underneath (shading and density under
 
 The same vertices are added in all three files (one topology). Brow geometry is marked by the point attribute
 "brow" (1); a rerun removes it first. build_eyes.py removes the brows as well: run this after it (and
-build_lashes.py after this).
+build_lashes.py, build_hair.py after this).
 The FBX files are re-exported.
 """
 import json
@@ -56,11 +56,11 @@ def card_faces():
 
 
 def skin_bm(me):
-    """bmesh of the skin only (no eye, brow or lash geometry)"""
+    """bmesh of the skin only (no eye, brow, lash or hair geometry)"""
     bm = bmesh.new()
     bm.from_mesh(me)
     drop = []
-    for name in ("eye", "brow", "lash"):
+    for name in ("eye", "brow", "lash", "hair"):
         lay = bm.verts.layers.int.get(name)
         if lay is not None:
             drop += [v for v in bm.verts if v[lay] > 0]
@@ -168,7 +168,7 @@ def build(blend, obj_name, sexes):
     bm.verts.index_update()
     bm.verts.ensure_lookup_table()
     n_skin = len(bm.verts)
-    other = [bm.verts.layers.int.get(n) for n in ("eye", "lash")]
+    other = [bm.verts.layers.int.get(n) for n in ("eye", "lash", "hair")]
     kd = KDTree(n_skin)
     for v in bm.verts:
         if all(l is None or v[l] == 0 for l in other):

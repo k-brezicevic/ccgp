@@ -1,7 +1,8 @@
 """Skin colour textures from the reference photos, projected onto the shared UVs (run after build_uvs.py).
 
   blender -b --factory-startup -P scripts/build_textures.py -- [male] [female] [hair]
-  hair: only the brow and lash textures (with the photo colour gains of the last full run, work/<sex>_tex_gains.json)
+  hair: only the brow, lash and scalp hair textures (with the photo colour gains of the last full run,
+        work/<sex>_tex_gains.json)
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
        work/renders/<sex>_tex_*.png)
 
@@ -16,9 +17,10 @@ The side photos show one side of the body; the other side uses them mirrored. Be
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
 
-Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash>_BaseColor.png (sRGB; Eye: procedural, colours from the
+Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor.png (sRGB; Eye: procedural, colours from the
 close-up; Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
-lashes with alpha, the brow hair colour darkened).
+lashes with alpha, the brow hair colour darkened; Hair: the scalp hair shell, colour and hairline (alpha) projected
+from the close-ups with hair, hair.py).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
@@ -33,6 +35,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 import brow as BR  # noqa: E402
 import common as C  # noqa: E402
+import hair as HR  # noqa: E402
 import head as HEAD  # noqa: E402
 import imgutil as iu  # noqa: E402
 
@@ -656,6 +659,90 @@ def lash_texture(sex, hair):
     print("%s Lash: %d + %d lashes, colour (linear) %s -> %s" % (sex, *LASH_COUNT[sex], np.round(col, 3), path), flush=True)
 
 
+HAIR_RES = 1024
+HAIR_SLOT = 5
+HAIR_SOLID = 0.6          # hair colour from photo pixels with at least this coverage (the rest filled)
+HAIR_BLUR = 0.6           # cm: the photo colour is kept at this scale only (the back is seen edge-on, smeared)
+HAIR_LIGHT = 0.35         # photo colour contrast kept (the rest is studio light)
+HAIR_RAGGED = 0.12        # hairline: coverage jittered by fine noise of this spread, then made hard (alpha)
+HAIR_EDGE = 0.3           # coverage range over which alpha goes from 0 to 1
+HAIR_STRAND_LEN = 0.15    # cm, buzz-cut hair seen lying on the scalp
+HAIR_STRAND_SPREAD = 25.0 # deg off the direction from the crown
+HAIR_STRANDS = 0.5        # strands per texel
+
+
+def hair_strands(sex, sel, crown, px_cm):
+    """detail of the scalp hair texture (mean 1): short strands of random brightness pointing away from the crown
+    (texel (col, row); the shell's UVs are conformal: straight out from it on the texture is straight down the
+    scalp), the scalp darker in the gaps. px_cm: texels per cm"""
+    rng = np.random.default_rng(23 if sex == "male" else 29)
+    ys, xs = np.nonzero(sel)
+    n = int(HAIR_STRANDS * len(ys))
+    k = rng.integers(0, len(ys), n)
+    x, y = xs[k] + rng.uniform(0, 1, n), ys[k] + rng.uniform(0, 1, n)
+    ang = np.arctan2(y - crown[1], x - crown[0]) + np.radians(rng.normal(0, HAIR_STRAND_SPREAD, n))
+    ln = HAIR_STRAND_LEN * px_cm * rng.uniform(0.6, 1.4, n)
+    b = rng.uniform(0.55, 1.45, n)
+    steps = max(2, int(np.ceil(2 * ln.max())))
+    t = np.linspace(0, 1, steps)[None, :]
+    X = (x[:, None] + np.cos(ang)[:, None] * ln[:, None] * t).ravel() - 0.5
+    Y = (y[:, None] + np.sin(ang)[:, None] * ln[:, None] * t).ravel() - 0.5
+    W = np.repeat(1.0 - 0.5 * t, n, 0).ravel()
+    B = np.repeat(b, steps)
+    acc = np.zeros((HAIR_RES, HAIR_RES))
+    bsum = np.zeros((HAIR_RES, HAIR_RES))
+    x0, y0 = np.floor(X).astype(int), np.floor(Y).astype(int)
+    fx, fy = X - x0, Y - y0
+    for ox, oy, w in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+        xi, yi = np.clip(x0 + ox, 0, HAIR_RES - 1), np.clip(y0 + oy, 0, HAIR_RES - 1)
+        np.add.at(acc, (yi, xi), w * W)
+        np.add.at(bsum, (yi, xi), w * W * B)
+    cover = 1 - np.exp(-1.5 * acc)
+    d = np.where(acc > 1e-6, bsum / np.maximum(acc, 1e-6), 1.0) * cover + 0.45 * (1 - cover)
+    return d / d[sel].mean()
+
+
+def hair_texture(sex, m, gains):
+    """scalp hair (the shell of build_hair.py, its own UVs) colour + alpha: from the close-ups with hair (hair.py):
+    coverage -> alpha, with a ragged edge; the colour of the side close-up's hair pixels (matched to the front photo
+    like the skin), filled outwards and kept at HAIR_BLUR scale, times fine procedural strands (hair_strands)"""
+    tri_id, bary = rasterize_uv(m, HAIR_SLOT, HAIR_RES)
+    sel, P, N, _ = texel_points(m, tri_id, bary)
+    if not sel.any():
+        print(f"{sex} Hair: no hair shell (run build_hair.py)", flush=True)
+        return
+    cls, _ = HR.closeups(sex)
+    cov = HR.coverage(cls, P, N)
+    col, w = HR.colour(cls, P, N, np.array(gains["head_side"]))
+    cimg = np.zeros((HAIR_RES, HAIR_RES, 3))
+    wimg = np.zeros((HAIR_RES, HAIR_RES))
+    cimg[sel] = col
+    wimg[sel] = np.clip(w / 0.05, 0, 1) * (cov > HAIR_SOLID)
+    rgb = pull_push(cimg, wimg)
+    r = max(1, int(round(HAIR_BLUR * texel_density(m, HAIR_SLOT, HAIR_RES))))
+    blur = lambda a: iu.box_blur(iu.box_blur(a, r), r)
+    rgb = np.stack([blur(rgb[..., k]) for k in range(3)], 2)
+    # texels the photo hardly sees (the top, the back: filled) take the median hair colour; the photo's light
+    # (brighter towards the camera, shadowed at the back) is damped to HAIR_LIGHT of its contrast
+    med = np.median(col[w > 0.3], 0)
+    seen = np.clip(blur(wimg) / 0.5, 0, 1)[..., None]
+    rgb = med * (np.maximum(rgb, 1e-4) / med) ** (HAIR_LIGHT * seen)
+    ys, xs = np.nonzero(sel)
+    top = int(np.argmax(P[:, 2]))
+    rgb = rgb * hair_strands(sex, sel, (xs[top], ys[top]), texel_density(m, HAIR_SLOT, HAIR_RES))[..., None]
+    rng = np.random.default_rng(31 if sex == "male" else 37)
+    noise = iu.box_blur(rng.uniform(0, 1, (HAIR_RES, HAIR_RES)), 1)
+    noise = (noise - noise.mean()) / noise.std() * HAIR_RAGGED
+    cimg = np.zeros((HAIR_RES, HAIR_RES))
+    cimg[sel] = cov
+    alpha = np.clip((cimg + noise - 0.5) / HAIR_EDGE + 0.5, 0, 1) * sel
+    path = os.path.join(TEX_DIR, f"{sex}_Hair_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
+    print("%s Hair: %d texels, %.0f%% hair, colour (linear, median) %s -> %s" % (
+        sex, sel.sum(), 100 * (alpha[sel] > 0.5).mean(), np.round(np.median(col[cov > HAIR_SOLID], 0), 3), path),
+        flush=True)
+
+
 def build(sex):
     m = load_mesh(sex)
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
@@ -731,6 +818,7 @@ def build(sex):
     eye_texture(sex, views[idx["head_front"]], gains["head_front"])
     json.dump({k: list(map(float, g)) for k, g in gains.items()}, open(os.path.join(C.WORK, f"{sex}_tex_gains.json"), "w"))
     lash_texture(sex, brow_texture(sex, gains["head_front"]))
+    hair_texture(sex, m, gains)
 
 
 def preview(sex):
@@ -822,9 +910,10 @@ def preview(sex):
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 sexes = [a for a in ARGS if a in ("male", "female")] or ["male", "female"]
 for sx in sexes:
-    if "hair" in ARGS:                   # brow and lash textures only, with the photo colour gains of the last full run
-        gain = np.array(json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json")))["head_front"])
-        lash_texture(sx, brow_texture(sx, gain))
+    if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp), with the colour gains of the last full run
+        gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}
+        lash_texture(sx, brow_texture(sx, gains["head_front"]))
+        hair_texture(sx, load_mesh(sx), gains)
         continue
     build(sx)
     if PREVIEW:
