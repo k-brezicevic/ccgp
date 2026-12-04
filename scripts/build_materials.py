@@ -4,8 +4,8 @@
 
 The Head and Body materials: the photo colour map (output/textures/<sex>_<set>_BaseColor.png) -> skin tone ->
 Principled BSDF with subsurface scattering. In base_shared the male and female maps are blended by the Body_Sex
-shape key (driver), like the mesh and the joints. The eyes (R of output/textures/<sex>_Head_Mask.png) keep the photo
-colour (no skin tone), have a faint gloss and no subsurface scattering (both washed the iris out milky).
+shape key (driver), like the mesh and the joints. The Eye material (the eyeballs, build_eyes.py): the eye map
+(<sex>_Eye_BaseColor.png), no skin tone, under a glossy clear coat (the wet cornea).
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -30,9 +30,8 @@ PROPS = {"Melanin": (0.0, -1.0, 4.0, "Skin pigment: + darker / browner, - lighte
          "Roughness": (0.5, 0.2, 0.9, "Skin roughness")}
 GROUP = "CCGP Skin Tone"
 SUBSURFACE = 0.2
-EYE_ROUGHNESS = 0.15         # the eye surface (Head mask R): glossy, but faint: the photo has its own catchlights,
-EYE_SPECULAR = 0.1           # and a broad reflection of the lights across the low-poly eye surface reads as milky
-SKIN_SPECULAR = 0.5
+EYE_ROUGHNESS = 0.35         # eyeball (slot "Eye", build_eyes.py): satin sclera / iris under a glossy coat
+EYE_COAT_ROUGHNESS = 0.03
 
 
 def tone_group():
@@ -129,32 +128,29 @@ def skin_material(mat, ob, set_name, sexes):
     L(col, tone.inputs["Color"])
     drive(tone.inputs["Melanin"], "default_value", ob, "Melanin")
     drive(tone.inputs["Haemoglobin"], "default_value", ob, "Haemoglobin")
-    rough = nt.nodes.new("ShaderNodeValue"); rough.location = (-300, -100); rough.label = "Roughness"
-    drive(rough.outputs[0], "default_value", ob, "Roughness")
-    sss = nt.nodes.new("ShaderNodeValue"); sss.location = (-300, -250); sss.label = "Subsurface"
-    sss.outputs[0].default_value = SUBSURFACE
-    base, rough_out, sss_out = tone.outputs["Color"], rough.outputs[0], sss.outputs[0]
-    if set_name == "Head":       # eyes (mask R): photo colour (no skin tone), wet, no subsurface
-        sep = nt.nodes.new("ShaderNodeSeparateColor"); sep.location = (-300, -450)
-        L(sex_texture(nt, ob, set_name, sexes, "Mask", -450, colour=False), sep.inputs[0])
-        m = sep.outputs[0]
-        mc = nt.nodes.new("ShaderNodeMix"); mc.data_type = "RGBA"; mc.location = (200, 300); mc.label = "eyes: photo colour"
-        L(m, mc.inputs[0]); L(base, mc.inputs[6]); L(col, mc.inputs[7])
-        mr = nt.nodes.new("ShaderNodeMix"); mr.data_type = "FLOAT"; mr.location = (200, -100); mr.label = "eyes: wet"
-        L(m, mr.inputs[0]); L(rough_out, mr.inputs[2]); mr.inputs[3].default_value = EYE_ROUGHNESS
-        ms = nt.nodes.new("ShaderNodeMix"); ms.data_type = "FLOAT"; ms.location = (200, -250); ms.label = "eyes: no subsurface"
-        L(m, ms.inputs[0]); L(sss_out, ms.inputs[2]); ms.inputs[3].default_value = 0.0
-        mp = nt.nodes.new("ShaderNodeMix"); mp.data_type = "FLOAT"; mp.location = (200, -400); mp.label = "eyes: faint specular"
-        L(m, mp.inputs[0]); mp.inputs[2].default_value = SKIN_SPECULAR; mp.inputs[3].default_value = EYE_SPECULAR
-        L(mp.outputs[0], bsdf.inputs["Specular IOR Level"])
-        base, rough_out, sss_out = mc.outputs[2], mr.outputs[0], ms.outputs[0]
-    L(base, bsdf.inputs["Base Color"])
-    L(rough_out, bsdf.inputs["Roughness"])
-    L(sss_out, bsdf.inputs["Subsurface Weight"])
+    L(tone.outputs["Color"], bsdf.inputs["Base Color"])
+    drive(bsdf.inputs["Roughness"], "default_value", ob, "Roughness")
+    bsdf.inputs["Subsurface Weight"].default_value = SUBSURFACE
     bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
     bsdf.inputs["Subsurface Scale"].default_value = 0.012              # metres
-    bsdf.inputs["Specular IOR Level"].default_value = SKIN_SPECULAR     # Body; Head: from the eye mix
+    bsdf.inputs["Specular IOR Level"].default_value = 0.5
     L(bsdf.outputs[0], out.inputs[0])
+
+
+def eye_material(mat, ob, sexes):
+    """eyeball: the eye map, no skin tone; a glossy clear coat (the wet cornea) over a satin sclera / iris"""
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
+    nt.links.new(sex_texture(nt, ob, "Eye", sexes, "BaseColor", 300), bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = EYE_ROUGHNESS
+    bsdf.inputs["Coat Weight"].default_value = 1.0
+    bsdf.inputs["Coat Roughness"].default_value = EYE_COAT_ROUGHNESS
+    bsdf.inputs["Coat IOR"].default_value = 1.376                     # cornea
+    bsdf.inputs["Specular IOR Level"].default_value = 0.1             # the reflection is the coat's (cornea, tear film)
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
 
 
 def build(blend, obj_name, sexes):
@@ -171,6 +167,9 @@ def build(blend, obj_name, sexes):
         mat = ob.material_slots[i].material
         assert mat and mat.name.startswith(set_name), "slot %d is %s" % (i, mat and mat.name)
         skin_material(mat, ob, set_name, sexes)
+    mat = ob.material_slots[2].material
+    assert mat and mat.name.startswith("Eye"), "slot 2 is %s" % (mat and mat.name)
+    eye_material(mat, ob, sexes)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 

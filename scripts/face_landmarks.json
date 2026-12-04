@@ -1,5 +1,5 @@
 {
- "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed).",
+ "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed). front.iris: iris centres (template match, 6 mm dark disc); side.cornea_front: front of the cornea at the eye.",
  "male": {
   "front": {
    "eye_outer": [
@@ -53,7 +53,17 @@
     912
    ],
    "ear_top_row": 550,
-   "ear_bottom_row": 805
+   "ear_bottom_row": 805,
+   "iris": [
+    [
+     363,
+     565
+    ],
+    [
+     661,
+     567
+    ]
+   ]
   },
   "side": {
    "eye_outer": [
@@ -127,6 +137,10 @@
      483,
      495
     ]
+   ],
+   "cornea_front": [
+    857,
+    500
    ]
   }
  },
@@ -183,7 +197,17 @@
     850
    ],
    "ear_top_row": 572,
-   "ear_bottom_row": 800
+   "ear_bottom_row": 800,
+   "iris": [
+    [
+     383,
+     594
+    ],
+    [
+     640,
+     593
+    ]
+   ]
   },
   "side": {
    "eye_outer": [
@@ -257,6 +281,10 @@
      552,
      483
     ]
+   ],
+   "cornea_front": [
+    914,
+    494
    ]
   }
  }

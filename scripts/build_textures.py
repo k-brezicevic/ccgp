@@ -15,7 +15,8 @@ The side photos show one side of the body; the other side uses them mirrored. Be
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
 
-Output: output/textures/<sex>_<Head|Body>_BaseColor.png (sRGB). Shared topology and UVs: every texture fits every
+Output: output/textures/<sex>_<Head|Body|Eye>_BaseColor.png (sRGB; Eye: procedural, colours from the close-up).
+Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
 import json
@@ -446,9 +447,18 @@ def angle_shading(v, P, N, c, w, label):
     return np.interp(cs, centres, ratio)
 
 
-def eye_mask(sex, P, N):
-    """1 on the eye surface (inside the lid margin: the ellipse face_build.build_eye puts it on, from the face
-    landmarks), fading to 0 at the margin over the outer 15%; mirrored to -x"""
+EYE_RES = 1024
+
+
+def smooth(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def eye_texture(sex, view, gain):
+    """eyeball colour map (UVs from build_eyes.py: the pupil at the centre, the iris out to common.EYE_IRIS_DEG,
+    then the sclera). Procedural (pupil, radial iris fibres, collarette, limbal ring, sclera reddening towards the
+    back) with the iris and sclera colours of the bald front close-up inside the lid opening"""
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
     f = HEAD.head_model(sex, lm)["face"]
     eo, ei = f["eye_outer"], f["eye_inner"]
@@ -456,13 +466,55 @@ def eye_mask(sex, P, N):
     a = abs(eo[0] - ei[0]) / 2
     t = math.atan2(eo[1] - ei[1], eo[0] - ei[0])
     up, dn = f["lid_top"] - cz, cz - f["lid_bottom"]
-    dx, dz = np.abs(P[:, 0]) - cx, P[:, 2] - cz
-    x0 = dx * math.cos(t) + dz * math.sin(t)
-    z0 = -dx * math.sin(t) + dz * math.cos(t)
-    r = np.hypot(x0 / a, z0 / np.where(z0 > 0, up, dn))
-    s = np.clip((1.0 - r) / 0.15, 0, 1)
-    front = (P[:, 1] < f["eye_outer_y"] + 1.0) & (N[:, 1] < -0.2)
-    return s * s * (3 - 2 * s) * front
+    g = np.linspace(-1, 1, 81)
+    x0, z0 = np.meshgrid(g * a, g * max(up, dn))
+    inside = np.hypot(x0 / a, z0 / np.where(z0 > 0, up, dn)) < 0.75           # clear of the lids and lashes
+    x0, z0 = x0[inside], z0[inside]
+    cols = []
+    for sx in (1, -1):
+        P = np.stack([sx * (cx + x0 * math.cos(t) - z0 * math.sin(t)), np.zeros(len(x0)),
+                      cz + x0 * math.sin(t) + z0 * math.cos(t)], 1)
+        c, r = view.to_px(P)
+        c = np.clip(np.round(c).astype(int), 0, view.img.shape[1] - 1)
+        r = np.clip(np.round(r).astype(int), 0, view.img.shape[0] - 1)
+        cols.append(view.img[r, c] * gain)
+    cols = np.concatenate(cols)
+    lum = cols @ np.array([0.2126, 0.7152, 0.0722])
+    q = np.percentile(lum, [8, 35, 80])
+    iris = np.median(cols[(lum > q[0]) & (lum < q[1])], 0)
+    sclera = np.median(cols[lum > q[2]], 0)
+    ls = sclera @ np.array([0.2126, 0.7152, 0.0722])
+    sclera = ls + 0.25 * (sclera - ls)                                        # off-white: the photo sclera picks up
+    sclera = sclera * (0.4 / ls)                                              # the warm light and shading
+    print("   eye colours (linear): iris %s, sclera %s" % (np.round(iris, 3), np.round(sclera, 3)), flush=True)
+    u = (np.arange(EYE_RES) + 0.5) / EYE_RES
+    U, V = np.meshgrid(u, u)
+    rho = np.clip(2 * np.hypot(U - 0.5, V - 0.5), 0, 1)
+    th = math.pi * rho ** (1 / C.EYE_UV_POW)
+    ph = np.arctan2(V - 0.5, U - 0.5)
+    ti = math.radians(C.EYE_IRIS_DEG)
+    tp = 0.32 * ti
+    s = (th - tp) / (ti - tp)                                                     # 0 pupil edge .. 1 limbus
+    rng = np.random.default_rng(7 if sex == "male" else 11)
+    fib = np.zeros_like(th)
+    for k in range(24):                                                           # radial fibres, slightly wavy
+        fr = rng.integers(18, 110)
+        fib += rng.uniform(0.3, 1.0) * np.sin(fr * ph + rng.uniform(0, 2 * math.pi) + rng.uniform(-2, 2) * s)
+    fib /= np.abs(fib).max()
+    col = iris[None, None, :] * (1 + 0.35 * fib[..., None])
+    col *= (1 + 0.35 * np.exp(-((s - 0.28) / 0.1) ** 2))[..., None]               # collarette
+    col *= (1 - 0.65 * smooth(0.72, 1.0, s))[..., None]                           # limbal ring
+    pupil = smooth(tp + 0.015, tp - 0.015, th)[..., None]
+    col = col * (1 - pupil) + 0.004 * pupil
+    back = smooth(math.radians(60), math.radians(115), th)[..., None]
+    scl = sclera * (1 - back) + sclera * np.array([1.0, 0.78, 0.75]) * back
+    scl = scl * (1 - 0.12 * smooth(ti + 0.12, ti, th))[..., None]                 # slightly darker at the limbus
+    scl = scl * (1 - 0.3 * smooth(math.radians(40), math.radians(80), th))[..., None]   # shaded by the lids at the sides
+    w = smooth(ti - 0.01, ti + 0.04, th)[..., None]
+    out = col * (1 - w) + scl * w
+    path = os.path.join(TEX_DIR, f"{sex}_Eye_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(out, 0, 1)))
+    print(f"{sex} Eye: -> {path}", flush=True)
 
 
 def build(sex):
@@ -478,12 +530,7 @@ def build(sex):
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
-        if name == "Head":       # material masks (linear): R = eyes (no subsurface, wet, no skin tone); G, B spare
-            mask = np.zeros((RES, RES, 3))
-            mask[sel, 0] = eye_mask(sex, P, N)
-            iu.save_rgb(os.path.join(TEX_DIR, f"{sex}_Head_Mask.png"), mask)
-            print(f"   eye mask: {(mask[..., 0] > 0.5).sum()} texels", flush=True)
-        samples =[v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
@@ -542,6 +589,7 @@ def build(sex):
         path = os.path.join(TEX_DIR, f"{sex}_{name}_BaseColor.png")
         iu.save_rgb(path, lin_to_srgb(out))
         print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
+    eye_texture(sex, views[idx["head_front"]], gains["head_front"])
 
 
 def preview(sex):

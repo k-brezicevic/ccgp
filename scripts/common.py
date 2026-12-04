@@ -16,6 +16,10 @@ OUTPUT = os.path.join(ROOT, "output")
 os.makedirs(OUTPUT, exist_ok=True)
 
 HEIGHT = {"male": 178.0, "female": 165.0}
+# eyeball UVs (build_eyes.py) and texture (build_textures.py): UV radius = 0.5 (theta / pi)^EYE_UV_POW around the
+# front pole (theta: angle from the gaze axis); the cornea / iris edge at EYE_IRIS_DEG
+EYE_UV_POW = 0.6
+EYE_IRIS_DEG = 30.0
 TRI_BUDGET = (5000, 10000)
 HAND_LEN_RATIO = 0.108   # wrist crease -> middle fingertip, fraction of stature
 

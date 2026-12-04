@@ -24,12 +24,9 @@
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
-#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
-#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
@@ -107,8 +104,7 @@ USkeletalMesh* ImportMesh(const FString& File, const FString& Name, USkeleton* S
 	return Mesh;
 }
 
-/** bColour: sRGB colour map; else a linear mask (no sRGB, mask compression) */
-UTexture2D* ImportTexture(const FString& File, const FString& Name, bool bColour = true)
+UTexture2D* ImportTexture(const FString& File, const FString& Name)
 {
 	if (!FPaths::FileExists(File))
 	{
@@ -130,8 +126,7 @@ UTexture2D* ImportTexture(const FString& File, const FString& Name, bool bColour
 		return nullptr;
 	}
 	Tex->Modify();
-	Tex->SRGB = bColour;
-	Tex->CompressionSettings = bColour ? TC_Default : TC_Masks;
+	Tex->SRGB = true;
 	Tex->LODGroup = TEXTUREGROUP_Character;
 	Tex->PostEditChange();
 	return Tex;
@@ -154,19 +149,9 @@ UMaterialExpressionScalarParameter* Scalar(UMaterial* M, const TCHAR* Name, floa
 	return P;
 }
 
-/**
- * M_CCGP_Skin, the same skin model as the Blender materials (scripts/build_materials.py):
- *   colour = lerp(BaseColor_Male, BaseColor_Female, BodySex) x exp(-(Melanin (0.88, 1, 1.18) + Haemoglobin (0, 1, 0.6)))
- * BodySex, Melanin, Haemoglobin come from the component's Custom Primitive Data 0, 1, 2 (per character, no dynamic
- * material instance needed); Roughness is a material parameter. Subsurface Profile shading (the engine's default skin
- * profile). With the static switch HasMask (the Head instances), R of lerp(Mask_Male, Mask_Female, BodySex) marks
- * the eyes: photo colour (no skin tone), EyeRoughness, EyeSpecular (faint: a broad reflection reads as milky; the
- * photo has its own catchlights), no subsurface scattering (Opacity 0; it washed the iris out).
- */
-UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, UTexture2D* DefaultMaskMale,
-	UTexture2D* DefaultMaskFemale)
+/** a material asset under DestPath (created, or emptied for a rebuild), skeletal mesh + morph target usage */
+UMaterial* NewMaterial(const FString& Name, EMaterialShadingModel Shading)
 {
-	const FString Name = TEXT("M_CCGP_Skin");
 	UMaterial* M = LoadAsset<UMaterial>(Name);
 	if (!M)
 	{
@@ -179,83 +164,45 @@ UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, UTex
 	}
 	M->Modify();
 	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
-	M->SetShadingModel(MSM_SubsurfaceProfile);
+	M->SetShadingModel(Shading);
 	M->SetUsageByFlag(MATUSAGE_SkeletalMesh, true);
 	M->SetUsageByFlag(MATUSAGE_MorphTargets, true);
+	return M;
+}
 
-	UMaterialExpressionTextureSampleParameter2D* Tex[4];
-	const TCHAR* TexNames[4] = {TEXT("BaseColor_Male"), TEXT("BaseColor_Female"), TEXT("Mask_Male"), TEXT("Mask_Female")};
-	UTexture2D* TexDefaults[4] = {DefaultMale, DefaultFemale, DefaultMaskMale, DefaultMaskFemale};
-	for (int32 i = 0; i < 4; ++i)
+/** <Prefix>_Male / <Prefix>_Female colour texture parameters, lerped by BodySex (Custom Primitive Data 0) */
+UMaterialExpressionLinearInterpolate* SexBlend(UMaterial* M, const TCHAR* Prefix, UTexture2D* DefaultMale,
+	UTexture2D* DefaultFemale, bool& bOk)
+{
+	UMaterialExpressionTextureSampleParameter2D* Tex[2];
+	UTexture2D* TexDefaults[2] = {DefaultMale, DefaultFemale};
+	for (int32 i = 0; i < 2; ++i)
 	{
-		Tex[i] = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -1200, -700 + 300 * i);
-		Tex[i]->ParameterName = TexNames[i];
+		Tex[i] = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -1200, -400 + 300 * i);
+		Tex[i]->ParameterName = FName(FString::Printf(TEXT("%s_%s"), Prefix, i ? TEXT("Female") : TEXT("Male")));
 		Tex[i]->Group = TEXT("CCGP");
 		Tex[i]->Texture = TexDefaults[i];
-		Tex[i]->SamplerType = i < 2 ? SAMPLERTYPE_Color : SAMPLERTYPE_Masks;
+		Tex[i]->SamplerType = SAMPLERTYPE_Color;
 	}
-	UMaterialExpressionScalarParameter* BodySex = Scalar(M, TEXT("BodySex"), 0.f, 0, 600);
-	UMaterialExpressionScalarParameter* Melanin = Scalar(M, TEXT("Melanin"), 0.f, 1, 700);
-	UMaterialExpressionScalarParameter* Haemoglobin = Scalar(M, TEXT("Haemoglobin"), 0.f, 2, 800);
-	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.5f, -1, 950);
-	UMaterialExpressionScalarParameter* EyeRoughness = Scalar(M, TEXT("EyeRoughness"), 0.15f, -1, 1050);
-	UMaterialExpressionScalarParameter* EyeSpecular = Scalar(M, TEXT("EyeSpecular"), 0.1f, -1, 1150);
-	UMaterialExpressionConstant* SkinSpecular = NewExpression<UMaterialExpressionConstant>(M, -850, 400);
-	SkinSpecular->R = 0.5f;
+	UMaterialExpressionScalarParameter* BodySex = Scalar(M, TEXT("BodySex"), 0.f, 0, 200);
+	UMaterialExpressionLinearInterpolate* Lerp = NewExpression<UMaterialExpressionLinearInterpolate>(M, -850, -250);
+	bOk = UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[0], TEXT("RGB"), Lerp, TEXT("A")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[1], TEXT("RGB"), Lerp, TEXT("B")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(BodySex, TEXT(""), Lerp, TEXT("Alpha"));
+	return Lerp;
+}
 
-	UMaterialExpressionLinearInterpolate* Lerp = NewExpression<UMaterialExpressionLinearInterpolate>(M, -850, -550);
-	UMaterialExpressionLinearInterpolate* MaskLerp = NewExpression<UMaterialExpressionLinearInterpolate>(M, -850, 0);
-	UMaterialExpressionConstant* Zero = NewExpression<UMaterialExpressionConstant>(M, -850, 200);
-	UMaterialExpressionStaticSwitchParameter* HasMask = NewExpression<UMaterialExpressionStaticSwitchParameter>(M, -600, 0);
-	HasMask->ParameterName = TEXT("HasMask");
-	HasMask->Group = TEXT("CCGP");
-	HasMask->DefaultValue = false;
-	UMaterialExpressionCustom* Tone = NewExpression<UMaterialExpressionCustom>(M, -550, -400);
-	Tone->Description = TEXT("Skin Tone");
-	Tone->OutputType = CMOT_Float3;
-	Tone->Code = TEXT("return Color * exp(-(Melanin * float3(0.88, 1.0, 1.18) + Haemoglobin * float3(0.0, 1.0, 0.6)));");
-	Tone->Inputs.Reset();
-	for (const TCHAR* In : {TEXT("Color"), TEXT("Melanin"), TEXT("Haemoglobin")})
-	{
-		FCustomInput& CI = Tone->Inputs.AddDefaulted_GetRef();
-		CI.InputName = In;
-	}
-	UMaterialExpressionLinearInterpolate* EyeColour = NewExpression<UMaterialExpressionLinearInterpolate>(M, -250, -400);
-	UMaterialExpressionLinearInterpolate* EyeRough = NewExpression<UMaterialExpressionLinearInterpolate>(M, -250, 100);
-	UMaterialExpressionOneMinus* Scatter = NewExpression<UMaterialExpressionOneMinus>(M, -250, 300);
-	UMaterialExpressionLinearInterpolate* EyeSpec = NewExpression<UMaterialExpressionLinearInterpolate>(M, -250, 450);
-
-	auto Link = [](UMaterialExpression* From, const TCHAR* Out, UMaterialExpression* To, const TCHAR* In)
-	{
-		return UMaterialEditingLibrary::ConnectMaterialExpressions(From, Out, To, In);
-	};
-	bool bOk = Link(Tex[0], TEXT("RGB"), Lerp, TEXT("A")) && Link(Tex[1], TEXT("RGB"), Lerp, TEXT("B")) &&
-		Link(BodySex, TEXT(""), Lerp, TEXT("Alpha")) &&
-		Link(Tex[2], TEXT("R"), MaskLerp, TEXT("A")) && Link(Tex[3], TEXT("R"), MaskLerp, TEXT("B")) &&
-		Link(BodySex, TEXT(""), MaskLerp, TEXT("Alpha")) &&
-		Link(MaskLerp, TEXT(""), HasMask, TEXT("True")) && Link(Zero, TEXT(""), HasMask, TEXT("False")) &&
-		Link(Lerp, TEXT(""), Tone, TEXT("Color")) && Link(Melanin, TEXT(""), Tone, TEXT("Melanin")) &&
-		Link(Haemoglobin, TEXT(""), Tone, TEXT("Haemoglobin")) &&
-		Link(Tone, TEXT(""), EyeColour, TEXT("A")) && Link(Lerp, TEXT(""), EyeColour, TEXT("B")) &&
-		Link(HasMask, TEXT(""), EyeColour, TEXT("Alpha")) &&
-		Link(Roughness, TEXT(""), EyeRough, TEXT("A")) && Link(EyeRoughness, TEXT(""), EyeRough, TEXT("B")) &&
-		Link(HasMask, TEXT(""), EyeRough, TEXT("Alpha")) &&
-		Link(HasMask, TEXT(""), Scatter, TEXT("")) &&
-		Link(SkinSpecular, TEXT(""), EyeSpec, TEXT("A")) && Link(EyeSpecular, TEXT(""), EyeSpec, TEXT("B")) &&
-		Link(HasMask, TEXT(""), EyeSpec, TEXT("Alpha")) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(EyeSpec, TEXT(""), MP_Specular) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(EyeColour, TEXT(""), MP_BaseColor) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(EyeRough, TEXT(""), MP_Roughness) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(Scatter, TEXT(""), MP_Opacity);
+UMaterial* Finish(UMaterial* M, bool bOk)
+{
 	if (!bOk)
 	{
-		UE_LOG(LogCCGP, Error, TEXT("could not connect the %s nodes"), *Name);
+		UE_LOG(LogCCGP, Error, TEXT("could not connect the %s nodes"), *M->GetName());
 		return nullptr;
 	}
 	const TArray<FString> Errors = UMaterialEditingLibrary::RecompileMaterial(M);
 	for (const FString& E : Errors)
 	{
-		UE_LOG(LogCCGP, Error, TEXT("%s: %s"), *Name, *E);
+		UE_LOG(LogCCGP, Error, TEXT("%s: %s"), *M->GetName(), *E);
 	}
 	if (Errors.Num())
 	{
@@ -265,9 +212,72 @@ UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, UTex
 	return M;
 }
 
-/** MaskMale / MaskFemale null: no material masks (HasMask off) */
-UMaterialInstanceConstant* SkinInstance(UMaterial* Parent, const FString& Name, UTexture2D* Male, UTexture2D* Female,
-	UTexture2D* MaskMale, UTexture2D* MaskFemale)
+/**
+ * M_CCGP_Skin, the same skin model as the Blender materials (scripts/build_materials.py):
+ *   colour = lerp(BaseColor_Male, BaseColor_Female, BodySex) x exp(-(Melanin (0.88, 1, 1.18) + Haemoglobin (0, 1, 0.6)))
+ * BodySex, Melanin, Haemoglobin come from the component's Custom Primitive Data 0, 1, 2 (per character, no dynamic
+ * material instance needed); Roughness is a material parameter. Subsurface Profile shading (the engine's default skin
+ * profile).
+ */
+UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+{
+	UMaterial* M = NewMaterial(TEXT("M_CCGP_Skin"), MSM_SubsurfaceProfile);
+	if (!M)
+	{
+		return nullptr;
+	}
+	bool bOk = false;
+	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("BaseColor"), DefaultMale, DefaultFemale, bOk);
+	UMaterialExpressionScalarParameter* Melanin = Scalar(M, TEXT("Melanin"), 0.f, 1, 300);
+	UMaterialExpressionScalarParameter* Haemoglobin = Scalar(M, TEXT("Haemoglobin"), 0.f, 2, 400);
+	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.5f, -1, 550);
+	UMaterialExpressionCustom* Tone = NewExpression<UMaterialExpressionCustom>(M, -550, -100);
+	Tone->Description = TEXT("Skin Tone");
+	Tone->OutputType = CMOT_Float3;
+	Tone->Code = TEXT("return Color * exp(-(Melanin * float3(0.88, 1.0, 1.18) + Haemoglobin * float3(0.0, 1.0, 0.6)));");
+	Tone->Inputs.Reset();
+	for (const TCHAR* In : {TEXT("Color"), TEXT("Melanin"), TEXT("Haemoglobin")})
+	{
+		FCustomInput& CI = Tone->Inputs.AddDefaulted_GetRef();
+		CI.InputName = In;
+	}
+	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(Lerp, TEXT(""), Tone, TEXT("Color")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Melanin, TEXT(""), Tone, TEXT("Melanin")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Haemoglobin, TEXT(""), Tone, TEXT("Haemoglobin")) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Tone, TEXT(""), MP_BaseColor) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness);
+	return Finish(M, bOk);
+}
+
+/**
+ * M_CCGP_Eye (the eyeballs): lerp(Eye_Male, Eye_Female, BodySex), no skin tone; Clear Coat shading: a glossy coat
+ * (the wet cornea, ClearCoatRoughness) over a satin sclera / iris (Roughness, low Specular: the reflection is the
+ * coat's), as the Blender material.
+ */
+UMaterial* EyeMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+{
+	UMaterial* M = NewMaterial(TEXT("M_CCGP_Eye"), MSM_ClearCoat);
+	if (!M)
+	{
+		return nullptr;
+	}
+	bool bOk = false;
+	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("Eye"), DefaultMale, DefaultFemale, bOk);
+	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.35f, -1, 550);
+	UMaterialExpressionScalarParameter* Coat = Scalar(M, TEXT("ClearCoat"), 1.f, -1, 650);
+	UMaterialExpressionScalarParameter* CoatRoughness = Scalar(M, TEXT("ClearCoatRoughness"), 0.03f, -1, 750);
+	UMaterialExpressionScalarParameter* Specular = Scalar(M, TEXT("Specular"), 0.1f, -1, 850);
+	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialProperty(Lerp, TEXT(""), MP_BaseColor) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Coat, TEXT(""), MP_CustomData0) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(CoatRoughness, TEXT(""), MP_CustomData1) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Specular, TEXT(""), MP_Specular);
+	return Finish(M, bOk);
+}
+
+/** instance of Parent with <Prefix>_Male / <Prefix>_Female set */
+UMaterialInstanceConstant* SexInstance(UMaterial* Parent, const FString& Name, const TCHAR* Prefix, UTexture2D* Male,
+	UTexture2D* Female)
 {
 	UMaterialInstanceConstant* MI = LoadAsset<UMaterialInstanceConstant>(Name);
 	if (!MI)
@@ -282,21 +292,14 @@ UMaterialInstanceConstant* SkinInstance(UMaterial* Parent, const FString& Name, 
 	}
 	MI->Modify();
 	UMaterialEditingLibrary::SetMaterialInstanceParent(MI, Parent);
-	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("BaseColor_Male"), Male);
-	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("BaseColor_Female"), Female);
-	const bool bMask = MaskMale && MaskFemale;
-	UMaterialEditingLibrary::SetMaterialInstanceStaticSwitchParameterValue(MI, TEXT("HasMask"), bMask);
-	if (bMask)
-	{
-		UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("Mask_Male"), MaskMale);
-		UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, TEXT("Mask_Female"), MaskFemale);
-	}
+	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, FName(FString(Prefix) + TEXT("_Male")), Male);
+	UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(MI, FName(FString(Prefix) + TEXT("_Female")), Female);
 	UMaterialEditingLibrary::UpdateMaterialInstance(MI);
 	return MI;
 }
 
-/** slot "Head..." -> Materials[0], "Body..." -> Materials[1] */
-void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body)
+/** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye */
+void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body, UMaterialInterface* Eye)
 {
 	Mesh->Modify();
 	for (FSkeletalMaterial& Slot : Mesh->GetMaterials())
@@ -309,6 +312,10 @@ void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInt
 		else if (S.StartsWith(TEXT("Body")))
 		{
 			Slot.MaterialInterface = Body;
+		}
+		else if (S.StartsWith(TEXT("Eye")))
+		{
+			Slot.MaterialInterface = Eye;
 		}
 		else
 		{
@@ -491,56 +498,54 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		return 1;
 	}
-	// skin: T_CCGP_<Sex>_<Set>_BaseColor (+ T_CCGP_<Sex>_Head_Mask) -> M_CCGP_Skin -> MI_CCGP_<Set> (male + female
-	// maps, blended by BodySex) on SKM_CCGP_Base, MI_CCGP_Female_<Set> (female maps only) on SKM_CCGP_Female
+	// skin: T_CCGP_<Sex>_<Set>_BaseColor -> M_CCGP_Skin (Head, Body) / M_CCGP_Eye (Eye) -> MI_CCGP_<Set> (male +
+	// female maps, blended by BodySex) on SKM_CCGP_Base, MI_CCGP_Female_<Set> (female maps only) on SKM_CCGP_Female
 	TArray<UPackage*> Packages;
 	TMap<FString, UTexture2D*> Tex;
+	const TCHAR* Sets[3] = {TEXT("Head"), TEXT("Body"), TEXT("Eye")};
 	for (const TCHAR* Sex : {TEXT("Male"), TEXT("Female")})
 	{
-		for (const TCHAR* Kind : {TEXT("Head_BaseColor"), TEXT("Body_BaseColor"), TEXT("Head_Mask")})
+		for (const TCHAR* Set : Sets)
 		{
-			const FString File = OutputDir / TEXT("textures") / FString::Printf(TEXT("%s_%s.png"), *FString(Sex).ToLower(), Kind);
-			UTexture2D* T = ImportTexture(File, FString::Printf(TEXT("T_CCGP_%s_%s"), Sex, Kind),
-				!FString(Kind).EndsWith(TEXT("Mask")));
+			const FString File = OutputDir / TEXT("textures") / FString::Printf(TEXT("%s_%s_BaseColor.png"), *FString(Sex).ToLower(), Set);
+			UTexture2D* T = ImportTexture(File, FString::Printf(TEXT("T_CCGP_%s_%s_BaseColor"), Sex, Set));
 			if (!T)
 			{
 				return 1;
 			}
-			Tex.Add(FString(Sex) + Kind, T);
+			Tex.Add(FString(Sex) + Set, T);
 			Packages.Add(T->GetPackage());
 		}
 	}
-	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody_BaseColor")], Tex[TEXT("FemaleBody_BaseColor")],
-		Tex[TEXT("MaleHead_Mask")], Tex[TEXT("FemaleHead_Mask")]);
-	if (!Skin)
+	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")]);
+	UMaterial* EyeM = EyeMaterial(Tex[TEXT("MaleEye")], Tex[TEXT("FemaleEye")]);
+	if (!Skin || !EyeM)
 	{
 		return 1;
 	}
 	Packages.Add(Skin->GetPackage());
-	UMaterialInstanceConstant* MI[4];
-	int32 k = 0;
-	for (const TCHAR* Set : {TEXT("Head"), TEXT("Body")})
+	Packages.Add(EyeM->GetPackage());
+	UMaterialInstanceConstant* MI[6];
+	for (int32 k = 0; k < 3; ++k)
 	{
-		const bool bHead = k == 0;
-		UTexture2D* M = Tex[FString(TEXT("Male")) + Set + TEXT("_BaseColor")];
-		UTexture2D* F = Tex[FString(TEXT("Female")) + Set + TEXT("_BaseColor")];
-		UTexture2D* MM = bHead ? Tex[TEXT("MaleHead_Mask")] : nullptr;
-		UTexture2D* FM = bHead ? Tex[TEXT("FemaleHead_Mask")] : nullptr;
-		MI[k] = SkinInstance(Skin, FString::Printf(TEXT("MI_CCGP_%s"), Set), M, F, MM, FM);
-		MI[k + 2] = SkinInstance(Skin, FString::Printf(TEXT("MI_CCGP_Female_%s"), Set), F, F, FM, FM);
-		if (!MI[k] || !MI[k + 2])
+		UMaterial* Parent = k == 2 ? EyeM : Skin;
+		const TCHAR* Prefix = k == 2 ? TEXT("Eye") : TEXT("BaseColor");
+		UTexture2D* M = Tex[FString(TEXT("Male")) + Sets[k]];
+		UTexture2D* F = Tex[FString(TEXT("Female")) + Sets[k]];
+		MI[k] = SexInstance(Parent, FString::Printf(TEXT("MI_CCGP_%s"), Sets[k]), Prefix, M, F);
+		MI[k + 3] = SexInstance(Parent, FString::Printf(TEXT("MI_CCGP_Female_%s"), Sets[k]), Prefix, F, F);
+		if (!MI[k] || !MI[k + 3])
 		{
 			return 1;
 		}
-		++k;
 	}
 	for (UMaterialInstanceConstant* I : MI)
 	{
 		Packages.Add(I->GetPackage());
 	}
-	AssignMaterials(Base, MI[0], MI[1]);
-	AssignMaterials(Female, MI[2], MI[3]);
-	UE_LOG(LogCCGP, Display, TEXT("skin: 6 textures, M_CCGP_Skin, MI_CCGP_Head/Body (Base), MI_CCGP_Female_Head/Body (Female)"));
+	AssignMaterials(Base, MI[0], MI[1], MI[2]);
+	AssignMaterials(Female, MI[3], MI[4], MI[5]);
+	UE_LOG(LogCCGP, Display, TEXT("skin: 6 textures, M_CCGP_Skin, M_CCGP_Eye, MI_CCGP_Head/Body/Eye (Base), MI_CCGP_Female_Head/Body/Eye (Female)"));
 
 	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, JointOffsets(Base, Female));
 	if (!ABP)

@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 10,694 / 21,384 | A-pose, symmetric; 10,432 quads, 470 tris, 16 n-gons; no self-intersections, manifold |
-| `output/female_base.blend` / `.fbx` | 10,694 / 21,384 | the male topology refitted to her shape (same vertex order) |
-| `output/base_shared.blend` / `.fbx` | 10,694 / 21,384 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
+| `output/male_base.blend` / `.fbx` | 11,444 / 22,840 | A-pose, symmetric; 11,112 quads, 566 tris, 16 n-gons (incl. the eyeballs: 724 verts, 1,440 tris); no self-intersections |
+| `output/female_base.blend` / `.fbx` | 11,444 / 22,840 | the male topology refitted to her shape (same vertex order) |
+| `output/base_shared.blend` / `.fbx` | 11,444 / 22,840 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -17,6 +17,15 @@ and front/side reference image empties (linked from `References/`, which is not 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
 extruded ears with rim and concha. The centre-line profile is fitted to the side close-up to ~1 mm.
+
+Eyes: the lid openings are open, with an inner lid rim (a strip from the lid margin back onto the eyeball, so no gap
+shows), and each holds an eyeball (12 mm radius, 1 mm corneal bulge, 24 x 16 segments, pole forward) in the third
+material slot `Eye` with its own 0-1 UV square (pupil at the centre). The ball is placed from the head close-ups:
+its centre at the iris of the front photo, the corneal apex at the cornea of the side photo, looking straight ahead.
+The lids are fitted to it (the photo hull filled the sockets): the lid margin follows the eye outline of the front
+photo and lies on the ball, 0.3 mm off it, reaching the canthus depth of the side photo at the corners; the next
+rings (lid, crease, orbital rim) follow. The ball follows the `head` bone (the rim takes the lid margin's weights),
+and in `base_shared` `Body_Sex` moves it to the female position.
 
 UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
 0-1 square:
@@ -58,10 +67,11 @@ masked out, and so is the hanging arm in the side photo for the body behind it (
 thigh); each photo is colour-matched, and its shading by viewing angle (skin turned away from the camera is darker)
 is divided out so the photos agree where they meet; unseen texels are filled from their surroundings). The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
-with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The eyes (R of
-`<sex>_Head_Mask.png`, the eye surface inside the lid margin) keep the photo colour (no skin tone), have a faint
-gloss (roughness 0.15, specular 0.1: the photo has its own catchlights) and no subsurface scattering, which washed the
-iris out milky. Skin controls (object
+with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:
+`<sex>_Eye_BaseColor.png` (procedural: pupil, iris fibres, limbal ring, sclera; the iris colour from the
+bald front close-up, the sclera an off-white of its tint), no skin tone, satin (roughness 0.35, low specular) under a
+glossy clear coat (the wet cornea). Skin controls
+(object
 custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 
 | property | range | effect |
@@ -70,7 +80,7 @@ custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 | `Haemoglobin` | -0.5 .. 0.5 | colour x exp(-h (0, 1, 0.6)): + redder, - paler |
 | `Roughness` | 0.2 .. 0.9 | skin roughness (0.5) |
 
-Not yet: the eyes look closed (no eyeballs in the mesh yet), areas no photo shows (under the underwear, back of the
+Not yet: areas no photo shows (under the underwear, back of the
 skull, soles) are smooth fill without detail, and Melanin also darkens the lips (more feature masks come
 with the age / feature phase).
 
@@ -91,13 +101,13 @@ skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex
 `SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
 and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
 
-It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body>_BaseColor`) and builds the skin material
+It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye>_BaseColor`) and builds the skin material
 `M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
 (male and female maps, blended by `BodySex`) on `SKM_CCGP_Base`, `MI_CCGP_Female_Head` / `_Body` (female maps) on
 `SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
 0, 1, 2 (Set Custom Primitive Data Float: per character, no dynamic material instance); `Roughness` is a material
-parameter. The Head instances (static switch `HasMask`) read the eye mask (`T_CCGP_<Sex>_Head_Mask`, linear):
-photo colour, `EyeRoughness` (0.15), `EyeSpecular` (0.1) and no subsurface (Opacity 0) in the eyes.
+parameter. The eyeballs: `T_CCGP_<Sex>_Eye_BaseColor` -> `M_CCGP_Eye` (Clear Coat shading: `Roughness` 0.35,
+`ClearCoatRoughness` 0.03; male / female maps blended by `BodySex`) -> `MI_CCGP_Eye` / `MI_CCGP_Female_Eye`.
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
@@ -117,7 +127,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> eyes -> skin -> renders
 ```
 
 | script | what it does |
@@ -132,8 +142,10 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
-| `build_textures.py` | skin colour textures projected from the photos -> `output/textures` (`TEX_PREVIEW=1`: comparison renders) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface) on the three outputs |
+| `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
+| `fbx_export.py` | FBX export in the Mannequin conventions (rig and eye steps) |
+| `build_textures.py` | skin colour textures projected from the photos, eye textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface) and the eye material on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 
