@@ -107,7 +107,8 @@ skin-coloured underwear without straps exists, it is used instead, warped onto t
 mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes `work/renders/<sex>_align_<view>.png`; background, grey / white underwear and hair are
 masked out, and so is the hanging arm in the side photo for the body behind it (side of the torso, outer
 thigh); each photo is colour-matched, and its shading by viewing angle (skin turned away from the camera is darker)
-is divided out so the photos agree where they meet; unseen texels are filled from their surroundings). The textures share the
+is divided out so the photos agree where they meet; unseen texels are filled from their surroundings; the nostrils
+are shaded in around the mesh openings at the photos' size, the openings being smaller). The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:
 `<sex>_Eye_BaseColor.png` (procedural: pupil, iris fibres, limbal ring, sclera; the iris colour from the

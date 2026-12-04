@@ -958,6 +958,8 @@ for f in hb.faces:
 head_set = set(vmap.values())
 ear_flap = [vmap[v] for v in ear_verts if v.is_valid and v in vmap]   # tagged "ear" at the end (build_shared.py)
 mouth_mid = [vmap[v] for v in mouth_inner if v.is_valid and v in vmap]   # tagged "mouth_slit" (build_lips.py)
+nostril_v = [vmap[v] for v in (list(nose_loops[-1]) + list(nose_inner) if nose_loops else [])
+             if v.is_valid and v in vmap]                       # tagged "nostril" (build_textures.py)
 hb.free(); _hbm.free()
 bpy.data.objects.remove(headob)
 bm.edges.ensure_lookup_table()
@@ -1659,6 +1661,7 @@ _hand_idx = [v.index for v in hand_verts]
 _arm_idx = [v.index for r_ in rings for v in r_ if v.is_valid] + _hand_idx
 _ear_idx = [v.index for v in ear_flap if v.is_valid]
 _mouth_idx = [v.index for v in mouth_mid if v.is_valid]
+_nostril_idx = [v.index for v in nostril_v if v.is_valid]
 _ring_idx = [(v.index, r_i, k_i) for r_i, r_ in enumerate(rings) for k_i, v in enumerate(r_) if v.is_valid]
 relink_legs()
 _leg_idx = [(v.index, r_i, k_i) for r_i, r_ in enumerate(leg_rings) for k_i, v in enumerate(r_) if v.is_valid]
@@ -1687,6 +1690,12 @@ _ms = [0] * len(body.data.vertices)
 for vi in _mouth_idx:
     _ms[vi] = 1
 body.data.attributes.new("mouth_slit", "INT", "POINT").data.foreach_set("value", _ms)
+# nostril = 1 on the nostril's opening ring and the cavity inside (face_build.build_nose): build_textures.py keeps
+# the photos' dark nostrils there only
+_ns = [0] * len(body.data.vertices)
+for vi in _nostril_idx:
+    _ns[vi] = 1
+body.data.attributes.new("nostril", "INT", "POINT").data.foreach_set("value", _ns)
 # arm_ring = 1 + ring index (wrist ring 0 .. top of the shoulder cap), arm_col = position around the ring
 # (ARM_SEGS columns, same frame for both sexes): build_shared.py maps the arm column by column
 _ar, _ac = [0] * len(body.data.vertices), [0] * len(body.data.vertices)

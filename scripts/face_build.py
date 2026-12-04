@@ -23,6 +23,12 @@ EAR_RIM_MIN_W = 0.08    # rounding scale where it starts (a sliver, never a zero
 EAR_RIM_STRIP = 0.007    # m, width of the flap front between the rim edge and the helix ring (room for the rounding)
 EAR_RIM_SEGS = 4         # ear rim bevel segments (0 = hard edge)
 EAR_RIM_H_CAP = 0.48     # full rounding at most this x the flap's largest height (low female ear: smaller)
+NOSTRIL_C = (0.42, 0.36)  # nostril centre: x the wing half-width out, fraction subnasale -> tip (further back, the
+                          # rings behind it folded over onto the lip: spiky creases at the alar base)
+NOSTRIL_RIM = (0.22, 0.26)  # nostril rim half-axes (across, front-back) x the wing half-width, before the fit
+NOSTRIL_INNER = 0.75      # the opening: this x the rim
+NOSTRIL_DZ = 0.004        # m: rim points must land on the underside within this height of the centre (it slopes
+                          # down to the tip: a tighter limit shrank the nostril to a slit)
 NOSTRIL_TILT = 0.0016   # back edge of the nostril raised into the nose (m): opening faces down/back
 WING_BACK_PULL = 0.0    # extra pull of the wing ring toward the rim behind the nostril (0 = off)
 NOSE_PATCH = (1.0, 1.25, 1.5)   # nose patch radius x R: widen only until the patch has enough faces
@@ -417,8 +423,8 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
         hit = underside(x, y)
         return Vector((x, y, hit.z if hit is not None else z_sub + 0.002))
     Pn = under_pt(0.55, 0.38)
-    # tucked nostril centre: slide from Pn back toward the subnasale and slightly inward, snap to the skin
-    Pr = under_pt(0.45, 0.24)
+    # nostril centre: a little behind and inside Pn (NOSTRIL_C), snapped to the skin
+    Pr = under_pt(NOSTRIL_C[0], NOSTRIL_C[1])
     yn = Pr.y
     # wing centre: on the side of the nose, just inside the outer wing edge
     ya = bvh.ray_cast(Vector((xa * 0.8, 0.0, za + 0.003)), Vector((0, -1, 0)))[0]
@@ -493,13 +499,13 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
     # nostril rings: horizontal ellipses at the nostril height, snapped to the nose underside.
     # The rim decides how far each direction t can reach (slides inward where the underside ends);
     # the opening ring uses the SAME reach factor, so it always stays inside the rim (no crossing / flips).
-    A_RIM, B_RIM = 0.22 * xa, 0.26 * xa
-    INNER = 0.6                                        # opening = 60% of the rim
+    A_RIM, B_RIM = NOSTRIL_RIM[0] * xa, NOSTRIL_RIM[1] * xa
+    INNER = NOSTRIL_INNER                              # opening = this x the rim
     # fit the whole nostril ellipse on the underside: shift the centre away from where the underside runs out,
     # then shrink uniformly until every rim point lands -> clean ellipses, no per-point sliding
     def lands(cx, cy, sc, t):
         hit = underside(cx + sc * A_RIM * math.cos(t), cy - sc * B_RIM * math.sin(t))
-        return hit is not None and abs(hit.z - Pr.z) < 0.004
+        return hit is not None and abs(hit.z - Pr.z) < NOSTRIL_DZ
     ts = [2 * math.pi * i / 24 for i in range(24)]
     cx, cy = Pr.x, Pr.y
     for _ in range(8):   # shift away from where the underside runs out, but keep clear of the columella
@@ -522,7 +528,7 @@ def build_nose(bm, face, prof, prof_y, bvh, project, exclude=()):
             kk = 1.0
             while kk > 0.25:
                 hit = underside(Pr.x + kk * A_RIM * math.cos(t), Pr.y - kk * B_RIM * math.sin(t))
-                if hit is not None and abs(hit.z - Pr.z) < 0.004:
+                if hit is not None and abs(hit.z - Pr.z) < NOSTRIL_DZ:
                     break
                 kk -= 0.05
             reach[key] = max(kk, 0.25)

@@ -12,7 +12,9 @@ the photos that see it: front, side and back full-body shots, and the bald head 
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
   silhouette, skin-coloured: background, underwear and straps are excluded; feathered at the edges) x resolution
-  (the close-ups count 16x); around the mouth (MOUTH_ZONE) only the front photos
+  (the close-ups count 16x); around the mouth (MOUTH_ZONE) only the front photos. The nostrils are shaded in around
+  the mesh openings (point attribute "nostril") at the photos' size: the openings are smaller than the photos'
+  nostrils
 The side photos show one side of the body; the other side uses them mirrored. Before blending, each photo's colour
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
@@ -58,6 +60,18 @@ HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the f
 # the cheeks up to ~1.6x the mouth's half-width out. An ellipse around the lip line:
 # MOUTH_ZONE[0] x the half-width of the mouth across, MOUTH_ZONE[1] cm up / down; the side photos fade back in
 # over its outer MOUTH_FADE
+# the nostrils as large as in the photos (nostril_shade): the mesh openings are smaller (the hull's nose underside is
+# shallow), so the skin facing down around each, and forward-down at the nose's base (seen from the front), is
+# shaded towards the nostril colour (NOSTRIL_DARK x the skin around), joining the mesh opening to the photos' own
+# nostrils (which landed a little further out and forward)
+NOSTRIL_RING = (1.0, 1.5)       # cm from the mesh nostril: the skin colour around
+NOSTRIL_SHADE = (0.42, 0.28)    # half-axes (across, front-back) x the wing's half-width (face landmark "ala")
+NOSTRIL_SHIFT = 0.1             # x the wing's half-width: the shading's centre further out than the mesh opening
+NOSTRIL_FACING = 0.25          # normal z: full shading below this - 0.4, none above (mostly facing forward or up)
+NOSTRIL_UP = 0.2                # cm above the opening's centre: the shading fades out by here
+NOSTRIL_CORE = 0.45             # full darkness inside this x the ellipse, fading out to its edge
+NOSTRIL_STRENGTH = 0.9
+NOSTRIL_DARK = (0.07, 0.04, 0.035)  # linear: dark brown in sRGB
 MOUTH_ZONE = (2.2, 1.0)
 MOUTH_FADE = 0.25
 
@@ -93,7 +107,12 @@ def load_mesh(sex):
     hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
     if not arm_g:
         print("WARNING: no arm vertex groups (run the rig step first): no arm occlusion mask", flush=True)
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand)
+    att = me.attributes.get("nostril")
+    nostril = np.zeros(len(me.vertices))
+    if att is not None:
+        att.data.foreach_get("value", tmp := np.zeros(len(me.vertices), dtype=np.int32))
+        nostril = tmp.astype(np.float64)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, nostril=nostril)
 
 
 def rasterize_uv(m, set_index, res):
@@ -146,6 +165,7 @@ def texel_points(m, tri_id, bary):
     N = (m["N"][vi] * b[:, :, None]).sum(1)
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
     arm = (m["arm"][vi] * b).sum(1) > 0.5
+    m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)        # per texel of the last rasterized set
     return sel, P, N, arm
 
 
@@ -750,6 +770,45 @@ def hair_texture(sex, m, gains):
         flush=True)
 
 
+def nostril_shade(m, P, N, face):
+    """0..1 per texel: dark nostrils as large as the photos' (the mesh openings are smaller: the hull's underside
+    is shallow). An ellipse around each mesh opening (NOSTRIL_SHADE half-axes x the wing's half-width, across and
+    front-back) on skin facing down, full inside NOSTRIL_CORE of it; the cavity itself fully dark"""
+    Q = m["P"][m["nostril"] > 0.5]
+    t = m.get("_nostril_t")
+    if t is None or not len(Q):
+        return None
+    xa = abs(face["ala"][0])
+    out = np.clip(t * 4, 0, 1)                          # the cavity and the opening ring
+    for side in (1, -1):
+        q = Q[Q[:, 0] * side > 0]
+        if not len(q):
+            continue
+        c = q.mean(0)
+        c[0] += side * NOSTRIL_SHIFT * xa                # the photos' nostrils reach further out
+        r = np.hypot((P[:, 0] - c[0]) / (NOSTRIL_SHADE[0] * xa), (P[:, 1] - c[1]) / (NOSTRIL_SHADE[1] * xa))
+        # skin facing down, or forward-down at the nose's base (seen from the front); not above the opening
+        dz = P[:, 2] - c[2]
+        down = np.clip((NOSTRIL_FACING - N[:, 2]) / 0.4, 0, 1) * (dz > -0.6) * (1 - smooth(0.0, NOSTRIL_UP, dz))
+        out = np.maximum(out, (1 - smooth(NOSTRIL_CORE, 1.0, r)) * down * NOSTRIL_STRENGTH)
+    return out
+
+
+def nostril_ring(m, P):
+    """per texel: the skin NOSTRIL_RING cm around the mesh nostrils (point attribute "nostril"): the skin colour the
+    nostril shading darkens"""
+    Q = m["P"][m["nostril"] > 0.5]
+    out = np.zeros(len(P), dtype=bool)
+    if not len(Q):
+        return out
+    lo, hi = Q.min(0) - NOSTRIL_RING[1], Q.max(0) + NOSTRIL_RING[1]
+    cand = np.flatnonzero(np.all((P > lo) & (P < hi), 1))
+    if len(cand):
+        d = np.min(np.linalg.norm(P[cand, None, :] - Q[None, :, :], axis=2), 1)
+        out[cand[(d >= NOSTRIL_RING[0]) & (d < NOSTRIL_RING[1])]] = True
+    return out
+
+
 def mouth_zone(face, P):
     """0..1 per point (cm): 1 around the mouth (MOUTH_ZONE), fading to 0 over its outer MOUTH_FADE"""
     am, zl = face["mouth_corner"][0], face["lip_line"]
@@ -797,7 +856,9 @@ def build(sex):
             if v.weight == 1:
                 c, w, zf = samples[k]
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
-        texels[name] = (sel, samples)
+        texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None)
+        if name == "Head":
+            shade = nostril_shade(m, P, N, face)
     # colour matching. Body photos (same studio): the median skin colour of each photo to the front one's. Close-ups:
     # median ratio to the front photo where both see the face, side close-up chained to the front close-up.
     idx = {v.name: i for i, v in enumerate(views)}
@@ -806,7 +867,7 @@ def build(sex):
     for a, b in (("head_front", "front"), ("head_side", "side")):
         ca, cb = [], []
         for name in SETS:
-            sel, samples = texels[name]
+            sel, samples, _ = texels[name]
             (xa, wa, _), (xb, wb, _) = samples[idx[a]], samples[idx[b]]       # height limits ignored here
             both = (wa > 0.3 * views[idx[a]].weight) & (wb > 0.3 * views[idx[b]].weight)
             ca.append(xa[both]); cb.append(xb[both])
@@ -815,7 +876,7 @@ def build(sex):
         print(f"   colour match {a} -> {b}: {len(ca)} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
     for name in SETS:
-        sel, samples = texels[name]
+        sel, samples, ring = texels[name]
         acc = np.zeros((sel.sum(), 3))
         wsum = np.zeros(sel.sum())
         for v, (c, w, zf) in zip(views, samples):
@@ -826,8 +887,15 @@ def build(sex):
         wgt = np.zeros((RES, RES))
         tmp = np.zeros((sel.sum(), 3))
         tmp[seen] = acc[seen] / wsum[seen, None]
+        w_t = np.clip(wsum / 0.05, 0, 1) * seen               # weakly seen texels blend into the fill
+        if name == "Head" and shade is not None:              # the nostrils at the photos' size (before the fill,
+            skin = np.median(tmp[ring & seen], 0)             # which pads the islands: the cavity's are tiny)
+            dark = skin * np.array(NOSTRIL_DARK)
+            tmp = np.where(seen[:, None], tmp * (1 - shade[:, None]) + dark * shade[:, None], dark)
+            w_t = np.maximum(w_t, shade)
+            print(f"   {name}: nostril shading on {(shade > 0.05).sum()} texels", flush=True)
         col[sel] = tmp
-        wgt[sel] = np.clip(wsum / 0.05, 0, 1) * seen          # weakly seen texels blend into the fill
+        wgt[sel] = w_t
         out = pull_push(col, wgt)
         path = os.path.join(TEX_DIR, f"{sex}_{name}_BaseColor.png")
         iu.save_rgb(path, lin_to_srgb(out))

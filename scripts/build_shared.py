@@ -74,7 +74,7 @@ for ob in (tpl_ob, tgt_ob):
 
 
 ATTRS = ("hand_id", "arm", "ear", "arm_ring", "arm_col", "leg_ring", "leg_col", "arm_cap")
-OPT_ATTRS = ("mouth_slit",)             # copied from the template when it has them (not needed on the target)
+OPT_ATTRS = ("mouth_slit", "nostril")            # copied from the template when it has them (not needed on the target)
 
 
 def arrays(ob):
