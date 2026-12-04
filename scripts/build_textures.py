@@ -12,7 +12,7 @@ the photos that see it: front, side and back full-body shots, and the bald head 
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
   silhouette, skin-coloured: background, underwear and straps are excluded; feathered at the edges) x resolution
-  (the close-ups count 16x)
+  (the close-ups count 16x); around the mouth (MOUTH_ZONE) only the front photos
 The side photos show one side of the body; the other side uses them mirrored. Before blending, each photo's colour
 is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
 underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
@@ -53,6 +53,13 @@ FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 ARM_MARGIN = 2.0
 HAND_DROP = 8.0
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
+# around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
+# at the corners) edge-on, 1.5-2 mm above the mesh's lip line (kept at the front photo's height), and laid it along
+# the cheeks up to ~1.6x the mouth's half-width out. An ellipse around the lip line:
+# MOUTH_ZONE[0] x the half-width of the mouth across, MOUTH_ZONE[1] cm up / down; the side photos fade back in
+# over its outer MOUTH_FADE
+MOUTH_ZONE = (2.2, 1.0)
+MOUTH_FADE = 0.25
 
 
 def srgb_to_lin(c):
@@ -743,8 +750,16 @@ def hair_texture(sex, m, gains):
         flush=True)
 
 
+def mouth_zone(face, P):
+    """0..1 per point (cm): 1 around the mouth (MOUTH_ZONE), fading to 0 over its outer MOUTH_FADE"""
+    am, zl = face["mouth_corner"][0], face["lip_line"]
+    r = np.hypot(P[:, 0] / (MOUTH_ZONE[0] * am), (P[:, 2] - zl) / MOUTH_ZONE[1])
+    return (1 - smooth(1 - MOUTH_FADE, 1.0, r)) * (P[:, 1] < 0)
+
+
 def build(sex):
     m = load_mesh(sex)
+    face = HEAD.head_model(sex, json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json"))))["face"]
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
     views = views_for(sex, z_neck)
     for v in views:
@@ -773,6 +788,8 @@ def build(sex):
             img = iu.box_blur(img * inside, r) / np.maximum(iu.box_blur(inside, r), 1e-6)
         hidden = np.clip(2 * img[sel], 0, 1)
         samples = [(c, w * (1 - hidden) if v.weight == 1 else w, zf) for v, (c, w, zf) in zip(views, samples)]
+        mz = mouth_zone(face, P)
+        samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
         # photo, the front of the torso in the side photo), so photos disagree where they meet. Per photo, divide out
         # the median brightness by viewing angle, relative to skin facing the camera
