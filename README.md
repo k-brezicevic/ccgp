@@ -196,6 +196,23 @@ brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity 
 `MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
 `Body_Sex` and the expressions; `SKM_CCGP_Female`: the expressions).
 
+LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 0, rebuilt on every run):
+
+| LOD | triangles | below screen size | notes |
+|---|---|---|---|
+| 0 | 31,800 | 1.0 | the FBX |
+| 1 | 15,900 | 0.5 | |
+| 2 | 7,950 | 0.25 | mouth interior and lashes hidden |
+| 3 | 3,970 | 0.125 | mouth interior and lashes hidden |
+
+All morph targets (`Body_Sex` and the expressions) are carried over to every LOD; the imported normals and up to 8
+bone influences are kept; vertices are welded only within 0.01 mm (the default 1 mm would close the lips' 0.2 mm gap
+for good). From LOD 2 the reduced cheeks cut further inwards than the mouth interior's 1.5 mm clearance, so it would
+show through the skin: its section is hidden there (an open mouth is a few pixels at that size, showing what is
+behind the head), and so are the lash cards, which break up. The reduced lids no longer close fully with
+`eyeBlinkLeft` / `Right` from LOD 2. `-DumpLODs=<dir> [-DumpMorphs=jawOpen,...]` writes each LOD (with those morph
+targets applied) as OBJ for checking.
+
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
 `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5) variables (category CCGP), and Mesh -> Set Morph Target (`Body_Sex`,

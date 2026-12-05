@@ -18,6 +18,9 @@
 #include "FileHelpers.h"
 #include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
+#include "Interfaces/ITargetPlatformManagerModule.h"
+#include "LODUtilities.h"
+#include "Misc/FileHelper.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Engine/Texture2D.h"
@@ -483,6 +486,154 @@ void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInt
 	Mesh->PostEditChange();
 }
 
+/** LODs 1..: the base LOD reduced to these shares of its triangles, shown below these screen sizes. Morph targets
+ *  are carried over; welding kept below the lips' 0.2 mm gap (the default 1 mm would close the mouth for good); the
+ *  imported normals and all 8 bone influences kept. */
+const float LODTriangles[] = {0.5f, 0.25f, 0.125f};
+const float LODScreenSize[] = {1.0f, 0.5f, 0.25f, 0.125f};
+const int32 HideFromLOD = 2;
+
+void MakeLODs(USkeletalMesh* Mesh)
+{
+	const ITargetPlatform* Platform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+	FSkeletalMeshUpdateContext Context;
+	Context.SkeletalMesh = Mesh;
+	while (Mesh->GetLODNum() > 1)
+	{
+		FLODUtilities::RemoveLOD(Context, Mesh->GetLODNum() - 1);
+	}
+	Mesh->Modify();
+	Mesh->GetLODInfo(0)->ScreenSize = LODScreenSize[0];
+	for (int32 L = 1; L <= UE_ARRAY_COUNT(LODTriangles); ++L)
+	{
+		FSkeletalMeshLODInfo& Info = Mesh->AddLODInfo();
+		Info.ScreenSize = LODScreenSize[L];
+		Info.LODHysteresis = 0.02f;
+		FSkeletalMeshOptimizationSettings& R = Info.ReductionSettings;
+		R.TerminationCriterion = SMTC_NumOfTriangles;
+		R.NumOfTrianglesPercentage = LODTriangles[L - 1];
+		R.BaseLOD = 0;
+		R.bRemapMorphTargets = true;
+		R.bRecalcNormals = false;
+		R.WeldingThreshold = 0.001f;
+		R.MaxBonesPerVertex = 8;
+		FLODUtilities::SimplifySkeletalMeshLOD(Context, L, Platform);
+	}
+	// from HideFromLOD on, the mouth interior and the lash cards are hidden: the reduced cheeks cut inwards by more
+	// than the bag's 1.5 mm clearance (it would show through), and the cards break up; both are a few pixels there
+	FSkeletalMeshModel* Model = Mesh->GetImportedModel();
+	for (int32 L = HideFromLOD; L < Model->LODModels.Num(); ++L)
+	{
+		for (FSkelMeshSection& S : Model->LODModels[L].Sections)
+		{
+			const FString Slot = Mesh->GetMaterials().IsValidIndex(S.MaterialIndex)
+				? Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString() : FString();
+			if (Slot.StartsWith(TEXT("Mouth")) || Slot.StartsWith(TEXT("Lash")))
+			{
+				S.bDisabled = true;
+				if (FSkelMeshSourceSectionUserData* U = Model->LODModels[L].UserSectionsData.Find(S.OriginalDataSectionIndex))
+				{
+					U->bDisabled = true;
+				}
+			}
+		}
+	}
+	Mesh->PostEditChange();
+	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
+	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
+	{
+		TArray<FString> Hidden;
+		for (const FSkelMeshSection& S : Model->LODModels[L].Sections)
+		{
+			if (S.bDisabled && Mesh->GetMaterials().IsValidIndex(S.MaterialIndex))
+			{
+				Hidden.Add(Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString());
+			}
+		}
+		int32 Morphs = 0;
+		for (UMorphTarget* T : Mesh->GetMorphTargets())
+		{
+			Morphs += T->GetMorphTargetDeltas(L).Num() > 0;
+		}
+		UE_LOG(LogCCGP, Display, TEXT("%s LOD %d: %d verts, %d tris, %d morph targets with data, screen size %.3f%s%s"),
+			*Mesh->GetName(), L, Model->LODModels[L].NumVertices, Model->LODModels[L].IndexBuffer.Num() / 3, Morphs,
+			Mesh->GetLODInfo(L)->ScreenSize.Default, Hidden.Num() ? TEXT(", hidden: ") : TEXT(""),
+			*FString::Join(Hidden, TEXT(", ")));
+	}
+}
+
+/** -DumpLODs=<dir>: each LOD as <dir>/<mesh>_LOD<n>[_<morph>].obj (cm, UE axes; material per section), with the
+ *  morph targets listed in -DumpMorphs=a,b applied at weight 1; hidden sections left out (a check of the reduction,
+ *  read by Blender) */
+void DumpLODs(USkeletalMesh* Mesh, const FString& Dir, const TArray<FString>& MorphNames)
+{
+	const FSkeletalMeshModel* Model = Mesh->GetImportedModel();
+	TArray<FString> Variants = MorphNames;
+	Variants.Insert(FString(), 0);
+	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
+	{
+		const FSkeletalMeshLODModel& LOD = Model->LODModels[L];
+		TArray<FVector3f> P;
+		TArray<FVector2f> UV;
+		for (const FSkelMeshSection& S : LOD.Sections)
+		{
+			for (const FSoftSkinVertex& V : S.SoftVertices)
+			{
+				P.Add(V.Position);
+				UV.Add(V.UVs[0]);
+			}
+		}
+		for (const FString& Morph : Variants)
+		{
+			TArray<FVector3f> Q = P;
+			if (!Morph.IsEmpty())
+			{
+				UMorphTarget* T = Mesh->FindMorphTarget(FName(*Morph));
+				if (!T)
+				{
+					UE_LOG(LogCCGP, Warning, TEXT("no morph target %s"), *Morph);
+					continue;
+				}
+				for (const FMorphTargetDelta& D : T->GetMorphTargetDeltas(L))
+				{
+					if (Q.IsValidIndex(D.SourceIdx))
+					{
+						Q[D.SourceIdx] += D.PositionDelta;
+					}
+				}
+			}
+			FString Obj;
+			for (const FVector3f& V : Q)
+			{
+				Obj += FString::Printf(TEXT("v %f %f %f\n"), V.X, V.Y, V.Z);
+			}
+			for (const FVector2f& T : UV)
+			{
+				Obj += FString::Printf(TEXT("vt %f %f\n"), T.X, 1.0f - T.Y);
+			}
+			for (const FSkelMeshSection& S : LOD.Sections)
+			{
+				if (S.bDisabled)
+				{
+					continue;
+				}
+				Obj += FString::Printf(TEXT("usemtl %s\n"), Mesh->GetMaterials().IsValidIndex(S.MaterialIndex)
+					? *Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString() : TEXT("none"));
+				for (uint32 t = 0; t < S.NumTriangles; ++t)
+				{
+					const uint32 I = S.BaseIndex + 3 * t;
+					const uint32 A = LOD.IndexBuffer[I] + 1, B = LOD.IndexBuffer[I + 1] + 1, C = LOD.IndexBuffer[I + 2] + 1;
+					Obj += FString::Printf(TEXT("f %u/%u %u/%u %u/%u\n"), A, A, B, B, C, C);
+				}
+			}
+			const FString File = Dir / FString::Printf(TEXT("%s_LOD%d%s.obj"), *Mesh->GetName(), L,
+				Morph.IsEmpty() ? TEXT("") : *(TEXT("_") + Morph));
+			FFileHelper::SaveStringToFile(Obj, *File);
+		}
+	}
+	UE_LOG(LogCCGP, Display, TEXT("%s: LODs written to %s"), *Mesh->GetName(), *Dir);
+}
+
 TArray<FTransform> ComponentSpace(const FReferenceSkeleton& Ref)
 {
 	const TArray<FTransform>& Local = Ref.GetRefBonePose();
@@ -717,8 +868,18 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4], MI[5], MI[6]);
 	AssignMaterials(Female, MI[7], MI[8], MI[9], MI[10], MI[11], MI[12], MI[13]);
 	UE_LOG(LogCCGP, Display, TEXT("skin: 14 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, M_CCGP_Hair, M_CCGP_Mouth, MI_CCGP_Head/Body/Eye/Brow/Lash/Hair/Mouth (Base), MI_CCGP_Female_* (Female)"));
+	FString DumpDir, DumpMorphs;
+	FParse::Value(*Params, TEXT("DumpLODs="), DumpDir);
+	FParse::Value(*Params, TEXT("DumpMorphs="), DumpMorphs, false);
+	TArray<FString> DumpMorphNames;
+	DumpMorphs.ParseIntoArray(DumpMorphNames, TEXT(","));
 	for (USkeletalMesh* Mesh : {Base, Female})
 	{
+		MakeLODs(Mesh);
+		if (!DumpDir.IsEmpty())
+		{
+			DumpLODs(Mesh, DumpDir, DumpMorphNames);
+		}
 		TArray<FString> Morphs;
 		for (UMorphTarget* T : Mesh->GetMorphTargets())
 		{
