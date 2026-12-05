@@ -7,7 +7,7 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets (`eyeBlinkLeft` / `Right`, `jawOpen`, `mouthClose`, `mouthSmileLeft` / `Right`, `mouthUpperUpLeft` / `Right`, `mouthLowerDownLeft` / `Right`) |
+| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
 | `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
 | `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) and the male expression morph targets |
 
@@ -84,19 +84,47 @@ incisors, narrowed until it clears the teeth). All weighted to the head bone; ea
 in `base_shared` `Body_Sex` moves the interior with the lips. Point attribute `mouth` (1 bag, 2 / 3 upper / lower
 teeth, 4 tongue, 5 / 6 the cut's upper / lower side).
 
-Expressions: morph targets named after ARKit's blend shapes, in all three files (each sex its own; `base_shared`
-the male deltas, which then act on the female shape too): `eyeBlinkLeft` / `eyeBlinkRight` (both lids turned about
-the eyeball's centre until they meet, 30% of the way up from the lower lid; the lid rims and lashes with them, the
-skin fading out towards the brow and the cheek), `jawOpen` (the lower jaw turned 18 degrees about the jaw joint, in
-front of the tragus and below the ear canal, and slid 2.5 mm forward; the weights a harmonic field between the chin,
-lower teeth and tongue and the fixed upper face. The lips are soft tissue rather than part of the jaw: the lower lip
-lags (80% of the jaw's move in the middle, stretching below it), the upper lip lifts a little, the corners go 30% of
-the way down and are drawn in, so the opening is an oval rather than a hinged slot), `mouthClose` (the lips back
-together with the jaw open, on top of `jawOpen`, as ARKit's), `mouthUpperUpLeft` / `Right` and
-`mouthLowerDownLeft` / `Right` (the upper lip up / the lower lip down on that side, with no jaw movement: lip-only
-openings, also combined with `jawOpen`) and `mouthSmileLeft` / `mouthSmileRight` (the mouth corner up, back and out,
-falling off around it). Left / right
-are the character's own. None of them, alone or combined with `jawOpen`, makes skin, eye or mouth faces cross.
+Expressions: morph targets for all 52 of ARKit's blend shapes, by their names and in their order, in all three files
+(each sex its own; `base_shared` the male deltas, which then act on the female shape too), so ARKit / Live Link Face
+captures drive them directly. Left / right are the character's own.
+
+- Eyes: `eyeBlink*` (both lids turned about the eyeball's centre until they meet, 30% of the way up from the lower
+  lid; the lid rims and lashes with them, the skin fading out towards the brow and the cheek), `eyeLookUp` / `Down` /
+  `In` / `Out*` (the eyeball turned 22 / 28 / 28 / 28 degrees; looking up or down the lids follow part of the way),
+  `eyeWide*` (the lids opened further), `eyeSquint*` (the lower lid up, the upper a little down, the cheek below
+  with it).
+- Brows: `browInnerUp`, `browOuterUp*`, `browDown*` (down and in), the skin of the forehead with them, the lids only a
+  little.
+- Cheeks and nose: `cheekSquint*` (the cheek up towards the eye), `cheekPuff` (both cheeks out beside the mouth
+  corners, the lips a little forward), `noseSneer*` (the nose wing and the skin beside it up).
+- Jaw: `jawOpen` (the lower jaw turned 18 degrees about the jaw joint, in front of the tragus and below the ear
+  canal, and slid 2.5 mm forward; the weights a harmonic field between the chin, lower teeth and tongue and the
+  fixed upper face. The lips are soft tissue rather than part of the jaw: the lower lip lags (80% of the jaw's move
+  in the middle, stretching below it), the upper lip lifts a little, the corners go 30% of the way down and are drawn
+  in, so the opening is an oval rather than a hinged slot), `jawForward` (3.5 mm), `jawLeft` / `Right` (5 mm), each
+  with the jaw opened a degree or two so the lower teeth clear the upper.
+- Mouth: `mouthClose` (the lips back together with the jaw open: on top of `jawOpen`, as ARKit's; alone it is
+  meaningless), `mouthFunnel` / `mouthPucker` (the lips pushed forward and the corners drawn in; funnel parted and
+  turned out), `mouthLeft` / `Right` (the whole mouth sideways), `mouthSmile*`, `mouthFrown*`, `mouthDimple*`,
+  `mouthStretch*` (the corner up and back / down / back / out, falling off around it), `mouthRollUpper` / `Lower`
+  (the lip rolled in over the teeth), `mouthShrugUpper` / `Lower` (the upper lip up / the lower lip and chin pushed
+  up), `mouthPress*` (the lips pressed together and thinned), `mouthUpperUp*` / `mouthLowerDown*` (the upper lip up /
+  the lower lip down on that side, with no jaw movement).
+- `tongueOut`: the tongue stretched about 3 cm forward and lifted over the lower teeth and lip. Like `mouthClose` it
+  is meant on top of `jawOpen`; alone it goes through the closed teeth.
+
+Where the mouth's moves draw the cheek over the mouth interior, the interior's sides move with the cheek. None of the
+morph targets alone makes skin, eye or mouth faces cross, and neither do the usual combinations: blink, look,
+squint, wide and the brows together; smile with squint and cheekSquint; most mouth shapes with `jawOpen`;
+`cheekPuff` with pucker or funnel; presses, rolls and shrugs together. The lip combinations were untangled as sums, which costs
+press, shrug, roll, pucker and puff 10-30% of their move. Morph targets blend linearly, so a few combinations
+still cross:
+- `tongueOut` with `jawOpen` is clean with both at 1 (the male also with `jawOpen` at 0.8). With `tongueOut` below 1
+  the straight path runs through the lower incisors, and with `jawOpen` below about 0.9 the lifted tongue reaches the
+  upper teeth.
+- `mouthFunnel` and `mouthPucker` both at 1 (two conflicting shapes) cross the mouth interior beside the corners.
+- With `jawOpen` (at 1 or 0.5), `jawLeft` / `Right`, `mouthPucker`, `mouthFunnel` and, on the female, `mouthFrown*`,
+  `mouthStretch*` and `cheekPuff` leave 1-7 faces crossing, at the mouth corners or inside the mouth.
 
 UVs: one UV map (`UVMap`) shared by all three files, two material slots = two texture sets, each filling its own
 0-1 square:
@@ -256,7 +284,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
 | `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
-| `build_expressions.py` | expression morph targets `eyeBlinkLeft` / `Right`, `jawOpen`, `mouthClose`, `mouthSmileLeft` / `Right`, `mouthUpperUpLeft` / `Right`, `mouthLowerDownLeft` / `Right` (after the mouth, before the textures) |
+| `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order (after the mouth, before the textures) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
