@@ -13,8 +13,9 @@ the photos that see it: front, side and back full-body shots, the side re-shoot 
 flank, the side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm,
 pointing at the camera, masks the shoulder's rows; arm texels do not use it), the bald head close-ups (front and
 side), the hand close-ups (back of the hand; the palm, warped onto the mesh hand's outline, also for the inner
-forearm; the thumb side) and the foot side close-up (warped onto the mesh foot's outline; the outer side, and flipped
-for the inner side except the toes); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
+forearm; the thumb side) and the foot close-ups (warped onto the mesh foot's outline: the side photo for the outer
+side, and flipped for the inner side except the toes; the top photo for the top of the foot and the toes, up to the
+instep); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
 silhouette (head_side_bald_skin.png too). The
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
@@ -61,6 +62,9 @@ SETS = ("Head", "Body")                  # material index 0, 1
 TEX_DIR = os.path.join(C.OUTPUT, "textures")
 os.makedirs(TEX_DIR, exist_ok=True)
 CLOSEUP_WEIGHT = 16.0
+FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
+FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
+FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # side photos: the hanging arm covers the side of the torso and the outer thigh, and the photo's hand reaches further
 # (lower, wider) than the mesh hand. The mesh arm's outline grown by ARM_MARGIN cm, and the hand's also extended
@@ -534,7 +538,7 @@ def foot_views(sex, m):
     out = []
     for name, d, flip in (("foot_side", (1, 0, 0), False), ("foot_side_in", (-1, 0, 0), True)):
         if flip:
-            f = lambda P: ((Wp - 1) - (ch + (y1 - P[:, 1]) / s), sole - P[:, 2] / s)
+            f = lambda P, Wp=Wp: ((Wp - 1) - (ch + (y1 - P[:, 1]) / s), sole - P[:, 2] / s)
             img, msk = img0[:, ::-1].copy(), msk0[:, ::-1].copy()
         else:
             f = lambda P: (ch + (y1 - P[:, 1]) / s, sole - P[:, 2] / s)
@@ -552,6 +556,58 @@ def foot_views(sex, m):
         if DEBUG_ALIGN:
             iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_{name}.png"),
                         iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
+    # top of the foot (foot_top.png: the right foot from above, toes at the bottom, big toe on the image right; the
+    # shin covers the heel): camera looking down. Scaled so the ball width matches the mesh foot's, the toe tips on
+    # the photo's lowest row; both outlines cut FOOT_TOP_CUT foot lengths behind the toe tips (the leg above), the
+    # gaps between the photo's toes closed for the warp (the mesh's toes are one piece) but not used
+    p = os.path.join(C.REF, sex, "foot_top.png")
+    if os.path.exists(p) and os.path.exists(os.path.join(C.MASKS, f"{sex}_foot_top.png")):
+        img = iu.load_rgb(p)
+        msk = C.load_mask(sex, "foot_top")
+        Hp, Wp = msk.shape
+        fv = (m["foot"] > 0.5) & (m["P"][:, 0] < 0)
+        F = m["P"][fv]
+        y_toe, y_heel = F[:, 1].min(), F[:, 1].max()
+        L = y_heel - y_toe
+        front = F[F[:, 1] < y_toe + 0.4 * L]
+        bins = np.round((front[:, 1] - y_toe) / 0.5)
+        wm_ = max(np.ptp(front[bins == k, 0]) for k in np.unique(bins) if (bins == k).sum() > 3)
+        xc = float(np.mean([front[bins == k, 0].min() + np.ptp(front[bins == k, 0]) / 2 for k in np.unique(bins)
+                            if (bins == k).sum() > 3 and np.ptp(front[bins == k, 0]) > 0.9 * wm_]))
+        rows = np.nonzero(msk.any(1))[0]
+        toe = int(rows[-1])
+        ext = np.array([(np.nonzero(r)[0][-1] - np.nonzero(r)[0][0]) if r.any() else 0 for r in msk])
+        cand = np.arange(Hp) > toe - 0.6 * (toe - rows[0])
+        ball = int(np.argmax(np.where(cand, ext, 0)))
+        st = wm_ / ext[ball]
+        bc = np.nonzero(msk[ball])[0]
+        cx = (bc[0] + bc[-1]) / 2
+        f = lambda P: (cx + (P[:, 0] - xc) / st, toe - (P[:, 1] - y_toe) / st)
+        v = View("foot_top", None, f, (0, 0, -1), None, 1, CLOSEUP_WEIGHT)
+        v.img = np.zeros((Hp, Wp, 3))
+        low = leg_tris[m["P"][leg_tris][:, :, 2].max(1) < FOOT_TOP_Z]    # from straight above the leg covers it
+        sil = np.isfinite(v.build_zbuffer(m, low, store=False))
+        cut = int(round(toe - FOOT_TOP_CUT * L / st))
+        sil[:max(cut, 0)] = False
+        closed = msk.copy()
+        closed[:max(cut, 0)] = False
+        for r in range(max(cut, 0), Hp):
+            c = np.nonzero(closed[r])[0]
+            if len(c):
+                closed[r, c[0]:c[-1] + 1] = True
+        img, wm = align_to(img, closed, sil, loose=True)
+        src = np.concatenate([msk[..., None].astype(np.float32)] * 3, 2)
+        mw, _ = align_to(src, closed, sil, loose=True)                 # the true (gapped) silhouette, warped alike
+        v.img = srgb_to_lin(img)
+        v.valid = skin_valid(img, sil & (wm > 0.5) & (mw[..., 0] > 0.5), 6, 4)
+        fade = np.clip((np.arange(Hp) - cut) / (FOOT_TOP_FADE / st), 0, 1)       # into the full-body photos
+        v.valid = v.valid * (fade * fade * (3 - 2 * fade))[:, None]
+        v.foot_only = True
+        v.build_zbuffer(m, low)
+        out.append(v)
+        if DEBUG_ALIGN:
+            iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_foot_top.png"),
+                        iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, mw[..., 0] > 0.5], 2).astype(np.float32)], 1), 2))
     return out
 
 
@@ -1407,6 +1463,22 @@ def build(sex):
         gains["foot_side"] = best[2] if best else gains["side"]
         gains["foot_side_in"] = gains["foot_side"]
         print(f"   colour match foot_side -> {best[1] if best else 'side'}: {best[0] if best else 0} texels", flush=True)
+    if "foot_top" in idx:
+        best = None
+        for b in ("foot_side", "front", "side"):      # the side close-up first (the same session's light)
+            if b not in idx or best is not None:
+                continue
+            ca, cb = [], []
+            for name in SETS:
+                sel, samples = texels[name][:2]
+                (xa, wa, _), (xb, wb, _) = samples[idx["foot_top"]], samples[idx[b]]
+                both = (wa > 0.2 * CLOSEUP_WEIGHT) & (wb > 0.05 * views[idx[b]].weight)
+                ca.append(xa[both]); cb.append(xb[both])
+            ca, cb = np.concatenate(ca), np.concatenate(cb)
+            if len(ca) > 200 and (best is None or len(ca) > best[0]):
+                best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
+        gains["foot_top"] = best[2] if best else gains["front"]
+        print(f"   colour match foot_top -> {best[1] if best else 'front'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
