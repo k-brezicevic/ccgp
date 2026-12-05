@@ -2,6 +2,7 @@
 
 #include "AnimGraphNode_CCGPBodySex.h"
 #include "AnimGraphNode_CCGPFaceGuard.h"
+#include "CCGPFunctionLibrary.h"
 #include "Animation/AnimCurveMetadata.h"
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimSequence.h"
@@ -1303,6 +1304,23 @@ void RunBodyTest(USkeletalMesh* Mesh)
 		}
 		UE_LOG(LogCCGP, Display, TEXT("body test %-12s %s"), *C.Key, *FString::Join(Parts, TEXT(", ")));
 	}
+	// CCGP Set Expressions (the blueprint path): the morph targets and the Head material's wrinkle parameters
+	Comp->ClearMorphTargets();
+	const TMap<FName, double> Expr = {{TEXT("browInnerUp"), 1.0}, {TEXT("mouthSmileLeft"), 0.5}};
+	UCCGPFunctionLibrary::SetExpressions(Comp, Expr);
+	UMaterialInstanceDynamic* MID = UCCGPFunctionLibrary::HeadMaterial(Comp);
+	TArray<FString> EParts;
+	for (const TPair<FName, double>& E : Expr)
+	{
+		float V = -1.f;
+		if (MID)
+		{
+			MID->GetScalarParameterValue(FHashedMaterialParameterInfo(E.Key), V);
+		}
+		EParts.Add(FString::Printf(TEXT("%s morph %.2f material %.2f"), *E.Key.ToString(), Comp->GetMorphTarget(E.Key), V));
+	}
+	UE_LOG(LogCCGP, Display, TEXT("expression test: Head slot %d (%s): %s"), Comp->GetMaterialIndex(TEXT("Head")),
+		MID ? *GetNameSafe(MID->Parent) : TEXT("no dynamic instance"), *FString::Join(EParts, TEXT(", ")));
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 }

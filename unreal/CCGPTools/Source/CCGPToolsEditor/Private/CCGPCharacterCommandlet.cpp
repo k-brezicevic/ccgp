@@ -1,5 +1,6 @@
 #include "CCGPCharacterCommandlet.h"
 
+#include "CCGPFunctionLibrary.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
@@ -40,9 +41,13 @@ TArray<FVarSpec> Vars = {
 	{TEXT("Haemoglobin"), -0.5f, 0.5f, 0.f, nullptr, 2, TEXT("Blood in the skin: + redder, - paler; 0 = as photographed")},
 };
 
+/** the expressions map variable (expression name -> value), set through CCGP Set Expressions (the morph targets and
+ *  the head's wrinkle maps) */
+const FName ExpressionsVar(TEXT("Expressions"));
+
 bool IsOurVar(FName Name)
 {
-	return Name == TEXT("Mesh") || Vars.ContainsByPredicate([Name](const FVarSpec& V) { return V.Name == Name; });
+	return Name == TEXT("Mesh") || Name == ExpressionsVar || Vars.ContainsByPredicate([Name](const FVarSpec& V) { return V.Name == Name; });
 }
 
 bool Link(const UEdGraphSchema* Schema, UEdGraphPin* A, UEdGraphPin* B)
@@ -97,9 +102,10 @@ void RemoveOldCalls(UEdGraph* Graph, const TArray<UFunction*>& Functions)
 	}
 }
 
-/** Mesh -> Function(Pin = Default, Value = Var), spliced into the exec chain after Then; Then becomes its then pin */
+/** Mesh -> Function(Pin = Default, Value = Var), spliced into the exec chain after Then; Then becomes its then pin.
+ *  MeshPin / ValuePin: the pins Mesh and Var go to (a member function's target by default); Pin may be null. */
 bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const TCHAR* Pin, const FString& Default,
-	FName Var, int32 X, int32 Y)
+	FName Var, int32 X, int32 Y, FName MeshPin = UEdGraphSchema_K2::PN_Self, FName ValuePin = TEXT("Value"))
 {
 	FGraphNodeCreator<UK2Node_CallFunction> CallCreator(*Graph);
 	UK2Node_CallFunction* Call = CallCreator.CreateNode();
@@ -131,9 +137,13 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 	{
 		bOk &= Link(Schema, Call->GetThenPin(), T);
 	}
-	bOk &= Link(Schema, GetMesh->FindPin(TEXT("Mesh")), Call->FindPin(UEdGraphSchema_K2::PN_Self));
-	bOk &= Link(Schema, GetVar->FindPin(Var), Call->FindPin(TEXT("Value")));
-	if (UEdGraphPin* P = Call->FindPin(Pin))
+	bOk &= Link(Schema, GetMesh->FindPin(TEXT("Mesh")), Call->FindPin(MeshPin));
+	bOk &= Link(Schema, GetVar->FindPin(Var), Call->FindPin(ValuePin));
+	if (!Pin)
+	{
+		// no default to set
+	}
+	else if (UEdGraphPin* P = Call->FindPin(Pin))
 	{
 		Schema->TrySetDefaultValue(*P, Default);
 	}
@@ -146,9 +156,9 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 	return bOk;
 }
 
-/** after Start: Mesh -> Set Morph Target(<morph>, <var>) for each morph variable -> Set Custom Primitive Data Float(i,
- *  <var i>) for each material variable */
-bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData)
+/** after Start: Mesh -> Set Morph Target(<morph>, <var>) for each morph variable -> CCGP Set Expressions(Expressions)
+ *  -> Set Custom Primitive Data Float(i, <var i>) for each material variable */
+bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData, UFunction* SetExpr)
 {
 	UEdGraphPin* Then = Start->FindPin(UEdGraphSchema_K2::PN_Then);
 	int32 X = Start->NodePosX - 300;
@@ -161,6 +171,8 @@ bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFuncti
 			bOk &= InsertCall(Graph, Then, SetMorph, TEXT("MorphTargetName"), V.Morph, V.Name, X, Start->NodePosY);
 		}
 	}
+	X += 600;
+	bOk &= InsertCall(Graph, Then, SetExpr, nullptr, FString(), ExpressionsVar, X, Start->NodePosY, TEXT("Mesh"), TEXT("Expressions"));
 	for (const FVarSpec& V : Vars)
 	{
 		if (V.DataIndex >= 0)
@@ -235,12 +247,31 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		}
 		FBlueprintEditorUtils::SetBlueprintVariableMetaData(BP, V.Name, nullptr, TEXT("tooltip"), V.Tooltip);
 	}
+	// Expressions: expression name (ARKit) -> value, instance editable, empty by default
+	if (FBlueprintEditorUtils::FindNewVariableIndex(BP, ExpressionsVar) == INDEX_NONE)
+	{
+		FEdGraphPinType Type;
+		Type.PinCategory = UEdGraphSchema_K2::PC_Name;
+		Type.ContainerType = EPinContainerType::Map;
+		Type.PinValueType.TerminalCategory = UEdGraphSchema_K2::PC_Real;
+		Type.PinValueType.TerminalSubCategory = UEdGraphSchema_K2::PC_Double;
+		FBlueprintEditorUtils::AddMemberVariable(BP, ExpressionsVar, Type);
+	}
+	{
+		const int32 VarIndex = FBlueprintEditorUtils::FindNewVariableIndex(BP, ExpressionsVar);
+		BP->NewVariables[VarIndex].Category = FText::FromString(TEXT("CCGP"));
+		FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(BP, ExpressionsVar, false);
+		FBlueprintEditorUtils::SetBlueprintVariableMetaData(BP, ExpressionsVar, nullptr, TEXT("tooltip"),
+			TEXT("Expression morph targets (ARKit names, e.g. mouthSmileLeft, browInnerUp) -> value 0-1; also weights the head's wrinkle maps"));
+	}
 
 	// Construction Script (editor preview) and Event BeginPlay (in game; the engine flags Set Morph Target as
-	// unsafe during construction): Mesh -> Set Morph Target(Body_Sex, BodySex), (Body_Height, BodyHeight), ... -> Set
+	// unsafe during construction): Mesh -> Set Morph Target(Body_Sex, BodySex), (Body_Height, BodyHeight), ... -> CCGP
+	// Set Expressions(Expressions) -> Set
 	// Custom Primitive Data Float (0 BodySex, 1 Melanin, 2 Haemoglobin: read by M_CCGP_Skin)
 	UFunction* SetMorph = USkeletalMeshComponent::StaticClass()->FindFunctionByName(TEXT("SetMorphTarget"));
 	UFunction* SetData = UPrimitiveComponent::StaticClass()->FindFunctionByName(TEXT("SetCustomPrimitiveDataFloat"));
+	UFunction* SetExpr = UCCGPFunctionLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UCCGPFunctionLibrary, SetExpressions));
 	UEdGraph* Construction = FBlueprintEditorUtils::FindUserConstructionScript(BP);
 	UEdGraph* EventGraph = FBlueprintEditorUtils::FindEventGraph(BP);
 	if (!Construction || !EventGraph)
@@ -258,9 +289,9 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	}
 	for (UEdGraph* G : BP->UbergraphPages)
 	{
-		RemoveOldCalls(G, {SetMorph, SetData});
+		RemoveOldCalls(G, {SetMorph, SetData, SetExpr});
 	}
-	RemoveOldCalls(Construction, {SetMorph, SetData});
+	RemoveOldCalls(Construction, {SetMorph, SetData, SetExpr});
 	UK2Node_Event* BeginPlay = FBlueprintEditorUtils::FindOverrideForFunction(BP, AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 	if (!BeginPlay)
 	{
@@ -273,7 +304,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	BeginPlay->SetEnabledState(ENodeEnabledState::Enabled, false);
-	if (!AddCalls(Construction, Entry, SetMorph, SetData) || !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData))
+	if (!AddCalls(Construction, Entry, SetMorph, SetData, SetExpr) || !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr))
 	{
 		return 1;
 	}
@@ -297,7 +328,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		Parts.Add(FString::Printf(TEXT("%s = %.2f"), *V.Name.ToString(), V.Default));
 	}
-	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin); %s %s"),
+	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin); %s %s"),
 		*Path, *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
 	return bSaved ? 0 : 1;
 }

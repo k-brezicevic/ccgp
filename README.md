@@ -279,8 +279,10 @@ scalar parameters named after the curves (`browInnerUp`, `eyeSquintLeft`, ...); 
 Material curves (and still morph target curves) on the skeleton and the meshes, so the animation curves that drive the
 morph targets (Live Link Face, `A_CCGP_FaceTest`) also set the parameters on the head's dynamic material instance,
 which the component creates for that by itself. The `-FaceTest` log lists the values the head material gets at each
-sample. Set Morph Target from a blueprint does not reach them: set the parameters too (Create Dynamic Material
-Instance on the `Head` slot -> Set Scalar Parameter Value), or drive the face with curves. A commandlet compiles no
+sample. Set Morph Target from a blueprint does not reach them; use **CCGP Set Expression** (Mesh, Name, Value) or **CCGP Set
+Expressions** (Mesh, a Name -> value map) from the plugin instead: they set the morph target and the same-named
+parameter of the head's material (making a dynamic material instance for the `Head` slot when needed; **CCGP Head
+Material** returns it). `-BodyTest` checks this on `SKM_CCGP_Base`. A commandlet compiles no
 shaders by default; run it once with `-AllowCommandletRendering` (without `-FaceTest`, whose preview world has no
 renderer) to have the Wrinkles shaders compiled and their errors reported.
 
@@ -324,9 +326,10 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
 [-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0]` sets up a character blueprint for it:
 - Mesh = `SKM_CCGP_Base`.
 - Instance-editable variables (category CCGP): `BodySex` (0–1), `BodyHeight` (-1..1), `BodyHeavy`, `BodyThin` and
-  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5).
+  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5), and `Expressions` (expression name -> value,
+  empty by default: e.g. `mouthSmileLeft` 1 and `browInnerUp` 0.5 for a posed face, wrinkles included, in the editor).
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
-  `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> Set Custom Primitive Data Float (0 `BodySex`,
+  `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
   1 `Melanin`, 2 `Haemoglobin`).
 
 ## Pipeline
