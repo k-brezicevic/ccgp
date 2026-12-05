@@ -5,20 +5,29 @@
   hair: only the brow, lash and scalp hair textures (with the photo colour gains of the last full run,
         work/<sex>_tex_gains.json)
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
-       work/renders/<sex>_tex_*.png)
+       work/renders/<sex>_tex_*.png), TEX_SEEN_DEBUG=1 (photo coverage per set: work/renders/<sex>_<set>_seen.png,
+       grey = photo, red = fill; and the fill's skin detail, _detail.png), TEX_FILL_DETAIL=0 (smooth fill)
 
 Every texel of the Head and Body sets gets its 3D point and normal on <sex>_base (rest pose), and is coloured from
-the photos that see it: front, side and back full-body shots, and the bald head close-ups (front and side); a
-<name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its silhouette. The
+the photos that see it: front, side and back full-body shots, the side re-shoot in a T pose (side_skin_t.png: the
+flank, the side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm,
+pointing at the camera, masks the shoulder's rows; arm texels do not use it), the bald head close-ups (front and
+side) and the hand close-ups (back of the hand; the palm, warped onto the mesh hand's outline, also for the inner
+forearm); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
+silhouette (head_side_bald_skin.png too). The
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
   silhouette, skin-coloured: background, underwear and straps are excluded; feathered at the edges) x resolution
   (the close-ups count 16x); around the mouth (MOUTH_ZONE) only the front photos. The nostrils are shaded in around
   the mesh openings (point attribute "nostril") at the photos' size: the openings are smaller than the photos'
   nostrils
-The side photos show one side of the body; the other side uses them mirrored. Before blending, each photo's colour
-is matched to the front photo (median ratio where they overlap). Texels no photo sees (soles, armpits, under the
-underwear) are filled from their surroundings (pull-push), which also pads the islands for mipmapping.
+The side photos show one side of the body; the other side uses them mirrored (so do the hand close-ups: the left
+hand). Before blending, each photo's colour is matched to the front photo (median ratio where they overlap). The back
+photo also colours the back of the neck, up to just below the hairline (the hair shell's lower edge). Texels no
+photo sees (inner legs and upper arms, armpits, soles, the back of the skull) get the colour diffused over the mesh
+from the seen skin around them (continuous across UV seams), the photos fading into it over EDGE_SOFT cm, plus skin
+detail mirrored in from the nearest well-seen skin of the same UV island (fill_detail); pull-push pads the islands for
+mipmapping.
 
 Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair|Mouth>_BaseColor.png (sRGB; Eye: procedural, colours from
 the close-up; Mouth: procedural (mouth bag, teeth and gums, tongue); Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
@@ -45,6 +54,8 @@ import imgutil as iu  # noqa: E402
 RES = int(os.environ.get("TEX_RES", "2048"))
 PREVIEW = os.environ.get("TEX_PREVIEW", "0") != "0"
 DEBUG_ALIGN = os.environ.get("TEX_ALIGN_DEBUG", "0") != "0"
+DEBUG_SEEN = os.environ.get("TEX_SEEN_DEBUG", "0") != "0"
+DETAIL = os.environ.get("TEX_FILL_DETAIL", "1") != "0"
 SETS = ("Head", "Body")                  # material index 0, 1
 TEX_DIR = os.path.join(C.OUTPUT, "textures")
 os.makedirs(TEX_DIR, exist_ok=True)
@@ -55,6 +66,9 @@ FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # HAND_DROP cm downwards, is taken by arm texels only
 ARM_MARGIN = 2.0
 HAND_DROP = 8.0
+NAPE_MARGIN = 1.0         # cm below the nape's hairline: the back photo's neck skin ends there
+EDGE_SOFT = 1.0           # cm: the photos fade out over this towards what they do not see (no hard seam to the fill)
+T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
 # at the corners) edge-on, 1.5-2 mm above the mesh's lip line (kept at the front photo's height), and laid it along
@@ -113,7 +127,12 @@ def load_mesh(sex):
     if att is not None:
         att.data.foreach_get("value", tmp := np.zeros(len(me.vertices), dtype=np.int32))
         nostril = tmp.astype(np.float64)
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, nostril=nostril)
+    # the scalp hair shell's lower edge at the back of the head (the nape's hairline)
+    hair_i = [i for i, mt in enumerate(me.materials) if mt and mt.name.startswith("Hair")]
+    hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
+    hv = hv[P[hv, 1] > 0] if len(hv) else hv
+    nape = float(P[hv, 2].min()) if len(hv) else None
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, nostril=nostril, nape=nape)
 
 
 def rasterize_uv(m, set_index, res):
@@ -166,7 +185,8 @@ def texel_points(m, tri_id, bary):
     N = (m["N"][vi] * b[:, :, None]).sum(1)
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
     arm = (m["arm"][vi] * b).sum(1) > 0.5
-    m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)        # per texel of the last rasterized set
+    m["_hand_t"] = (m["hand"][vi] * b).sum(1)              # per texel of the last rasterized set
+    m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)
     return sel, P, N, arm
 
 
@@ -180,6 +200,9 @@ class View:
         self.valid, self.mirror_sign, self.weight = valid, mirror_sign, weight
         self.zbuf = None
         self.arm_mask = None          # photo area that only arm texels may use (0..1)
+        self.no_arm = False           # arm texels take nothing from this photo (side_t: the arm is raised)
+        self.hand_only = False        # only hand texels take from this photo (the hand close-ups)
+        self.arm_only = False         # only arm texels (the palm close-up: the hand and the inner forearm)
 
     def mirrored(self, P, N):
         """the side photos: texels on the unseen side use the mirror image of their point"""
@@ -210,6 +233,25 @@ class View:
         soft = max(int(round(1.0 * px_cm[0])), 1)                       # 1 cm soft edge
         self.arm_mask = np.clip(iu.box_blur(mask.astype(np.float32), soft) * 1.5, 0, 1)
         return self.arm_mask
+
+    def build_t_arm_mask(self, m):
+        """side_t: the raised arm points at the camera, so it covers the shoulder and the upper chest / back at its
+        height (the arm, foreshortened, and the hand): those rows are masked out of the photo's validity. From the
+        top of the mesh's shoulder (its highest arm vertex) down two upper-arm radii, +- T_ARM_MARGIN"""
+        Pa = m["P"][(m["arm"] > 0.5) & (m["P"][:, 0] > 0)]
+        z_top = Pa[:, 2].max()
+        ring = Pa[(Pa[:, 2] > z_top - 12) & (Pa[:, 2] < z_top - 8)]
+        r = 0.5 * (ring[:, 1].max() - ring[:, 1].min()) if len(ring) else 6.0
+        za, zb = z_top - 2 * r - T_ARM_MARGIN, z_top + T_ARM_MARGIN
+        _, ra = self.to_px(np.array([[0.0, 0.0, zb]]))
+        _, rb = self.to_px(np.array([[0.0, 0.0, za]]))
+        _, r1 = self.to_px(np.array([[0.0, 0.0, za + 1.0]]))
+        px_cm = float(abs(rb - r1)[0])
+        mask = np.zeros(self.valid.shape, np.float32)
+        mask[max(int(ra[0]), 0):int(rb[0]) + 1] = 1
+        mask = np.clip(iu.box_blur(mask, max(int(round(px_cm)), 1)) * 2, 0, 1)
+        self.valid = self.valid * (1 - mask)
+        print(f"   side_t: raised arm band z {za:.0f}-{zb:.0f} cm masked (upper arm radius {r:.1f} cm)", flush=True)
 
     def arm_mask_at(self, P, N, arm):
         """per texel: how much of it lies under the arm mask (0 for arm texels)"""
@@ -248,7 +290,7 @@ class View:
             self.zbuf = z
         return z
 
-    def sample(self, P, N, tol, arm=None):
+    def sample(self, P, N, tol, arm=None, hand=None):
         """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
         P, N = self.mirrored(P, N)
         col, row = self.to_px(P)
@@ -261,6 +303,12 @@ class View:
         wgt = facing * vis * inside * self.valid[ri, ci] * self.weight
         if self.arm_mask is not None and arm is not None:
             wgt = wgt * np.where(arm, 1.0, 1.0 - self.arm_mask[ri, ci])
+        if self.no_arm and arm is not None:
+            wgt = wgt * ~arm
+        if self.arm_only:
+            wgt = wgt * (arm if arm is not None else 0.0)
+        if self.hand_only:
+            wgt = wgt * (np.clip((hand - 0.3) / 0.4, 0, 1) if hand is not None else 0.0)
         zf = np.ones(len(P))
         if self.zlim:                 # (z0, z1): fade in from z0 to z1; z0 > z1: fade out
             z0, z1 = self.zlim
@@ -315,11 +363,13 @@ def silhouette_runs(row, min_gap=3, min_len=4):
     return [(a, b) for a, b in out if b - a >= min_len]
 
 
-def align_to(img, mask, ref_mask, smooth=4):
+def align_to(img, mask, ref_mask, smooth=4, loose=False):
     """warp a photo (and its silhouette) onto another photo's silhouette of the same subject and view (a re-shoot:
     slightly different framing and pose). Rows map linearly between the silhouettes' top and bottom; within a row,
     each silhouette run (arm, torso, leg...) maps linearly onto the matching run when both rows have the same runs.
     Other rows take the displacement interpolated from the rows above and below; then smoothed.
+    loose: rows with the same number of runs match whatever their centres and widths (the palm close-up: the
+    fingers spread differently from the mesh's)
     -> image, silhouette (float) in ref_mask's frame"""
     H, W = ref_mask.shape
     h, w = mask.shape
@@ -337,7 +387,7 @@ def align_to(img, mask, ref_mask, smooth=4):
     for y in range(ot, ob + 1):
         ro = silhouette_runs(ref_mask[y])
         rn = silhouette_runs(mask[int(np.clip(round(ymap[y]), 0, h - 1))])
-        if not ro or len(ro) != len(rn) or any(                       # same runs: similar centre and width
+        if not ro or len(ro) != len(rn) or not loose and any(         # same runs: similar centre and width
                 abs((a + b) / 2 - gx((c + d) / 2)) > tol or not 0.6 < (b - a) / (gs * (d - c)) < 1.65
                 for (a, b), (c, d) in zip(rn, ro)):
             continue
@@ -366,14 +416,17 @@ def align_to(img, mask, ref_mask, smooth=4):
     return out[..., :3], out[..., 3]
 
 
-def load_photo(sex, name):
-    """<name>_skin.png (re-shoot in skin-coloured underwear, no straps) aligned onto <name>.png's silhouette (which
-    the mesh was fitted to) if present, else <name>.png -> image (sRGB), silhouette (bool) in <name>.png's frame"""
+def load_photo(sex, name, variant="_skin"):
+    """<name><variant>.png (default: the _skin re-shoot in skin-coloured underwear, no straps; "_skin_t": the side
+    re-shoot in a T pose) aligned onto <name>.png's silhouette (which the mesh was fitted to) if present, else
+    <name>.png (None for a variant other than _skin) -> image (sRGB), silhouette (bool) in <name>.png's frame"""
     ref_mask = C.load_mask(sex, name)
-    p = os.path.join(C.REF, sex, name + "_skin.png")
+    p = os.path.join(C.REF, sex, name + variant + ".png")
     if not os.path.exists(p):
+        if variant != "_skin":
+            return None, None
         return iu.load_rgb(os.path.join(C.REF, sex, name + ".png")), ref_mask
-    print(f"{sex} {name}: using {name}_skin.png", flush=True)
+    print(f"{sex} {name}: using {name}{variant}.png", flush=True)
     img = iu.load_rgb(p)
     img, m = align_to(img, iu.segment(img), ref_mask)
     if DEBUG_ALIGN:
@@ -381,7 +434,7 @@ def load_photo(sex, name):
         ov = np.stack([ref_mask.astype(np.float32), m, ref_mask.astype(np.float32)], 2)
         sheet = np.concatenate([old, img, 0.5 * old + 0.5 * img, ov], 1)
         os.makedirs(os.path.join(C.WORK, "renders"), exist_ok=True)
-        iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_{name}.png"), iu.downscale(sheet, 2))
+        iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_{name}{variant}.png"), iu.downscale(sheet, 2))
     return img, ref_mask & (m > 0.5)
 
 
@@ -389,7 +442,7 @@ def skin_median(img_lin, valid):
     return np.median(img_lin[valid > 0.99], 0)
 
 
-def views_for(sex, z_neck):
+def views_for(sex, z_neck, nape=None):
     out = []
     for name, d, mirror in (("front", (0, 1, 0), 0), ("back", (0, -1, 0), 0), ("side", (-1, 0, 0), -1)):
         rv = C.RefView(sex, name)
@@ -400,10 +453,22 @@ def views_for(sex, z_neck):
             f = lambda P, rv=rv: (rv.col_of_u(-P[:, 0]), rv.row_of_z(P[:, 2]))
         else:
             f = lambda P, rv=rv: (rv.col_of_u(P[:, 1]), rv.row_of_z(P[:, 2]))
-        # above the neck the full-body shots show hair: the bald close-ups take over there
+        # above the neck the full-body shots show hair: the bald close-ups take over there. The back of the neck
+        # (which no close-up sees) from the back photo, up to just below the hairline (the hair shell's lower edge)
+        zl = (z_neck + 1, z_neck - 3)
+        if name == "back" and nape is not None and nape - NAPE_MARGIN > zl[0]:
+            zl = (nape - NAPE_MARGIN, nape - NAPE_MARGIN - 3)
         out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
-                        mirror, 1.0,
-                        (z_neck + 1, z_neck - 3)))
+                        mirror, 1.0, zl))
+    # the side re-shoot in a T pose: the flank, the side of the torso and the outer thigh, which the hanging arm hides
+    # in the side photo (see View.build_t_arm_mask)
+    img, sil = load_photo(sex, "side", "_skin_t")
+    if img is not None:
+        rv = C.RefView(sex, "side")
+        f = lambda P, rv=rv: (rv.col_of_u(P[:, 1]), rv.row_of_z(P[:, 2]))
+        v = View("side_t", srgb_to_lin(img), f, (-1, 0, 0),
+                 skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10), -1, 1.0, (z_neck + 1, z_neck - 3))
+        out.append(v)
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
     dbg = HEAD.head_model(sex, lm)["dbg"]
     H = lm["H"]
@@ -425,6 +490,71 @@ def views_for(sex, z_neck):
         d, mirror = (-1, 0, 0), -1
     out.append(View("head_side", srgb_to_lin(img), f, d, skin_valid(img, msk, 12, 8), mirror, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
+    return out
+
+
+def hand_views(sex, m):
+    """the hand close-ups (left hand, +X; the right hand uses them mirrored), registered as render_hand.py /
+    render_palm.py place their cameras: hand_back (the mesh hand was fitted to it) and hand_palm (thumb on the right;
+    mirrored if the photo has it on the left), the palm photo warped onto the mesh hand's outline in that view first
+    (its fingers are spread differently). Only hand texels take from the back of the hand (the full-body photos see the forearm); the palm photo also
+    colours the inner forearm"""
+    import hand_build as HB
+    import hand_measure as HM
+    lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
+    hm = json.load(open(os.path.join(C.WORK, "hands.json")))[sex]
+    _, Lw, W, T, _ = HB.hand_frame(lm)
+    Lw, W, T = (np.array(v[:]) for v in (Lw, W, T))
+    wrist = np.array([lm["wrist"][0], lm["arm_y"], lm["wrist"][1]])
+    hl = lm["hand_len"]
+    E = np.array(hm["edges"]); F_ = HB.FOREARM
+    fc = float(np.mean([(np.interp(y, E[:, 0], E[:, 1]) + np.interp(y, E[:, 0], E[:, 2])) / 2 for y in (-F_, -F_ / 2)]))
+    out = []
+    hand_tris = m["tris"][(m["hand"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))]
+
+    def projector(cx, wr, L_px, Wp, Hp):
+        cpp = hl / L_px
+        O = wrist + W * (((Wp - 1) / 2 - cx) * cpp - fc * hl) + Lw * ((wr - (Hp - 1) / 2) * cpp)
+        return lambda P: ((Wp - 1) / 2 + (P - O) @ W / cpp, (Hp - 1) / 2 - (P - O) @ Lw / cpp)
+
+    # back of the hand
+    img = iu.load_rgb(os.path.join(C.REF, sex, "hand_back.png"))
+    msk = C.load_mask(sex, "hand_back")
+    f = projector(hm["cx_px"], hm["wrist_row"], hm["L_px"], hm["img_w"], hm["img_h"])
+    v = View("hand_back", srgb_to_lin(img), f, -T, skin_valid(img, msk, 6, 4), -1, CLOSEUP_WEIGHT)
+    v.hand_only = True
+    out.append(v)
+    # palm
+    img = iu.load_rgb(os.path.join(C.REF, sex, "hand_palm.png"))
+    msk = C.load_mask(sex, "hand_palm")
+    tr = HM.track_fingers(msk)
+    thumb = max(tr, key=lambda t: t["rows"][0])
+    others = [t for t in tr if t is not thumb]
+    if np.mean(thumb["segs"][0]) < np.mean([np.mean(t["segs"][0]) for t in others]):
+        img, msk = img[:, ::-1].copy(), msk[:, ::-1].copy()
+        tr = HM.track_fingers(msk)
+        thumb = max(tr, key=lambda t: t["rows"][0])
+    fingers = sorted([t for t in tr if t is not thumb], key=lambda t: np.mean(t["segs"][0]))
+    wr = HM.wrist_row(msk)
+    L_px = wr - min(t["rows"][0] for t in tr)
+    cx = (np.mean(fingers[0]["segs"][-1]) + np.mean(fingers[-1]["segs"][-1])) / 2
+    Hp, Wp = msk.shape
+    f = projector(cx, wr, L_px, Wp, Hp)
+    v = View("hand_palm", None, f, T, None, -1, CLOSEUP_WEIGHT)
+    v.img = np.zeros((Hp, Wp, 3))
+    # the mesh hand and forearm's outline from the palm side, and the photo warped onto it
+    arm_tris = m["tris"][(m["arm"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))]
+    sil = np.isfinite(v.build_zbuffer(m, arm_tris, store=False))
+    img, wm = align_to(img, msk, sil, loose=True)
+    v.img = srgb_to_lin(img)
+    v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4)
+    v.arm_only = True                       # the palm and the inner forearm (which no other photo sees)
+    out.append(v)
+    out[0].build_zbuffer(m, hand_tris)
+    out[1].build_zbuffer(m, arm_tris)
+    if DEBUG_ALIGN:
+        iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_palm.png"),
+                    iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
     return out
 
 
@@ -458,6 +588,156 @@ def pull_push(col, wgt):
         a = np.clip(w, 0, 1)[..., None]
         filled = (c / np.maximum(w, 1e-8)[..., None]) * a + up * (1 - a)
     return filled
+
+
+# ------------------------------------------------------------------ detail for the fill
+# what no photo sees (inner legs and arms, armpits, soles, the back of the skull) is filled with the surrounding
+# colour (pull-push: smooth). Skin detail is put on it: the detail (colour / its local mean, DETAIL_RADIUS cm) of the
+# nearest well-seen texels of the same UV island, mirrored back and forth within a DETAIL_BAND cm deep strip of the
+# seen skin starting DETAIL_START cm from the boundary (right at it the photos see the skin edge-on: blurred), or
+# nearer where the seen skin is narrower
+DETAIL_RADIUS = 0.35
+DETAIL_START = 3.0
+DETAIL_BAND = 4.0
+DETAIL_CLAMP = (0.7, 1.4)
+
+
+def uv_islands(m, set_index, tri_id):
+    """per texel: its UV island (triangles of the set joined by shared UV edges); -1 outside"""
+    ts = np.where(m["mat"] == set_index)[0]
+    parent = {int(t): int(t) for t in ts}
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    edges = {}
+    for t in ts:
+        vi = m["tris"][t]
+        uv = np.round(m["uv"][t] * 1e5).astype(np.int64)
+        for k in range(3):
+            a, b = k, (k + 1) % 3
+            key = tuple(sorted(((int(vi[a]), *uv[a]), (int(vi[b]), *uv[b]))))
+            o = edges.setdefault(key, int(t))
+            if o != t:
+                ra, rb = find(o), find(int(t))
+                if ra != rb:
+                    parent[ra] = rb
+    lab = np.full(len(m["tris"]), -1, np.int64)
+    roots = {}
+    for t in ts:
+        lab[t] = roots.setdefault(find(int(t)), len(roots))
+    out = np.full(tri_id.shape, -1, np.int64)
+    ok = tri_id >= 0
+    out[ok] = lab[tri_id[ok]]
+    return out
+
+
+def nearest_seed(seed, island):
+    """jump flooding: per texel the nearest seed texel (row, col) of the same island (-1: none)"""
+    H, W = seed.shape
+    Y, X = np.mgrid[0:H, 0:W].astype(np.int32)
+    sy = np.where(seed, Y, -1).astype(np.int32)
+    sx = np.where(seed, X, -1).astype(np.int32)
+    best = np.where(seed, 0, np.iinfo(np.int32).max).astype(np.int64)
+    step = 1 << int(np.ceil(np.log2(max(H, W)))) - 1
+    steps = []
+    while step >= 1:
+        steps.append(step)
+        step //= 2
+    for step in steps + [1]:
+        for dy in (-step, 0, step):
+            for dx in (-step, 0, step):
+                if dy == 0 and dx == 0:
+                    continue
+                cy = np.full((H, W), -1, np.int32)
+                cx = np.full((H, W), -1, np.int32)
+                ys, yd = (slice(max(dy, 0), H + min(dy, 0)), slice(max(-dy, 0), H + min(-dy, 0)))
+                xs, xd = (slice(max(dx, 0), W + min(dx, 0)), slice(max(-dx, 0), W + min(-dx, 0)))
+                cy[yd, xd] = sy[ys, xs]
+                cx[yd, xd] = sx[ys, xs]
+                ok = cy >= 0
+                same = np.zeros((H, W), bool)
+                same[ok] = island[cy[ok], cx[ok]] == island[ok]
+                d = (cy.astype(np.int64) - Y) ** 2 + (cx.astype(np.int64) - X) ** 2
+                upd = same & (d < best)
+                sy[upd], sx[upd], best[upd] = cy[upd], cx[upd], d[upd]
+    return sy, sx
+
+
+def fill_detail(col, w_t, island, density):
+    """detail ratio (H, W, 3) for the texels weakly or not seen (1 elsewhere), see DETAIL_*"""
+    good = (w_t > 0.95) & (island >= 0)
+    r = max(int(round(DETAIL_RADIUS * density / 2)), 1)
+    wg = good.astype(np.float64)
+    num = col * wg[..., None]
+    den = wg
+    for _ in range(2):
+        num = np.stack([iu.box_blur(num[..., k], r) for k in range(3)], 2)
+        den = iu.box_blur(den, r)
+    low = num / np.maximum(den, 1e-6)[..., None]
+    D = np.where(good[..., None], col / np.maximum(low, 1e-6), 1.0)
+    D = np.clip(D, *DETAIL_CLAMP)
+    sy, sx = nearest_seed(good, island)
+    H, W = w_t.shape
+    Y, X = np.mgrid[0:H, 0:W]
+    need = (w_t < 0.95) & (island >= 0) & (sy >= 0)
+    vy, vx = (sy - Y).astype(np.float64), (sx - X).astype(np.float64)        # towards the seen skin
+    dist = np.hypot(vy, vx)
+    band = DETAIL_BAND * density
+    t = np.mod(dist, 2 * band)
+    u = np.where(dist > 0, 1 / np.maximum(dist, 1e-6), 0)
+    ok = np.zeros((H, W), bool)
+    qy = qx = None
+    for start in (DETAIL_START, DETAIL_START / 2, 0.0):                        # deeper first; nearer if not seen
+        depth = start * density + np.where(t < band, t, 2 * band - t)          # bounces within the band
+        py = np.clip(np.round(sy + vy * u * depth), 0, H - 1).astype(int)
+        px = np.clip(np.round(sx + vx * u * depth), 0, W - 1).astype(int)
+        hit = need & ~ok & good[py, px] & (island[py, px] == island)
+        if qy is None:
+            qy, qx = py.copy(), px.copy()
+        qy[hit], qx[hit] = py[hit], px[hit]
+        ok |= hit
+    if DEBUG_SEEN:
+        n0 = ((w_t < 0.95) & (island >= 0)).sum()
+        print(f"   detail: unseen {n0}, with a seed {need.sum()}, with a source {ok.sum()}; band {band:.0f} px", flush=True)
+    out = np.ones((H, W, 3))
+    out[ok] = D[qy[ok], qx[ok]]
+    a = np.clip((0.95 - w_t) / 0.45, 0, 1)[..., None]                          # fades in where the photos fade out
+    return 1 + (out - 1) * a, ok.sum()
+
+
+def vertex_fill(m, tb, cols, ws, iters=800):
+    """per vertex: the weighted mean colour of the seen texels around it (texel -> its triangle's vertices by
+    barycentric weight); vertices with too little photo weight get the mean of their neighbours (diffused over the
+    skin triangles' edges, the seen ones fixed)"""
+    nv = len(m["P"])
+    acc = np.zeros((nv, 3))
+    wv = np.zeros(nv)
+    for name in tb:
+        t, b = tb[name]
+        vi = m["tris"][t]
+        for k in range(3):
+            wk = b[:, k] * ws[name]
+            wv += np.bincount(vi[:, k], wk, nv)
+            for c in range(3):
+                acc[:, c] += np.bincount(vi[:, k], wk * cols[name][:, c], nv)
+    known = wv > 3.0
+    col = np.zeros((nv, 3))
+    col[known] = acc[known] / wv[known, None]
+    col[~known] = col[known].mean(0)
+    tris = m["tris"][m["mat"] < len(SETS)]
+    e = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
+    e = np.unique(np.sort(e, 1), axis=0)
+    a, b2 = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]])
+    deg = np.bincount(a, minlength=nv).astype(np.float64)
+    free = ~known & (deg > 0)
+    for _ in range(iters):
+        nb = np.stack([np.bincount(a, col[b2, c], nv) for c in range(3)], 1)
+        col[free] = nb[free] / deg[free, None]
+    print(f"   fill: {known.sum()} vertices with photo colour, {free.sum()} diffused", flush=True)
+    return col
 
 
 # ------------------------------------------------------------------ build
@@ -878,17 +1158,27 @@ def build(sex):
     m = load_mesh(sex)
     face = HEAD.head_model(sex, json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json"))))["face"]
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
-    views = views_for(sex, z_neck)
-    for v in views:
-        v.build_zbuffer(m, m["tris"][m["mat"] < len(SETS)])     # the skin (not the eyeballs, brow cards)
+    views = views_for(sex, z_neck, m["nape"])
+    print(f"   neck seam z {z_neck:.1f} cm, nape hairline z {m['nape'] or 0:.1f} cm", flush=True)
+    n_main = len(views)
+    views += hand_views(sex, m)
+    skin_tris = m["mat"] < len(SETS)                              # the skin (not the eyeballs, brow cards)
+    no_arm_tris = skin_tris & ~(m["arm"][m["tris"]].mean(1) > 0.5)
+    for v in views[:n_main]:
+        if v.name == "side_t":                                     # the arms are raised: they hide nothing
+            v.build_zbuffer(m, m["tris"][no_arm_tris])
+            v.no_arm = True
+            v.build_t_arm_mask(m)
+        else:
+            v.build_zbuffer(m, m["tris"][skin_tris])
         if v.name == "side" and m["arm"].any():
             print(f"   {v.name}: arm mask {100 * (v.build_arm_mask(m) > 0.5).mean():.1f}% of the photo", flush=True)
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
-    texels = {}
+    texels, islands = {}, {}
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
-        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm) for v in views]
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
@@ -904,7 +1194,8 @@ def build(sex):
         for _ in range(2):
             img = iu.box_blur(img * inside, r) / np.maximum(iu.box_blur(inside, r), 1e-6)
         hidden = np.clip(2 * img[sel], 0, 1)
-        samples = [(c, w * (1 - hidden) if v.weight == 1 else w, zf) for v, (c, w, zf) in zip(views, samples)]
+        samples = [(c, w * (1 - hidden) if v.weight == 1 and v.name != "side_t" else w, zf)
+                   for v, (c, w, zf) in zip(views, samples)]
         mz = mouth_zone(face, P)
         samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
@@ -914,7 +1205,8 @@ def build(sex):
             if v.weight == 1:
                 c, w, zf = samples[k]
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
-        texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None)
+        texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None, (tri_id[sel], bary[sel]))
+        islands[name] = uv_islands(m, si, tri_id)
         if name == "Head":
             shade = nostril_shade(m, P, N, face)
     # colour matching. Body photos (same studio): the median skin colour of each photo to the front one's. Close-ups:
@@ -925,39 +1217,105 @@ def build(sex):
     for a, b in (("head_front", "front"), ("head_side", "side")):
         ca, cb = [], []
         for name in SETS:
-            sel, samples, _ = texels[name]
+            sel, samples = texels[name][:2]
             (xa, wa, _), (xb, wb, _) = samples[idx[a]], samples[idx[b]]       # height limits ignored here
             both = (wa > 0.3 * views[idx[a]].weight) & (wb > 0.3 * views[idx[b]].weight)
             ca.append(xa[both]); cb.append(xb[both])
         ca, cb = np.concatenate(ca), np.concatenate(cb)
         gains[a] = np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b]
         print(f"   colour match {a} -> {b}: {len(ca)} texels", flush=True)
+    # the back of the hand: to the full-body photo seeing most of it; the palm (no overlap with any other photo):
+    # the same session's colour as the back of the hand
+    best = None
+    for b in ("front", "side", "back"):
+        ca, cb = [], []
+        for name in SETS:
+            sel, samples = texels[name][:2]
+            (xa, wa, _), (xb, wb, _) = samples[idx["hand_back"]], samples[idx[b]]
+            both = (wa > 0.3 * CLOSEUP_WEIGHT) & (wb > 0.3)
+            ca.append(xa[both]); cb.append(xb[both])
+        ca, cb = np.concatenate(ca), np.concatenate(cb)
+        if len(ca) > 200 and (best is None or len(ca) > best[0]):
+            best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
+    gains["hand_back"] = best[2] if best else gains["front"]
+    print(f"   colour match hand_back -> {best[1] if best else 'none'}: {best[0] if best else 0} texels", flush=True)
+    # the palm (and the inner forearm): where another photo sees the same skin at a steeper angle (the hand's and
+    # the forearm's edges); else the back of the hand's colour
+    best = None
+    for b in ("hand_back", "front", "side", "back"):
+        ca, cb = [], []
+        for name in SETS:
+            sel, samples = texels[name][:2]
+            (xa, wa, _), (xb, wb, _) = samples[idx["hand_palm"]], samples[idx[b]]
+            both = (wa > 0.2 * CLOSEUP_WEIGHT) & (wb > 0.05 * views[idx[b]].weight)
+            ca.append(xa[both]); cb.append(xb[both])
+        ca, cb = np.concatenate(ca), np.concatenate(cb)
+        if len(ca) > 200 and (best is None or len(ca) > best[0]):
+            best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
+    gains["hand_palm"] = best[2] if best else gains["hand_back"]
+    print(f"   colour match hand_palm -> {best[1] if best else 'hand_back'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
+    # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
+    seen_col, seen_w, seen_frac = {}, {}, {}
     for name in SETS:
-        sel, samples, ring = texels[name]
+        sel, samples, ring = texels[name][:3]
         acc = np.zeros((sel.sum(), 3))
         wsum = np.zeros(sel.sum())
         for v, (c, w, zf) in zip(views, samples):
             acc += c * gains[v.name] * (w * zf)[:, None]
             wsum += w * zf
         seen = wsum > 1e-4
-        col = np.zeros((RES, RES, 3))
-        wgt = np.zeros((RES, RES))
         tmp = np.zeros((sel.sum(), 3))
         tmp[seen] = acc[seen] / wsum[seen, None]
         w_t = np.clip(wsum / 0.05, 0, 1) * seen               # weakly seen texels blend into the fill
-        if name == "Head" and shade is not None:              # the nostrils at the photos' size (before the fill,
-            skin = np.median(tmp[ring & seen], 0)             # which pads the islands: the cavity's are tiny)
+        if name == "Head" and shade is not None:              # the nostrils at the photos' size (the cavities
+            skin = np.median(tmp[ring & seen], 0)             # are tiny: kept out of the soft edge)
             dark = skin * np.array(NOSTRIL_DARK)
             tmp = np.where(seen[:, None], tmp * (1 - shade[:, None]) + dark * shade[:, None], dark)
             w_t = np.maximum(w_t, shade)
             print(f"   {name}: nostril shading on {(shade > 0.05).sum()} texels", flush=True)
-        col[sel] = tmp
+        # a soft edge: the photo weight fades out over EDGE_SOFT cm towards the unseen texels (within the islands)
+        wgt = np.zeros((RES, RES))
         wgt[sel] = w_t
-        out = pull_push(col, wgt)
+        r = max(int(round(EDGE_SOFT * texel_density(m, SETS.index(name), RES) / 2)), 1)
+        ins = sel.astype(np.float64)
+        b = wgt
+        for _ in range(2):
+            b = iu.box_blur(b * ins, r) / np.maximum(iu.box_blur(ins, r), 1e-6)
+        soft = (wgt * np.clip(2 * b - 0.5, 0, 1))[sel]
+        if name == "Head" and shade is not None:
+            soft = np.maximum(soft, shade)
+        seen_col[name], seen_w[name], seen_frac[name] = tmp, soft, (seen.mean(), (w_t <= 0.5).mean(), w_t)
+    # the fill colour on the mesh (continuous across the UV seams): per vertex the photos' colour of the texels
+    # around it, diffused over the skin's edges to the vertices no photo sees
+    fill_v = vertex_fill(m, {n: texels[n][3] for n in SETS}, seen_col, seen_w)
+    # pass 2: photo colour blended into the fill by its weight, skin detail on the fill, padding
+    for name in SETS:
+        sel = texels[name][0]
+        t, bary = texels[name][3]
+        tmp, w = seen_col[name], seen_w[name]
+        fill = (fill_v[m["tris"][t]] * bary[:, :, None]).sum(1)
+        col = np.zeros((RES, RES, 3))
+        col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
+        out = pull_push(col, sel.astype(np.float64))          # pads the islands for mipmapping
+        if DETAIL:
+            seen_img = np.zeros((RES, RES, 3)); seen_img[sel] = tmp
+            w_img = np.zeros((RES, RES)); w_img[sel] = w
+            det, n_det = fill_detail(seen_img, w_img, islands[name], texel_density(m, SETS.index(name), RES))
+            out = out * det
+            if DEBUG_SEEN:
+                iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
+                            iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
+            print(f"   {name}: skin detail on {n_det} filled texels", flush=True)
+        frac_seen, frac_fill, w_t = seen_frac[name]
+        if DEBUG_SEEN:                    # photo coverage: grey = weight from the photos, red = fill only
+            dbg = np.zeros((RES, RES, 3))
+            dbg[sel] = np.where((w_t > 0.5)[:, None], np.stack([w_t] * 3, 1) * 0.8, [[0.9, 0.1, 0.1]])
+            iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_seen.png"), iu.downscale(dbg, 2))
         path = os.path.join(TEX_DIR, f"{sex}_{name}_BaseColor.png")
         iu.save_rgb(path, lin_to_srgb(out))
-        print(f"{sex} {name}: {sel.sum()} texels, {100 * seen.mean():.1f}% seen by a photo -> {path}", flush=True)
+        print(f"{sex} {name}: {sel.sum()} texels, {100 * frac_seen:.1f}% seen by a photo, {100 * frac_fill:.1f}% mostly "
+              f"fill -> {path}", flush=True)
     eye_texture(sex, views[idx["head_front"]], gains["head_front"])
     mouth_texture(sex)
     json.dump({k: list(map(float, g)) for k, g in gains.items()}, open(os.path.join(C.WORK, f"{sex}_tex_gains.json"), "w"))

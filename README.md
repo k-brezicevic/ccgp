@@ -181,13 +181,21 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
   `.blend` files stay in metres.
 
 Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
-onto the UVs (front / side / back full-body shots and the bald head close-ups; where a `<view>_skin.png` re-shoot in
-skin-coloured underwear without straps exists, it is used instead, warped onto the original photo's silhouette, which the
-mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes `work/renders/<sex>_align_<view>.png`; background, grey / white underwear and hair are
-masked out, and so is the hanging arm in the side photo for the body behind it (side of the torso, outer
-thigh); each photo is colour-matched, and its shading by viewing angle (skin turned away from the camera is darker)
-is divided out so the photos agree where they meet; unseen texels are filled from their surroundings; the nostrils
-are shaded in around the mesh openings at the photos' size, the openings being smaller). The textures share the
+onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose (`side_skin_t.png`: the flank, the
+side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
+camera, so the rows of the shoulder are left out), the bald head close-ups and the hand close-ups (the back of the
+hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm). Where a `<view>_skin.png`
+re-shoot in skin-coloured underwear without straps exists (also `head_side_bald_skin.png`), it is used instead, warped
+onto the original photo's silhouette, which the mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes
+`work/renders/<sex>_align_<view>.png`. Background, grey / white underwear and hair are masked out, and so is the
+hanging arm in the side photo for the body behind it; each photo is colour-matched, and its shading by viewing angle
+(skin turned away from the camera is darker) is divided out so the photos agree where they meet. The back photo also
+colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
+upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
+(continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
+from the nearest well-photographed skin of the same UV island, so no area is smooth; `TEX_SEEN_DEBUG=1` writes the
+coverage maps (`work/renders/<sex>_<Head|Body>_seen.png`). The nostrils are shaded in around the mesh openings at the
+photos' size, the openings being smaller. The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:
 `<sex>_Eye_BaseColor.png` (procedural: pupil, iris fibres, limbal ring, sclera; the iris colour from the
@@ -230,9 +238,9 @@ mask and the shape key values (drivers), into its normal; with every expression 
 The maps are flat outside the head (the body has no wrinkle maps). `WRINKLE_DEBUG=1` writes
 `work/renders/wrinkles_maps.png`.
 
-Not yet: areas no photo shows (under the underwear, back of the
-skull, soles) are smooth fill without detail, and Melanin also darkens the lips (more feature masks come
-with the age / feature phase).
+Not yet: the areas no photo shows carry borrowed detail, not their own (the soles look like the skin beside them, the
+back of the skull like its sides), the underwear stays in the texture as skin-coloured fabric, and Melanin also darkens
+the lips (more feature masks come with the age / feature phase).
 
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
 (tick Import Morph Targets for the expressions and `base_shared`'s body parameters).
