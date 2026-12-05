@@ -123,6 +123,10 @@ still cross:
   the straight path runs through the lower incisors, and with `jawOpen` below about 0.9 the lifted tongue reaches the
   upper teeth.
 - `mouthFunnel` and `mouthPucker` both at 1 (two conflicting shapes) cross the mouth interior beside the corners.
+
+In UE the CCGP Face Guard (below) takes care of the first two: the tongue comes out in two stages with the jaw opened
+for it, and funnel + pucker is capped. For that stage the files carry one more morph target, `CCGP_tongueLift` (the
+tongue raised behind the lower teeth, in the jaw's frame like `tongueOut`).
 - With `jawOpen` (at 1 or 0.5), `jawLeft` / `Right`, `mouthPucker`, `mouthFunnel` and, on the female, `mouthFrown*`,
   `mouthStretch*` and `cheekPuff` leave 1-7 faces crossing, at the mouth corners or inside the mouth.
 
@@ -206,9 +210,9 @@ setup commandlet. With the editor closed:
 
 It imports `base_shared.fbx` -> `/Game/CCGP/SKM_CCGP_Base` (with the morph target) and `female_base.fbx` ->
 `SKM_CCGP_Female` (existing assets are replaced in place; material slots the FBX no longer has are removed), computes the joint offsets from the two reference
-skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex -> Output Pose) and sets it as
-`SKM_CCGP_Base`'s Post Process Anim Blueprint. Then Set Morph Target `Body_Sex` on the mesh component moves the mesh
-and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
+skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex -> CCGP Face Guard -> Output Pose)
+and sets it as the Post Process Anim Blueprint of both meshes. Then Set Morph Target `Body_Sex` on the mesh component
+moves the mesh and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
 
 It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor`) and builds the skin material
 `M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
@@ -222,7 +226,7 @@ brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity 
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
 `MI_CCGP_Female_Hair`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
 `MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
-`Body_Sex` and the expressions; `SKM_CCGP_Female`: the expressions).
+`Body_Sex`, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and `CCGP_tongueLift`).
 
 LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 0, rebuilt on every run):
 
@@ -240,6 +244,25 @@ show through the skin: its section is hidden there (an open mouth is a few pixel
 behind the head), and so are the lash cards, which break up. The reduced lids no longer close fully with
 `eyeBlinkLeft` / `Right` from LOD 2. `-DumpLODs=<dir> [-DumpMorphs=jawOpen,...]` writes each LOD (with those morph
 targets applied) as OBJ for checking.
+
+Driving the face: the expression morph targets carry ARKit's names, so any source of ARKit curves drives them. For
+Live Link Face, add a Live Link Pose node (the phone's subject) to the character's animation blueprint; its curves
+reach the morph targets through the post-process blueprint. There the **CCGP Face Guard** node keeps the curves within
+what the morph targets show without the face crossing itself:
+- `tongueOut` plays in two stages: up to 0.35 it drives `CCGP_tongueLift` (an extra morph target: the tongue rising
+  behind the lower teeth), beyond it `tongueOut` proper (forward and out over them). `jawOpen` is raised to the least
+  value at which that tongue clears the teeth (0 up to `tongueOut` 0.3, 0.4 at 0.45, 0.85 at 0.6, 1 at 1; measured on
+  both meshes).
+- `mouthClose` is capped by `jawOpen`.
+- `mouthFunnel` + `mouthPucker` is capped at 1.3 (both scaled down).
+
+Values set with Set Morph Target bypass the pose and are not guarded. `A_CCGP_FaceTest` (built from
+`scripts/face_test.json`: blinks, looks, smile, surprise, a few visemes, cheeks blown, tongue out, disgust, anger,
+sadness, a smirk and the guarded extremes, 15 s) plays on either mesh as a check. With `-FaceTest=<dir>` the
+commandlet plays it on both meshes through the post-process blueprint, logs the curves at its sample times before and
+after the guard, and writes LOD 0 with the final weights as OBJ. Checked in Blender at every frame (30 fps), the face
+crosses itself on 79 (male) / 82 (female) of the 463 frames without the guard and on none with it, except two
+female frames a quarter of the way into and out of the blink (4 faces at the lids).
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
 [-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
@@ -284,7 +307,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
 | `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
-| `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order (after the mouth, before the textures) |
+| `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order, and `CCGP_tongueLift` for the UE face guard (after the mouth, before the textures) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |

@@ -39,7 +39,8 @@ before build_textures.py).
   jawForward / jawLeft / jawRight  jawOpen's weights moved by JAW_FWD / JAW_SIDE, opened a little.
   tongueOut  the tongue forward (TONGUE), laid out in the jaw's frame and lifted as a block over the lower incisors
       and the lower lip where jawOpen puts them, then turned with the jaw: meant on top of jawOpen (clean with both at
-      1; linear blending crosses the teeth at lower weights).
+      1; linear blending crosses the teeth at lower weights). CCGP_tongueLift: the lift alone, for the UE face guard
+      node, which plays tongueOut as lift, then out, with the jaw opened for it (unreal/CCGPTools).
 Every key is untangled on its own (untangle), then the TOGETHER sums (keys often used together) and those keys alone
 again until none cross; the jaw keys, mouthClose and tongueOut with the jaw open.
 Left / Right: the character's own (+x is left), as ARKit's.
@@ -145,8 +146,9 @@ KEYS = ("eyeBlinkLeft", "eyeLookDownLeft", "eyeLookInLeft", "eyeLookOutLeft", "e
         "mouthLowerDownLeft", "mouthLowerDownRight", "mouthUpperUpLeft", "mouthUpperUpRight", "browDownLeft",
         "browDownRight", "browInnerUp", "browOuterUpLeft", "browOuterUpRight", "cheekPuff", "cheekSquintLeft",
         "cheekSquintRight", "noseSneerLeft", "noseSneerRight", "tongueOut")   # ARKit's 52, in its order
+EXTRA = ("CCGP_tongueLift",)   # not ARKit's: driven by the UE face guard node (tongueOut split into lift, then out)
 JAW_KEYS = ("jawOpen", "jawForward", "jawLeft", "jawRight")
-WITH_JAW = ("mouthClose", "tongueOut")    # meant on top of jawOpen: untangled with the jaw open
+WITH_JAW = ("mouthClose", "tongueOut", "CCGP_tongueLift")    # meant on top of jawOpen: untangled with the jaw open
 TOGETHER = (("mouthPressLeft", "mouthPressRight"), ("mouthShrugLower", "mouthPressLeft", "mouthPressRight"),
             ("mouthRollLower", "mouthPressLeft", "mouthPressRight"), ("mouthShrugLower", "mouthShrugUpper"),
             ("mouthRollLower", "mouthRollUpper"), ("mouthShrugLower", "mouthRollUpper"),
@@ -676,7 +678,10 @@ def tongue_out(P, me, F, Dj, piv):
     over = smooth(y_back + TONGUE_TEETH[2], y_back, yf) * T           # ends in front of the incisors' back
     lift = z_edge + TONGUE[1] - P[T & (yf < y_back + TONGUE_TEETH[2]), 2].min()
     D[:, 2] = lift * over
-    return rot_x(D, np.zeros(3), math.radians(JAW_DEG))
+    L = np.zeros_like(D)                                              # CCGP_tongueLift: the lift alone (the guard
+    L[:, 2] = D[:, 2]                                                 # node's first stage: up behind the teeth)
+    turn = math.radians(JAW_DEG)
+    return rot_x(D, np.zeros(3), turn), rot_x(L, np.zeros(3), turn)
 
 
 def face_marks(sex):
@@ -790,8 +795,8 @@ def deltas(me, P, sex):
     out["mouthRollLower"], out["mouthRollUpper"] = roll(P, F, False), roll(P, F, True)
     out["mouthShrugLower"], out["mouthShrugUpper"] = shrug(P, F, False), shrug(P, F, True)
     out["cheekPuff"] = cheek_puff(P, F, normals, skin)
-    out["tongueOut"] = tongue_out(P, me, F, out["jawOpen"], piv)
-    assert set(out) == set(KEYS), set(KEYS) ^ set(out)
+    out["tongueOut"], out["CCGP_tongueLift"] = tongue_out(P, me, F, out["jawOpen"], piv)
+    assert set(out) == set(KEYS + EXTRA), set(KEYS + EXTRA) ^ set(out)
     damped = {}
     for k in BAG_KEYS:                                       # (the bag kept behind the cheeks drawn over it)
         bag_follow(P, out[k], F, skin)
@@ -817,6 +822,7 @@ def deltas(me, P, sex):
         damped[k] = untangle(me, P, out[k], lips, E)          # (the lips only; averaged, not halved)
     damped["mouthClose"] = untangle(me, P + out["jawOpen"], out["mouthClose"], None, E)   # (with the jaw open)
     damped["tongueOut"] = untangle(me, P + out["jawOpen"], out["tongueOut"], mouth == 4, E)
+    damped["CCGP_tongueLift"] = untangle(me, P + out["jawOpen"], out["CCGP_tongueLift"], mouth == 4, E)
     print("%s: jaw joint y %.2f z %.2f cm, %d vertices moved by jawOpen (%d fully); max moves %s cm; vertices damped "
           "where faces crossed %s" % (
               sex, piv[1], piv[2], (w > 1e-3).sum(), (w > 0.999).sum(),
@@ -830,7 +836,7 @@ def write(ob, P, D):
         ob.shape_key_add(name="Basis", from_mix=False)
     for kb in [kb for kb in ob.data.shape_keys.key_blocks if kb.name not in KEEP]:
         ob.shape_key_remove(kb)
-    for name in KEYS:
+    for name in KEYS + EXTRA:
         kb = ob.shape_key_add(name=name, from_mix=False)
         kb.data.foreach_set("co", ((P + D[name]) / 100).ravel())
         kb.value = 0.0
@@ -859,6 +865,6 @@ for blend, obj, sex in BLENDS:
         assert len(P) == len(PM) and np.abs(P - PM).max() < 1e-3, "base_shared's Basis is not the male mesh"
         D = DM
     write(ob, P, D)
-    print("%s: %d morph targets %s" % (blend, len(KEYS), ", ".join(KEYS)), flush=True)
+    print("%s: %d morph targets %s" % (blend, len(KEYS + EXTRA), ", ".join(KEYS + EXTRA)), flush=True)
     bpy.ops.wm.save_mainfile()
     export_ue_fbx(ob, ob.parent, os.path.join(C.OUTPUT, blend + ".fbx"))

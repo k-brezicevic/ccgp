@@ -1,6 +1,18 @@
 #include "CCGPSetupCommandlet.h"
 
 #include "AnimGraphNode_CCGPBodySex.h"
+#include "AnimGraphNode_CCGPFaceGuard.h"
+#include "Animation/AnimData/IAnimationDataController.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Animation/SkeletalMeshActor.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "UObject/Package.h"
 #include "AnimGraphNode_LinkedInputPose.h"
 #include "AnimGraphNode_Root.h"
 #include "Animation/AnimBlueprint.h"
@@ -562,6 +574,62 @@ void MakeLODs(USkeletalMesh* Mesh)
 	}
 }
 
+/** LOD L as OBJ (cm, UE axes; material per section; hidden sections left out) with the morph targets at Weights */
+void WriteObj(USkeletalMesh* Mesh, int32 L, const TMap<FName, float>& Weights, const FString& File)
+{
+	const FSkeletalMeshLODModel& LOD = Mesh->GetImportedModel()->LODModels[L];
+	TArray<FVector3f> Q;
+	TArray<FVector2f> UV;
+	for (const FSkelMeshSection& S : LOD.Sections)
+	{
+		for (const FSoftSkinVertex& V : S.SoftVertices)
+		{
+			Q.Add(V.Position);
+			UV.Add(V.UVs[0]);
+		}
+	}
+	for (const TPair<FName, float>& W : Weights)
+	{
+		UMorphTarget* T = Mesh->FindMorphTarget(W.Key);
+		if (!T || W.Value == 0.f)
+		{
+			continue;
+		}
+		for (const FMorphTargetDelta& D : T->GetMorphTargetDeltas(L))
+		{
+			if (Q.IsValidIndex(D.SourceIdx))
+			{
+				Q[D.SourceIdx] += D.PositionDelta * W.Value;
+			}
+		}
+	}
+	FString Obj;
+	for (const FVector3f& V : Q)
+	{
+		Obj += FString::Printf(TEXT("v %f %f %f\n"), V.X, V.Y, V.Z);
+	}
+	for (const FVector2f& T : UV)
+	{
+		Obj += FString::Printf(TEXT("vt %f %f\n"), T.X, 1.0f - T.Y);
+	}
+	for (const FSkelMeshSection& S : LOD.Sections)
+	{
+		if (S.bDisabled)
+		{
+			continue;
+		}
+		Obj += FString::Printf(TEXT("usemtl %s\n"), Mesh->GetMaterials().IsValidIndex(S.MaterialIndex)
+			? *Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString() : TEXT("none"));
+		for (uint32 t = 0; t < S.NumTriangles; ++t)
+		{
+			const uint32 I = S.BaseIndex + 3 * t;
+			const uint32 A = LOD.IndexBuffer[I] + 1, B = LOD.IndexBuffer[I + 1] + 1, C = LOD.IndexBuffer[I + 2] + 1;
+			Obj += FString::Printf(TEXT("f %u/%u %u/%u %u/%u\n"), A, A, B, B, C, C);
+		}
+	}
+	FFileHelper::SaveStringToFile(Obj, *File);
+}
+
 /** -DumpLODs=<dir>: each LOD as <dir>/<mesh>_LOD<n>[_<morph>].obj (cm, UE axes; material per section), with the
  *  morph targets listed in -DumpMorphs=a,b applied at weight 1; hidden sections left out (a check of the reduction,
  *  read by Blender) */
@@ -572,63 +640,20 @@ void DumpLODs(USkeletalMesh* Mesh, const FString& Dir, const TArray<FString>& Mo
 	Variants.Insert(FString(), 0);
 	for (int32 L = 0; L < Model->LODModels.Num(); ++L)
 	{
-		const FSkeletalMeshLODModel& LOD = Model->LODModels[L];
-		TArray<FVector3f> P;
-		TArray<FVector2f> UV;
-		for (const FSkelMeshSection& S : LOD.Sections)
-		{
-			for (const FSoftSkinVertex& V : S.SoftVertices)
-			{
-				P.Add(V.Position);
-				UV.Add(V.UVs[0]);
-			}
-		}
 		for (const FString& Morph : Variants)
 		{
-			TArray<FVector3f> Q = P;
+			TMap<FName, float> Weights;
 			if (!Morph.IsEmpty())
 			{
-				UMorphTarget* T = Mesh->FindMorphTarget(FName(*Morph));
-				if (!T)
+				if (!Mesh->FindMorphTarget(FName(*Morph)))
 				{
 					UE_LOG(LogCCGP, Warning, TEXT("no morph target %s"), *Morph);
 					continue;
 				}
-				for (const FMorphTargetDelta& D : T->GetMorphTargetDeltas(L))
-				{
-					if (Q.IsValidIndex(D.SourceIdx))
-					{
-						Q[D.SourceIdx] += D.PositionDelta;
-					}
-				}
+				Weights.Add(FName(*Morph), 1.f);
 			}
-			FString Obj;
-			for (const FVector3f& V : Q)
-			{
-				Obj += FString::Printf(TEXT("v %f %f %f\n"), V.X, V.Y, V.Z);
-			}
-			for (const FVector2f& T : UV)
-			{
-				Obj += FString::Printf(TEXT("vt %f %f\n"), T.X, 1.0f - T.Y);
-			}
-			for (const FSkelMeshSection& S : LOD.Sections)
-			{
-				if (S.bDisabled)
-				{
-					continue;
-				}
-				Obj += FString::Printf(TEXT("usemtl %s\n"), Mesh->GetMaterials().IsValidIndex(S.MaterialIndex)
-					? *Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString() : TEXT("none"));
-				for (uint32 t = 0; t < S.NumTriangles; ++t)
-				{
-					const uint32 I = S.BaseIndex + 3 * t;
-					const uint32 A = LOD.IndexBuffer[I] + 1, B = LOD.IndexBuffer[I + 1] + 1, C = LOD.IndexBuffer[I + 2] + 1;
-					Obj += FString::Printf(TEXT("f %u/%u %u/%u %u/%u\n"), A, A, B, B, C, C);
-				}
-			}
-			const FString File = Dir / FString::Printf(TEXT("%s_LOD%d%s.obj"), *Mesh->GetName(), L,
-				Morph.IsEmpty() ? TEXT("") : *(TEXT("_") + Morph));
-			FFileHelper::SaveStringToFile(Obj, *File);
+			WriteObj(Mesh, L, Weights, Dir / FString::Printf(TEXT("%s_LOD%d%s.obj"), *Mesh->GetName(), L,
+				Morph.IsEmpty() ? TEXT("") : *(TEXT("_") + Morph)));
 		}
 	}
 	UE_LOG(LogCCGP, Display, TEXT("%s: LODs written to %s"), *Mesh->GetName(), *Dir);
@@ -754,9 +779,17 @@ UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview
 	BodySex->NodePosX = Root->NodePosX - 350;
 	BodySex->NodePosY = Root->NodePosY;
 	BodySexCreator.Finalize();
+	Input->NodePosX = Root->NodePosX - 1050;
+	BodySex->NodePosX = Root->NodePosX - 700;
+	FGraphNodeCreator<UAnimGraphNode_CCGPFaceGuard> GuardCreator(*Graph);
+	UAnimGraphNode_CCGPFaceGuard* Guard = GuardCreator.CreateNode();
+	Guard->NodePosX = Root->NodePosX - 350;
+	Guard->NodePosY = Root->NodePosY;
+	GuardCreator.Finalize();
 	const UEdGraphSchema* Schema = Graph->GetSchema();
 	const bool bLinked = Schema->TryCreateConnection(FirstOutput(Input), BodySex->FindPin(TEXT("Source"))) &&
-		Schema->TryCreateConnection(FirstOutput(BodySex), Root->FindPin(TEXT("Result")));
+		Schema->TryCreateConnection(FirstOutput(BodySex), Guard->FindPin(TEXT("Source"))) &&
+		Schema->TryCreateConnection(FirstOutput(Guard), Root->FindPin(TEXT("Result")));
 	if (!bLinked)
 	{
 		UE_LOG(LogCCGP, Error, TEXT("could not link the AnimGraph nodes"));
@@ -769,8 +802,185 @@ UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview
 		UE_LOG(LogCCGP, Error, TEXT("%s failed to compile"), *Name);
 		return nullptr;
 	}
-	UE_LOG(LogCCGP, Display, TEXT("built %s: Input Pose -> CCGP Body Sex -> Output Pose"), *ABP->GetPathName());
+	UE_LOG(LogCCGP, Display, TEXT("built %s: Input Pose -> CCGP Body Sex -> CCGP Face Guard -> Output Pose"), *ABP->GetPathName());
 	return ABP;
+}
+
+/** scripts/face_test.json: {"fps": 30, "keys": [{"t": seconds, "label": "...", "pose": {"curve": value, ...}}, ...],
+ *  "samples": [seconds, ...]}; every curve keyed at every key (absent: 0), linear in between */
+struct FFaceTest
+{
+	float Fps = 30.f;
+	TArray<float> Times;
+	TArray<FString> Labels;
+	TArray<TMap<FName, float>> Poses;
+	TArray<FName> Curves;
+	TArray<float> Samples;
+
+	float Raw(FName Curve, float T) const
+	{
+		for (int32 i = 1; i < Times.Num(); ++i)
+		{
+			if (T <= Times[i])
+			{
+				const float S = FMath::Clamp((T - Times[i - 1]) / FMath::Max(Times[i] - Times[i - 1], 1e-6f), 0.f, 1.f);
+				return FMath::Lerp(Poses[i - 1].FindRef(Curve), Poses[i].FindRef(Curve), S);
+			}
+		}
+		return Poses.Num() ? Poses.Last().FindRef(Curve) : 0.f;
+	}
+
+	FString Label(float T) const
+	{
+		int32 Best = 0;
+		for (int32 i = 0; i < Times.Num(); ++i)
+		{
+			if (FMath::Abs(Times[i] - T) < FMath::Abs(Times[Best] - T))
+			{
+				Best = i;
+			}
+		}
+		return Labels.IsValidIndex(Best) ? Labels[Best] : FString();
+	}
+};
+
+bool LoadFaceTest(const FString& File, FFaceTest& Out)
+{
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	if (!FFileHelper::LoadFileToString(Text, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root)
+		|| !Root.IsValid())
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not read %s"), *File);
+		return false;
+	}
+	Out.Fps = float(Root->GetNumberField(TEXT("fps")));
+	for (const TSharedPtr<FJsonValue>& K : Root->GetArrayField(TEXT("keys")))
+	{
+		const TSharedPtr<FJsonObject>& O = K->AsObject();
+		Out.Times.Add(float(O->GetNumberField(TEXT("t"))));
+		Out.Labels.Add(O->GetStringField(TEXT("label")));
+		TMap<FName, float>& Pose = Out.Poses.AddDefaulted_GetRef();
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& V : O->GetObjectField(TEXT("pose"))->Values)
+		{
+			Pose.Add(FName(*V.Key), float(V.Value->AsNumber()));
+			Out.Curves.AddUnique(FName(*V.Key));
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* Samples = nullptr;
+	if (Root->TryGetArrayField(TEXT("samples"), Samples))
+	{
+		for (const TSharedPtr<FJsonValue>& V : *Samples)
+		{
+			Out.Samples.Add(float(V->AsNumber()));
+		}
+	}
+	else
+	{
+		Out.Samples = Out.Times;
+	}
+	return Out.Times.Num() > 1;
+}
+
+/** A_CCGP_FaceTest: the test's curves as an animation on the skeleton (no bone tracks: the reference pose) */
+UAnimSequence* FaceTestSequence(const FFaceTest& Test, USkeleton* Skeleton, USkeletalMesh* Preview)
+{
+	const FString Name = TEXT("A_CCGP_FaceTest");
+	UAnimSequence* Seq = LoadAsset<UAnimSequence>(Name);
+	if (!Seq)
+	{
+		UPackage* Package = CreatePackage(*(FString(DestPath) / Name));
+		Seq = NewObject<UAnimSequence>(Package, *Name, RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(Seq);
+	}
+	Seq->Modify();
+	Seq->SetSkeleton(Skeleton);
+	Seq->SetPreviewMesh(Preview);
+	IAnimationDataController& Ctrl = Seq->GetController();
+	Ctrl.InitializeModel();
+	Ctrl.OpenBracket(FText::FromString(TEXT("CCGP face test")), false);
+	const int32 Fps = FMath::RoundToInt(Test.Fps);
+	Ctrl.SetFrameRate(FFrameRate(Fps, 1), false);
+	Ctrl.SetNumberOfFrames(FFrameNumber(FMath::RoundToInt(Test.Times.Last() * Fps)), false);
+	Ctrl.RemoveAllCurvesOfType(ERawCurveTrackTypes::RCT_Float, false);
+	for (const FName Curve : Test.Curves)
+	{
+		const FAnimationCurveIdentifier Id(Curve, ERawCurveTrackTypes::RCT_Float);
+		Ctrl.AddCurve(Id, AACF_DefaultCurve, false);
+		TArray<FRichCurveKey> Keys;
+		for (int32 i = 0; i < Test.Times.Num(); ++i)
+		{
+			FRichCurveKey& K = Keys.Emplace_GetRef(Test.Times[i], Test.Poses[i].FindRef(Curve));
+			K.InterpMode = RCIM_Linear;
+		}
+		Ctrl.SetCurveKeys(Id, Keys, false);
+	}
+	Ctrl.NotifyPopulated();
+	Ctrl.CloseBracket(false);
+	Seq->CacheDerivedDataForCurrentPlatform();
+	UE_LOG(LogCCGP, Display, TEXT("built %s: %d curves, %.1f s"), *Seq->GetPathName(), Test.Curves.Num(), Test.Times.Last());
+	return Seq;
+}
+
+/** -FaceTest=<dir>: the mesh plays A_CCGP_FaceTest (through its post-process blueprint: the face guard) in a preview
+ *  world; at each sample the morph target curves before (the test's own) and after the guard are logged and LOD 0
+ *  with the final weights written as <dir>/<mesh>_face_<nn>_<label>.obj */
+void RunFaceTest(USkeletalMesh* Mesh, UAnimSequence* Seq, const FFaceTest& Test, const FString& Dir)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::EditorPreview, false, TEXT("CCGPFaceTest"));
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::EditorPreview);
+	Context.SetCurrentWorld(World);
+	ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>();
+	USkeletalMeshComponent* Comp = Actor->GetSkeletalMeshComponent();
+	Comp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Comp->SetSkeletalMesh(Mesh);
+	Comp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Comp->InitAnim(true);
+	UAnimSingleNodeInstance* Single = Comp->GetSingleNodeInstance();
+	if (!Single)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: no single node instance"), *Mesh->GetName());
+		return;
+	}
+	Single->SetAnimationAsset(Seq, false);
+	Single->SetPlaying(false);
+	if (!Comp->GetPostProcessInstance())
+	{
+		UE_LOG(LogCCGP, Warning, TEXT("%s: no post-process instance (the face guard does not run)"), *Mesh->GetName());
+	}
+	for (int32 i = 0; i < Test.Samples.Num(); ++i)
+	{
+		const float T = Test.Samples[i];
+		Single->SetPosition(T, false);
+		Comp->TickAnimation(0.f, false);
+		Comp->RefreshBoneTransforms();
+		const UAnimInstance* Inst = Comp->GetPostProcessInstance() ? Comp->GetPostProcessInstance() : Comp->GetAnimInstance();
+		TMap<FName, float> Final = Inst ? Inst->GetAnimationCurveList(EAnimCurveType::MorphTargetCurve) : TMap<FName, float>();
+		TArray<FString> Parts;
+		TSet<FName> Names(Test.Curves);
+		for (const TPair<FName, float>& W : Final)
+		{
+			Names.Add(W.Key);
+		}
+		for (const FName N : Names)
+		{
+			const float R = Test.Raw(N, T), F = Final.FindRef(N);
+			if (FMath::Abs(R - F) > 1e-3f)
+			{
+				Parts.Add(FString::Printf(TEXT("%s %.2f->%.2f"), *N.ToString(), R, F));
+			}
+			else if (F > 1e-3f)
+			{
+				Parts.Add(FString::Printf(TEXT("%s %.2f"), *N.ToString(), F));
+			}
+		}
+		const FString Label = Test.Label(T);
+		UE_LOG(LogCCGP, Display, TEXT("face test %s %5.2f s %-10s %d curves: %s"), *Mesh->GetName(), T, *Label, Final.Num(),
+			*FString::Join(Parts, TEXT(", ")));
+		WriteObj(Mesh, 0, Final, Dir / FString::Printf(TEXT("%s_face_%02d_%s.obj"), *Mesh->GetName(), i, *Label));
+	}
+	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
 }
 }
 
@@ -899,8 +1109,26 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		Female->SetPhysicsAsset(Base->GetPhysicsAsset());
 	}
+	Female->Modify();                                  // (Body Sex does nothing without the Body_Sex morph target)
+	Female->SetPostProcessAnimBlueprint(ABP->GeneratedClass.Get());
 	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
 	Packages.Append({Base->GetPackage(), Female->GetPackage(), ABP->GetPackage()});
+	// A_CCGP_FaceTest from scripts/face_test.json; -FaceTest=<dir>: played through the face guard, sampled, dumped
+	FFaceTest Test;
+	if (LoadFaceTest(FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../../scripts/face_test.json")), Test))
+	{
+		UAnimSequence* Seq = FaceTestSequence(Test, Skeleton, Base);
+		Packages.Add(Seq->GetPackage());
+		FString TestDir;
+		FParse::Value(*Params, TEXT("FaceTest="), TestDir);
+		if (!TestDir.IsEmpty())
+		{
+			for (USkeletalMesh* Mesh : {Base, Female})
+			{
+				RunFaceTest(Mesh, Seq, Test, TestDir);
+			}
+		}
+	}
 	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, false);
 	UE_LOG(LogCCGP, Display, TEXT("%s %d packages"), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"), Packages.Num());
 	return bSaved ? 0 : 1;

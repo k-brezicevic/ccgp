@@ -1,0 +1,33 @@
+{
+  "fps": 30,
+  "keys": [
+    {"t": 0.0, "label": "neutral", "pose": {}},
+    {"t": 0.3, "label": "blink", "pose": {"eyeBlinkLeft": 1, "eyeBlinkRight": 1}},
+    {"t": 0.6, "label": "neutral", "pose": {}},
+    {"t": 1.2, "label": "lookleft", "pose": {"eyeLookOutLeft": 1, "eyeLookInRight": 1}},
+    {"t": 1.8, "label": "lookup", "pose": {"eyeLookUpLeft": 1, "eyeLookUpRight": 1, "browInnerUp": 0.4}},
+    {"t": 2.4, "label": "neutral", "pose": {}},
+    {"t": 3.0, "label": "smile", "pose": {"mouthSmileLeft": 1, "mouthSmileRight": 1, "cheekSquintLeft": 0.6, "cheekSquintRight": 0.6, "eyeSquintLeft": 0.4, "eyeSquintRight": 0.4}},
+    {"t": 3.8, "label": "neutral", "pose": {}},
+    {"t": 4.4, "label": "surprise", "pose": {"eyeWideLeft": 1, "eyeWideRight": 1, "browInnerUp": 1, "browOuterUpLeft": 1, "browOuterUpRight": 1, "jawOpen": 0.6}},
+    {"t": 5.2, "label": "neutral", "pose": {}},
+    {"t": 5.8, "label": "ah", "pose": {"jawOpen": 0.8, "mouthLowerDownLeft": 0.3, "mouthLowerDownRight": 0.3}},
+    {"t": 6.2, "label": "oo", "pose": {"jawOpen": 0.2, "mouthFunnel": 0.7, "mouthPucker": 0.7}},
+    {"t": 6.6, "label": "ee", "pose": {"jawOpen": 0.15, "mouthStretchLeft": 0.6, "mouthStretchRight": 0.6, "mouthUpperUpLeft": 0.3, "mouthUpperUpRight": 0.3}},
+    {"t": 7.0, "label": "mm", "pose": {"mouthPressLeft": 0.6, "mouthPressRight": 0.6, "mouthRollLower": 0.3}},
+    {"t": 7.4, "label": "ff", "pose": {"jawOpen": 0.1, "mouthRollLower": 0.6, "mouthUpperUpLeft": 0.3, "mouthUpperUpRight": 0.3}},
+    {"t": 7.8, "label": "neutral", "pose": {}},
+    {"t": 8.4, "label": "blow", "pose": {"cheekPuff": 1, "mouthPucker": 1}},
+    {"t": 9.2, "label": "neutral", "pose": {}},
+    {"t": 9.8, "label": "tongue", "pose": {"tongueOut": 1, "jawOpen": 0.5}},
+    {"t": 10.6, "label": "neutral", "pose": {}},
+    {"t": 11.2, "label": "disgust", "pose": {"noseSneerLeft": 1, "noseSneerRight": 1, "mouthUpperUpLeft": 0.6, "mouthUpperUpRight": 0.6, "browDownLeft": 0.6, "browDownRight": 0.6, "eyeSquintLeft": 0.5, "eyeSquintRight": 0.5}},
+    {"t": 12.0, "label": "anger", "pose": {"browDownLeft": 1, "browDownRight": 1, "mouthPressLeft": 1, "mouthPressRight": 1, "jawForward": 0.3, "eyeSquintLeft": 0.3, "eyeSquintRight": 0.3}},
+    {"t": 12.8, "label": "sad", "pose": {"mouthFrownLeft": 1, "mouthFrownRight": 1, "browInnerUp": 0.8, "mouthShrugLower": 0.5}},
+    {"t": 13.6, "label": "smirk", "pose": {"mouthLeft": 1, "mouthSmileLeft": 0.6, "jawLeft": 0.5, "eyeSquintLeft": 0.3}},
+    {"t": 14.2, "label": "funpuck", "pose": {"mouthFunnel": 1, "mouthPucker": 1}},
+    {"t": 14.8, "label": "close", "pose": {"jawOpen": 0.3, "mouthClose": 0.8}},
+    {"t": 15.4, "label": "neutral", "pose": {}}
+  ],
+  "samples": [0.3, 1.2, 1.8, 3.0, 4.4, 5.8, 6.0, 6.2, 6.6, 7.0, 7.4, 8.4, 9.4, 9.6, 9.8, 10.2, 11.2, 12.0, 12.8, 13.6, 14.2, 14.8]
+}
