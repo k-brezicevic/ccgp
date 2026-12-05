@@ -151,7 +151,25 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 - Each bone keeps the Mannequin's orientation, turned onto our limb. Animations made for the Mannequin pose our
   mesh like the Mannequin: posed with the Mannequin's own reference pose, our mesh takes its bent-elbow A-pose.
 - Weights: Blender's automatic weights from joint-to-joint helper bones (twist bones split their limb segment),
-  made left/right symmetric. Male and female share the weights; each has its own joint positions.
+  made left/right symmetric, then smoothed around the shoulders (within 10 cm of the shoulder joint, fading out
+  by 16 cm). Without that smoothing, the upper arm's twist bone carried the torso side under the armpit, and a raised
+  or forward arm folded the armpit into a notch. Male and female share the weights; each has its own joint
+  positions.
+- Deformation check (`scripts/pose_check.py`, below). Each extreme pose is checked for skin faces crossing (pairs
+  that already cross at rest don't count), pinched faces, and the skin collapsing towards a joint. Results with
+  linear skinning, as in UE:
+  - Bending, arching, twisting, side-bending, the head poses, the splits, the arm raised behind and the kick come
+    out clean.
+  - With the arms raised and the collarbone lifted (as animations do), only 0–4 face pairs cross, at the armpit. The
+    small armpit fold that remains is in the mesh itself, at rest.
+  - The other crossings are skin touching skin, which LBS doesn't resolve. That covers arms crossed in front, the
+    elbow fully bent, the squat (the test pose also brings the knees together), and the fist (the test curls every
+    finger about one palm axis).
+  - Raising the arm 120 degrees at the shoulder joint alone (no collarbone) loses volume at the shoulder. Ways round
+    that were tried and rejected:
+    - Dual quaternion skinning keeps the volume but balloons the chest, so a corrective baked from it would be worse.
+    - Wider weight smoothing bleeds into the neck.
+    Pose-driven corrective shapes would have to be sculpted.
 - `base_shared` carries the male skeleton, and the joints follow `Body_Sex` to the female positions (up to about
   11 cm, rotations stay the male's). In Blender the slider drives the bones; in UE the `CCGP Body Sex` anim node
   (`unreal/CCGPTools`, below) does. The `Body_Sex` morph target is joint-compensated: the
@@ -314,6 +332,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow, lash, hair and mouth materials on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
+| `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |
 
 Settings: stature in `common.py` (`HEIGHT`), mesh density per character in `run_all.sh` (body and head quad targets),
 nostril/eye/mouth proportions in `face_build.py`.

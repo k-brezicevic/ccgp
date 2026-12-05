@@ -11,7 +11,8 @@ Export, FBX; Epic content, kept out of the repo). The skeleton is the Mannequin'
                foot, fingers: a full frame, so palm / toe / nail directions follow too). Animations made for the
                Mannequin then pose our mesh like the Mannequin (UE applies them as bone rotations).
   weights      Blender's automatic (heat) weights from a helper armature whose bones run joint to joint (twist bones
-               split their limb segment), made left/right symmetric, at most 8 bones per vertex
+               split their limb segment), made left/right symmetric, smoothed around the shoulders (see
+               smooth_region), at most 8 bones per vertex
 The male and the female use the same weights (shared topology), each with their own joint positions. base_shared
 (male mesh + Body_Sex morph target) gets the male skeleton, whose joints follow Body_Sex (see body_sex_skeleton;
 in UE the CCGPTools plugin's anim node, see unreal/README.md).
@@ -36,6 +37,8 @@ import rig_joints as RJ  # noqa: E402
 UE_FBX = os.path.join(C.ROOT, "ue5", "SKM_Manny_Simple.FBX")
 MAX_INF = 8                  # bones per vertex
 MIN_W = 0.005                # smaller weights dropped
+SHOULDER_SMOOTH = (0.10, 0.16, 40)   # weights smoothed within these radii (m) of the shoulder joints (full inside the
+                                     # first, fading out to the second), this many passes
 ARM_BONES = ("upperarm", "lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky")
 NON_DEFORM = ("ik_foot_root", "ik_foot_l", "ik_foot_r", "ik_hand_root", "ik_hand_gun", "ik_hand_l", "ik_hand_r",
               "interaction", "center_of_mass")
@@ -332,6 +335,42 @@ def clean_weights(W, P):
     return out
 
 
+def smooth_region(WT, P, faces, centres, r_in, r_out, repeat, factor=0.5):
+    """the weights of vertices near the centres averaged with their mesh neighbours' (repeat passes; full within r_in,
+    fading out to r_out, the others fixed), then <= MAX_INF bones, >= MIN_W, normalised. Heat weights leave the shoulder with a hard border
+    between arm and torso (the twist bone reaches the torso side under the armpit), which pinches and folds in
+    raised / forward arm poses (scripts/pose_check.py)."""
+    n = len(P)
+    bones = sorted({b for w in WT for b in w})
+    col = {b: k for k, b in enumerate(bones)}
+    Wm = np.zeros((n, len(bones)))
+    for i, w in enumerate(WT):
+        for b, x in w.items():
+            Wm[i, col[b]] = x
+    E = {tuple(sorted((f[k], f[(k + 1) % len(f)]))) for f in faces for k in range(len(f))}
+    E = np.array(sorted(E))
+    deg = np.bincount(E.ravel(), minlength=n)[:, None].astype(float)
+    d = np.min([np.linalg.norm(P - c, axis=1) for c in centres], axis=0)
+    t = np.clip((r_out - d) / (r_out - r_in), 0, 1)
+    f = (factor * t * t * (3 - 2 * t))[:, None] * (deg > 0)
+    mask = f > 0
+    for _ in range(repeat):
+        S = np.zeros_like(Wm)
+        np.add.at(S, E[:, 0], Wm[E[:, 1]])
+        np.add.at(S, E[:, 1], Wm[E[:, 0]])
+        Wm = (1 - f) * Wm + f * S / np.maximum(deg, 1)
+    out = []
+    for i in range(n):
+        if not mask[i, 0]:
+            out.append(WT[i])
+            continue
+        top = sorted(((bones[k], Wm[i, k]) for k in np.nonzero(Wm[i])[0]), key=lambda kv: -kv[1])[:MAX_INF]
+        top = [(b, x) for b, x in top if x >= MIN_W]
+        s = sum(x for _, x in top)
+        out.append({b: float(x / s) for b, x in top})
+    return out, int(mask.sum())
+
+
 # ------------------------------------------------------------------ build
 def load_mesh(blend, obj):
     with bpy.data.libraries.load(os.path.join(C.OUTPUT, blend + ".blend")) as (src, dst):
@@ -365,6 +404,8 @@ W, unweighted = heat_weights(m["P"], m["faces"], S)
 print("heat weights: %d bones, %d verts without weights" % (len({b for w in W.values() for b in w}), unweighted),
       flush=True)
 WT = clean_weights(W, m["P"])
+WT, nsm = smooth_region(WT, m["P"], m["faces"], [m["J"]["upperarm_l"], m["J"]["upperarm_r"]], *SHOULDER_SMOOTH)
+print("weights: smoothed at the shoulders (%d verts)" % nsm, flush=True)
 ninf = collections.Counter(len(w) for w in WT)
 print("weights: influences per vertex %s" % dict(sorted(ninf.items())), flush=True)
 json.dump({"joints": {s: {n: v.tolist() for n, v in rigs[s]["J"].items()} for s in rigs}},
