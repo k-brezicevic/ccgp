@@ -11,6 +11,8 @@ cards, build_brows.py) and the Lash material (the lash cards, build_lashes.py; t
 build_hair.py): the same with the hair map (<sex>_Hair_BaseColor.png, alpha = the hairline). The Mouth material (the
 mouth bag, teeth and tongue, build_mouth.py): the mouth map (<sex>_Mouth_BaseColor.png), no skin tone, wet (glossy),
 a little subsurface scattering.
+The Head material also blends in the expression wrinkle maps (build_wrinkles.py), each region weighted by its
+expression shape keys (drivers), when output/textures/wrinkles.json exists.
 
 Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 = as in the photos):
   Melanin       multiplies the colour by exp(-m x (0.88, 1.00, 1.18)): + darker and browner, - lighter. From the
@@ -19,6 +21,7 @@ Skin tone (custom properties on the mesh object, drawn by the CCGP extension; 0 
   Roughness     skin roughness (0.5)
 The same parameters exist in the UE material (CCGPSetup commandlet).
 """
+import json
 import os
 import sys
 
@@ -136,6 +139,78 @@ def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True, alpha=False):
     return mix.outputs[2], mixa.outputs[0]
 
 
+def wrinkle_normal(nt, ob):
+    """the expression wrinkle maps (build_wrinkles.py) -> a Normal Map node's output, or None without the maps.
+    Per map: weight = mask RGBA . (channel weights), channel weight = min(1, sum of factor x shape key value)
+    (drivers); the maps' slopes (tangent xy) are added by weight, z = 1, normalised."""
+    spec_path = os.path.join(C.OUTPUT, "textures", "wrinkles.json")
+    keys = ob.data.shape_keys
+    if not os.path.exists(spec_path) or not keys:
+        return None
+    spec = json.load(open(spec_path))["maps"]
+    n, L = nt.nodes, nt.links.new
+    total = None
+    y = -700
+    for k, m in spec.items():
+        nrm = n.new("ShaderNodeTexImage"); nrm.location = (-1500, y); nrm.label = "wrinkle %s normal" % k
+        nrm.image = image(os.path.join(C.OUTPUT, "textures", m["normal"]))
+        nrm.image.colorspace_settings.name = "Non-Color"
+        msk = n.new("ShaderNodeTexImage"); msk.location = (-1500, y - 300); msk.label = "wrinkle %s mask" % k
+        msk.image = image(os.path.join(C.OUTPUT, "textures", m["mask"]))
+        msk.image.colorspace_settings.name = "Non-Color"
+        msk.image.alpha_mode = "CHANNEL_PACKED"
+        sep = n.new("ShaderNodeSeparateColor"); sep.location = (-1200, y - 300)
+        L(msk.outputs["Color"], sep.inputs[0])
+        chans = [sep.outputs[0], sep.outputs[1], sep.outputs[2], msk.outputs["Alpha"]]
+        weight = None
+        for c, (ch, curves) in enumerate(m["channels"].items()):
+            val = n.new("ShaderNodeValue"); val.location = (-1200, y - 450 - 80 * c)
+            val.label = "%s %s: %s" % (k, ch, ", ".join(curves))
+            dr = val.outputs[0].driver_add("default_value").driver
+            terms = []
+            for j, (curve, f) in enumerate(curves.items()):
+                if curve not in keys.key_blocks:
+                    continue
+                v = dr.variables.new(); v.name = "k%d" % j
+                v.targets[0].id_type = "KEY"; v.targets[0].id = keys
+                v.targets[0].data_path = 'key_blocks["%s"].value' % curve
+                terms.append("k%d * %g" % (j, f))
+            dr.expression = "min(1, max(0, %s))" % (" + ".join(terms) or "0")
+            mul = n.new("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (-1000, y - 300 - 80 * c)
+            L(chans[c], mul.inputs[0]); L(val.outputs[0], mul.inputs[1])
+            if weight is None:
+                weight = mul.outputs[0]
+            else:
+                add = n.new("ShaderNodeMath"); add.operation = "ADD"; add.location = (-850, y - 300 - 80 * c)
+                L(weight, add.inputs[0]); L(mul.outputs[0], add.inputs[1])
+                weight = add.outputs[0]
+        cl = n.new("ShaderNodeClamp"); cl.location = (-700, y - 300)
+        L(weight, cl.inputs[0])
+        # slope = (2 rgb - 1) with z dropped, times the weight
+        sl = n.new("ShaderNodeVectorMath"); sl.operation = "MULTIPLY_ADD"; sl.location = (-1200, y)
+        L(nrm.outputs["Color"], sl.inputs[0])
+        sl.inputs[1].default_value = (2, 2, 0); sl.inputs[2].default_value = (-1, -1, 0)
+        sc = n.new("ShaderNodeVectorMath"); sc.operation = "SCALE"; sc.location = (-600, y)
+        L(sl.outputs[0], sc.inputs[0]); L(cl.outputs[0], sc.inputs["Scale"])
+        if total is None:
+            total = sc.outputs[0]
+        else:
+            add = n.new("ShaderNodeVectorMath"); add.operation = "ADD"; add.location = (-450, y)
+            L(total, add.inputs[0]); L(sc.outputs[0], add.inputs[1])
+            total = add.outputs[0]
+        y -= 900
+    z1 = n.new("ShaderNodeVectorMath"); z1.operation = "ADD"; z1.location = (-300, -700)
+    L(total, z1.inputs[0]); z1.inputs[1].default_value = (0, 0, 1)
+    nz = n.new("ShaderNodeVectorMath"); nz.operation = "NORMALIZE"; nz.location = (-150, -700)
+    L(z1.outputs[0], nz.inputs[0])
+    col = n.new("ShaderNodeVectorMath"); col.operation = "MULTIPLY_ADD"; col.location = (0, -700)
+    L(nz.outputs[0], col.inputs[0]); col.inputs[1].default_value = (0.5, 0.5, 0.5)
+    col.inputs[2].default_value = (0.5, 0.5, 0.5)
+    nm = n.new("ShaderNodeNormalMap"); nm.location = (200, -700); nm.uv_map = "UVMap"
+    L(col.outputs[0], nm.inputs["Color"])
+    return nm.outputs["Normal"]
+
+
 def skin_material(mat, ob, set_name, sexes):
     mat.use_nodes = True
     nt = mat.node_tree
@@ -154,6 +229,10 @@ def skin_material(mat, ob, set_name, sexes):
     bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
     bsdf.inputs["Subsurface Scale"].default_value = 0.012              # metres
     bsdf.inputs["Specular IOR Level"].default_value = 0.5
+    if set_name == "Head":
+        wn = wrinkle_normal(nt, ob)
+        if wn is not None:
+            L(wn, bsdf.inputs["Normal"])
     L(bsdf.outputs[0], out.inputs[0])
 
 

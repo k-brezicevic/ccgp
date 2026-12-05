@@ -7,8 +7,8 @@
   `FAnimNode_CCGPFaceGuard`, the **CCGP Face Guard** anim node: rewrites the ARKit expression curves on the pose
   (tongueOut in two stages with the jaw opened for it, mouthClose capped by jawOpen, funnel + pucker capped) so the
   morph targets never push the face through itself.
-- `CCGPToolsEditor`: the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash and hair textures and materials, post-process anim
-  blueprint, face test animation) and `CCGPCharacter` (character blueprint) commandlets (see the main README).
+- `CCGPToolsEditor`: the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash, hair and mouth textures and materials, expression
+  wrinkle maps driven by Material curves, post-process anim blueprint, face test animation) and `CCGPCharacter` (character blueprint) commandlets (see the main README).
 
 Install into a C++ project by linking (or copying) this folder to `<project>/Plugins/CCGPTools`, then build the
 editor target with the editor closed, e.g.

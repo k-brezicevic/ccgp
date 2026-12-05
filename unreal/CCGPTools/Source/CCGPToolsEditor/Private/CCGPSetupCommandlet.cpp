@@ -2,6 +2,7 @@
 
 #include "AnimGraphNode_CCGPBodySex.h"
 #include "AnimGraphNode_CCGPFaceGuard.h"
+#include "Animation/AnimCurveMetadata.h"
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSingleNodeInstance.h"
@@ -40,11 +41,16 @@
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "MaterialShared.h"
+#include "RHIShaderPlatform.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -122,7 +128,14 @@ USkeletalMesh* ImportMesh(const FString& File, const FString& Name, USkeleton* S
 	return Mesh;
 }
 
-UTexture2D* ImportTexture(const FString& File, const FString& Name)
+enum class ETexKind
+{
+	Color,     // sRGB
+	Normal,    // tangent-space normal, OpenGL convention from Blender (+Y up): green flipped for UE
+	Mask       // linear data, four channels
+};
+
+UTexture2D* ImportTexture(const FString& File, const FString& Name, ETexKind Kind = ETexKind::Color)
 {
 	if (!FPaths::FileExists(File))
 	{
@@ -144,8 +157,10 @@ UTexture2D* ImportTexture(const FString& File, const FString& Name)
 		return nullptr;
 	}
 	Tex->Modify();
-	Tex->SRGB = true;
-	Tex->LODGroup = TEXTUREGROUP_Character;
+	Tex->SRGB = Kind == ETexKind::Color;
+	Tex->LODGroup = Kind == ETexKind::Normal ? TEXTUREGROUP_CharacterNormalMap : TEXTUREGROUP_Character;
+	Tex->CompressionSettings = Kind == ETexKind::Normal ? TC_Normalmap : Kind == ETexKind::Mask ? TC_Masks : TC_Default;
+	Tex->bFlipGreenChannel = Kind == ETexKind::Normal;
 	Tex->PostEditChange();
 	return Tex;
 }
@@ -238,14 +253,170 @@ UMaterial* Finish(UMaterial* M, bool bOk)
 	return M;
 }
 
+/** compiles the instance's shaders for this platform now and returns its permutation's compile errors; only with
+ *  -AllowCommandletRendering (a commandlet compiles no shaders without it; the -FaceTest preview needs it off) */
+TArray<FString> ShaderErrors(UMaterialInstance* MI)
+{
+	TArray<FString> Errors;
+	if (!FApp::CanEverRender())
+	{
+		UE_LOG(LogCCGP, Display, TEXT("%s: shaders not checked (run with -AllowCommandletRendering to)"), *MI->GetName());
+		return Errors;
+	}
+	MI->ForceRecompileForRendering(EMaterialShaderPrecompileMode::Synchronous);
+	if (FMaterialResource* R = MI->GetMaterialResource(GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel]))
+	{
+		R->FinishCompilation();
+		Errors = R->GetCompileErrors();
+	}
+	return Errors;
+}
+
+/** output/textures/wrinkles.json (scripts/build_wrinkles.py): per map a normal texture, a mask texture and per mask
+ *  channel the curves (ARKit names) that weight it, weight = saturate(sum factor x curve) */
+struct FWrinkleMap
+{
+	FString Key;
+	UTexture2D* Normal = nullptr;
+	UTexture2D* Mask = nullptr;
+	TArray<TPair<FName, float>> Channels[4];
+};
+
+bool LoadWrinkles(const FString& Dir, TArray<FWrinkleMap>& Out, TArray<UPackage*>& Packages)
+{
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	const FString File = Dir / TEXT("wrinkles.json");
+	if (!FFileHelper::LoadFileToString(Text, *File))
+	{
+		UE_LOG(LogCCGP, Warning, TEXT("no %s: no wrinkle maps"), *File);
+		return true;
+	}
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not read %s"), *File);
+		return false;
+	}
+	for (const TPair<FString, TSharedPtr<FJsonValue>>& M : Root->GetObjectField(TEXT("maps"))->Values)
+	{
+		const TSharedPtr<FJsonObject>& O = M.Value->AsObject();
+		FWrinkleMap& W = Out.AddDefaulted_GetRef();
+		W.Key = M.Key;
+		W.Normal = ImportTexture(Dir / O->GetStringField(TEXT("normal")), FString::Printf(TEXT("T_CCGP_Wrinkle_%s_Normal"), *M.Key), ETexKind::Normal);
+		W.Mask = ImportTexture(Dir / O->GetStringField(TEXT("mask")), FString::Printf(TEXT("T_CCGP_Wrinkle_%s_Mask"), *M.Key), ETexKind::Mask);
+		if (!W.Normal || !W.Mask)
+		{
+			return false;
+		}
+		Packages.Append({W.Normal->GetPackage(), W.Mask->GetPackage()});
+		const TCHAR* Names[4] = {TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A")};
+		const TSharedPtr<FJsonObject>& Ch = O->GetObjectField(TEXT("channels"));
+		for (int32 c = 0; c < 4; ++c)
+		{
+			const TSharedPtr<FJsonObject>* C = nullptr;
+			if (Ch->TryGetObjectField(Names[c], C))
+			{
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& V : (*C)->Values)
+				{
+					W.Channels[c].Emplace(FName(*V.Key), float(V.Value->AsNumber()));
+				}
+			}
+		}
+	}
+	return true;
+}
+
+TArray<FName> WrinkleCurves(const TArray<FWrinkleMap>& Maps)
+{
+	TArray<FName> Curves;
+	for (const FWrinkleMap& W : Maps)
+	{
+		for (const TArray<TPair<FName, float>>& C : W.Channels)
+		{
+			for (const TPair<FName, float>& V : C)
+			{
+				Curves.AddUnique(V.Key);
+			}
+		}
+	}
+	return Curves;
+}
+
+/** the "Wrinkles" static switch (on for the Head instances): off -> flat (0, 0, 1); on -> a Custom node summing the
+ *  wrinkle normals' slopes, each map's weighted by saturate(dot(mask, channel weights)), the channel weights from
+ *  scalar parameters named after the curves (set by animation curves flagged Material) */
+UMaterialExpressionStaticSwitchParameter* WrinkleNormal(UMaterial* M, const TArray<FWrinkleMap>& Maps, bool& bOk)
+{
+	UMaterialExpressionStaticSwitchParameter* Switch = NewExpression<UMaterialExpressionStaticSwitchParameter>(M, -300, 600);
+	Switch->ParameterName = TEXT("Wrinkles");
+	Switch->Group = TEXT("CCGP");
+	Switch->DefaultValue = false;
+	UMaterialExpressionConstant3Vector* Flat = NewExpression<UMaterialExpressionConstant3Vector>(M, -550, 800);
+	Flat->Constant = FLinearColor(0.f, 0.f, 1.f);
+	UMaterialExpressionCustom* Sum = NewExpression<UMaterialExpressionCustom>(M, -550, 600);
+	Sum->Description = TEXT("Wrinkle Normal");
+	Sum->OutputType = CMOT_Float3;
+	Sum->Inputs.Reset();
+	const TArray<FName> Curves = WrinkleCurves(Maps);
+	FString Code = TEXT("float2 s = 0;\n");
+	for (const FWrinkleMap& W : Maps)
+	{
+		TArray<FString> Ws;
+		for (const TArray<TPair<FName, float>>& C : W.Channels)
+		{
+			TArray<FString> Terms;
+			for (const TPair<FName, float>& V : C)
+			{
+				Terms.Add(FString::Printf(TEXT("%g * %s"), V.Value, *V.Key.ToString()));
+			}
+			Ws.Add(Terms.Num() ? FString::Printf(TEXT("saturate(%s)"), *FString::Join(Terms, TEXT(" + "))) : TEXT("0"));
+		}
+		Code += FString::Printf(TEXT("s += N%s.xy * saturate(dot(M%s, float4(%s)));\n"), *W.Key, *W.Key, *FString::Join(Ws, TEXT(", ")));
+	}
+	Code += TEXT("return normalize(float3(s, 1));");
+	Sum->Code = Code;
+	int32 Y = 600;
+	for (const FWrinkleMap& W : Maps)
+	{
+		UMaterialExpressionTextureSampleParameter2D* N = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -900, Y);
+		N->ParameterName = FName(FString::Printf(TEXT("Wrinkle_%s_Normal"), *W.Key));
+		N->Group = TEXT("CCGP Wrinkles");
+		N->Texture = W.Normal;
+		N->SamplerType = SAMPLERTYPE_Normal;
+		UMaterialExpressionTextureSampleParameter2D* K = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -900, Y + 250);
+		K->ParameterName = FName(FString::Printf(TEXT("Wrinkle_%s_Mask"), *W.Key));
+		K->Group = TEXT("CCGP Wrinkles");
+		K->Texture = W.Mask;
+		K->SamplerType = SAMPLERTYPE_Masks;
+		Y += 500;
+		Sum->Inputs.AddDefaulted_GetRef().InputName = FName(TEXT("N") + W.Key);
+		Sum->Inputs.AddDefaulted_GetRef().InputName = FName(TEXT("M") + W.Key);
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(N, TEXT("RGB"), Sum, *(TEXT("N") + W.Key)) &&
+			UMaterialEditingLibrary::ConnectMaterialExpressions(K, TEXT("RGBA"), Sum, *(TEXT("M") + W.Key));
+	}
+	for (const FName C : Curves)
+	{
+		UMaterialExpressionScalarParameter* P = NewExpression<UMaterialExpressionScalarParameter>(M, -1200, Y);
+		P->ParameterName = C;
+		P->DefaultValue = 0.f;
+		P->Group = TEXT("CCGP Wrinkles");
+		Y += 100;
+		Sum->Inputs.AddDefaulted_GetRef().InputName = C;
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(P, TEXT(""), Sum, C.ToString());
+	}
+	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(Sum, TEXT(""), Switch, TEXT("True")) &&
+		UMaterialEditingLibrary::ConnectMaterialExpressions(Flat, TEXT(""), Switch, TEXT("False"));
+	return Switch;
+}
+
 /**
  * M_CCGP_Skin, the same skin model as the Blender materials (scripts/build_materials.py):
  *   colour = lerp(BaseColor_Male, BaseColor_Female, BodySex) x exp(-(Melanin (0.88, 1, 1.18) + Haemoglobin (0, 1, 0.6)))
  * BodySex, Melanin, Haemoglobin come from the component's Custom Primitive Data 0, 1, 2 (per character, no dynamic
  * material instance needed); Roughness is a material parameter. Subsurface Profile shading (the engine's default skin
- * profile).
+ * profile). Normal: the expression wrinkle maps behind the "Wrinkles" static switch (WrinkleNormal), when there are any.
  */
-UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, const TArray<FWrinkleMap>& Wrinkles)
 {
 	UMaterial* M = NewMaterial(TEXT("M_CCGP_Skin"), MSM_SubsurfaceProfile);
 	if (!M)
@@ -272,6 +443,11 @@ UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Haemoglobin, TEXT(""), Tone, TEXT("Haemoglobin")) &&
 		UMaterialEditingLibrary::ConnectMaterialProperty(Tone, TEXT(""), MP_BaseColor) &&
 		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness);
+	if (Wrinkles.Num())
+	{
+		UMaterialExpression* Switch = WrinkleNormal(M, Wrinkles, bOk);
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialProperty(Switch, TEXT(""), MP_Normal);
+	}
 	return Finish(M, bOk);
 }
 
@@ -1064,6 +1240,25 @@ void RunFaceTest(USkeletalMesh* Mesh, UAnimSequence* Seq, const FFaceTest& Test,
 		const FString Label = Test.Label(T);
 		UE_LOG(LogCCGP, Display, TEXT("face test %s %5.2f s %-10s %d curves: %s"), *Mesh->GetName(), T, *Label, Final.Num(),
 			*FString::Join(Parts, TEXT(", ")));
+		// the material curves (the wrinkle weights) as the Head material's dynamic instance sees them
+		const int32 HeadSlot = Comp->GetMaterialIndex(TEXT("Head"));
+		if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Comp->GetMaterial(FMath::Max(HeadSlot, 0))))
+		{
+			TArray<FString> MParts;
+			for (const TPair<FName, float>& C : Inst ? Inst->GetAnimationCurveList(EAnimCurveType::MaterialCurve) : TMap<FName, float>())
+			{
+				float V = 0.f;
+				if (MID->GetScalarParameterValue(FHashedMaterialParameterInfo(C.Key), V) && V > 1e-3f)
+				{
+					MParts.Add(FString::Printf(TEXT("%s %.2f"), *C.Key.ToString(), V));
+				}
+			}
+			UE_LOG(LogCCGP, Display, TEXT("face test %s %5.2f s material: %s"), *Mesh->GetName(), T, *FString::Join(MParts, TEXT(", ")));
+		}
+		else if (i == 0)
+		{
+			UE_LOG(LogCCGP, Warning, TEXT("face test %s: no dynamic Head material (no material curves applied)"), *Mesh->GetName());
+		}
 		WriteObj(Mesh, 0, Final, Dir / FString::Printf(TEXT("%s_face_%02d_%s.obj"), *Mesh->GetName(), i, *Label));
 	}
 	World->DestroyWorld(false);
@@ -1169,7 +1364,12 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 			Packages.Add(T->GetPackage());
 		}
 	}
-	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")]);
+	TArray<FWrinkleMap> Wrinkles;
+	if (!LoadWrinkles(OutputDir / TEXT("textures"), Wrinkles, Packages))
+	{
+		return 1;
+	}
+	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")], Wrinkles);
 	UMaterial* EyeM = EyeMaterial(Tex[TEXT("MaleEye")], Tex[TEXT("FemaleEye")]);
 	UMaterial* BrowM = HairMaterial(TEXT("M_CCGP_Brow"), TEXT("Brow"), false, 0.55f, Tex[TEXT("MaleBrow")], Tex[TEXT("FemaleBrow")]);
 	UMaterial* LashM = HairMaterial(TEXT("M_CCGP_Lash"), TEXT("Lash"), true, 0.55f, Tex[TEXT("MaleLash")], Tex[TEXT("FemaleLash")]);
@@ -1198,6 +1398,28 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		if (!MI[k] || !MI[k + NumSets])
 		{
 			return 1;
+		}
+		// the wrinkle maps are in the head's UV layout: on for the Head instances only
+		for (UMaterialInstanceConstant* I : {MI[k], MI[k + NumSets]})
+		{
+			UMaterialEditingLibrary::SetMaterialInstanceStaticSwitchParameterValue(I, TEXT("Wrinkles"), k == 0 && Wrinkles.Num() > 0);
+		}
+		if (k == 0 && Wrinkles.Num())
+		{
+			// the Wrinkles-on permutation (the generated Custom node HLSL)
+			const TArray<FString> Errors = ShaderErrors(MI[k]);
+			for (const FString& E : Errors)
+			{
+				UE_LOG(LogCCGP, Error, TEXT("%s: %s"), *MI[k]->GetName(), *E);
+			}
+			if (Errors.Num())
+			{
+				return 1;
+			}
+			if (FApp::CanEverRender())
+			{
+				UE_LOG(LogCCGP, Display, TEXT("%s: Wrinkles shaders compiled"), *MI[k]->GetName());
+			}
 		}
 	}
 	for (UMaterialInstanceConstant* I : MI)
@@ -1248,6 +1470,32 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	Female->SetPostProcessAnimBlueprint(ABP->GeneratedClass.Get());
 	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
 	Packages.Append({Base->GetPackage(), Female->GetPackage(), ABP->GetPackage()});
+	// the wrinkle curves also drive the same-named material parameters (morph target + material curves): flagged on
+	// the skeleton and on the meshes' own curve metadata (which overrides the skeleton's)
+	const TArray<FName> WCurves = WrinkleCurves(Wrinkles);
+	if (WCurves.Num())
+	{
+		Skeleton->Modify();
+		for (const FName C : WCurves)
+		{
+			Skeleton->AccumulateCurveMetaData(C, true, false);
+		}
+		for (USkeletalMesh* Mesh : {Base, Female})
+		{
+			if (UAnimCurveMetaData* Meta = Mesh->GetAssetUserData<UAnimCurveMetaData>())
+			{
+				for (const FName C : WCurves)
+				{
+					if (Meta->GetCurveMetaData(C))
+					{
+						Meta->SetCurveMetaDataMaterial(C, true);
+					}
+				}
+			}
+		}
+		Packages.Add(Skeleton->GetPackage());
+		UE_LOG(LogCCGP, Display, TEXT("wrinkles: %d maps, %d curves flagged Material"), Wrinkles.Num(), WCurves.Num());
+	}
 	// A_CCGP_FaceTest from scripts/face_test.json; -FaceTest=<dir>: played through the face guard, sampled, dumped
 	FFaceTest Test;
 	if (LoadFaceTest(FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("../../scripts/face_test.json")), Test))

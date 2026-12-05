@@ -1,0 +1,111 @@
+{
+ "maps": {
+  "A": {
+   "normal": "Wrinkle_A_Normal.png",
+   "mask": "Wrinkle_A_Mask.png",
+   "channels": {
+    "R": {
+     "browInnerUp": 1.0
+    },
+    "G": {
+     "browOuterUpLeft": 1.0
+    },
+    "B": {
+     "browOuterUpRight": 1.0
+    },
+    "A": {
+     "mouthPucker": 1.0,
+     "mouthFunnel": 0.6
+    }
+   }
+  },
+  "B": {
+   "normal": "Wrinkle_B_Normal.png",
+   "mask": "Wrinkle_B_Mask.png",
+   "channels": {
+    "R": {
+     "browDownLeft": 1.0
+    },
+    "G": {
+     "browDownRight": 1.0
+    },
+    "B": {
+     "noseSneerLeft": 1.0
+    },
+    "A": {
+     "noseSneerRight": 1.0
+    }
+   }
+  },
+  "C": {
+   "normal": "Wrinkle_C_Normal.png",
+   "mask": "Wrinkle_C_Mask.png",
+   "channels": {
+    "R": {
+     "eyeSquintLeft": 1.0,
+     "cheekSquintLeft": 0.7
+    },
+    "G": {
+     "eyeSquintRight": 1.0,
+     "cheekSquintRight": 0.7
+    },
+    "B": {
+     "mouthSmileLeft": 1.0
+    },
+    "A": {
+     "mouthSmileRight": 1.0
+    }
+   }
+  }
+ },
+ "landmarks_cm": {
+  "eye_out_l": [
+   4.34,
+   -5.13,
+   167.64
+  ],
+  "eye_in_l": [
+   2.1,
+   -5.07,
+   167.62
+  ],
+  "ala_l": [
+   0.86,
+   -8.98,
+   163.22
+  ],
+  "mouth_l": [
+   2.46,
+   -7.67,
+   160.33
+  ],
+  "eye_out_r": [
+   -4.34,
+   -5.13,
+   167.64
+  ],
+  "eye_in_r": [
+   -2.1,
+   -5.07,
+   167.62
+  ],
+  "ala_r": [
+   -0.86,
+   -8.98,
+   163.22
+  ],
+  "mouth_r": [
+   -2.45,
+   -7.67,
+   160.33
+  ],
+  "mouth": [
+   0.0,
+   -7.88,
+   160.34
+  ],
+  "brow_top": 169.61,
+  "brow_bot": 167.85,
+  "hairline": 175.13
+ }
+}

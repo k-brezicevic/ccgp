@@ -211,6 +211,25 @@ custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
 | `Haemoglobin` | -0.5 .. 0.5 | colour x exp(-h (0, 1, 0.6)): + redder, - paler |
 | `Roughness` | 0.2 .. 0.9 | skin roughness (0.5) |
 
+Expression wrinkles: `scripts/build_wrinkles.py` draws three wrinkle normal maps in the head's UV layout
+(`output/textures/Wrinkle_<A|B|C>_Normal.png`, 2048 px, tangent space, OpenGL / +Y up) with a mask texture each
+(`Wrinkle_<A|B|C>_Mask.png`, 1024 px, RGBA: one wrinkle zone per channel), placed by the face's own landmarks (eye
+corners, nose wings, mouth corners, brows, hairline): forehead lines, the frown's vertical lines between the brows and
+the line across the nose root, bunny lines on the sides of the nose, crow's feet, the nasolabial folds and the lip lines.
+The expression morph targets weight the zones (`output/textures/wrinkles.json`; weight = clamp(sum of factor x morph
+weight, 0, 1)):
+
+| map | R | G | B | A |
+|---|---|---|---|---|
+| A | forehead (`browInnerUp`) | left forehead (`browOuterUpLeft`) | right forehead (`browOuterUpRight`) | lip lines (`mouthPucker` + 0.6 `mouthFunnel`) |
+| B | left frown (`browDownLeft`) | right frown (`browDownRight`) | left bunny lines (`noseSneerLeft`) | right bunny lines (`noseSneerRight`) |
+| C | left crow's feet (`eyeSquintLeft` + 0.7 `cheekSquintLeft`) | right crow's feet (`eyeSquintRight` + 0.7 `cheekSquintRight`) | left nasolabial fold and some crow's feet (`mouthSmileLeft`) | right (`mouthSmileRight`) |
+
+Left / right are the character's. In Blender the `Head` material sums the three maps' slopes, each weighted by its
+mask and the shape key values (drivers), into its normal; with every expression at 0 the head is smooth as before.
+The maps are flat outside the head (the body has no wrinkle maps). `WRINKLE_DEBUG=1` writes
+`work/renders/wrinkles_maps.png`.
+
 Not yet: areas no photo shows (under the underwear, back of the
 skull, soles) are smooth fill without detail, and Melanin also darkens the lips (more feature masks come
 with the age / feature phase).
@@ -237,7 +256,7 @@ blueprint (`Body_Height` takes -1..1). `-BodyTest` logs the joints of `SKM_CCGP_
 with `Body_Height` ±1 the pelvis moves ±10.1 cm and the head ±14.6 cm, as in Blender, and the IK bones follow the
 hands and feet. See `unreal/README.md` for installing the plugin.
 
-It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor`) and builds the skin material
+It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash|Hair|Mouth>_BaseColor`) and builds the skin material
 `M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
 (male and female maps, blended by `BodySex`) on `SKM_CCGP_Base`, `MI_CCGP_Female_Head` / `_Body` (female maps) on
 `SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
@@ -251,6 +270,19 @@ brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity 
 `MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
 `Body_Sex`, the body parameters, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and
 `CCGP_tongueLift`).
+
+Expression wrinkles in UE: the wrinkle maps are imported as `T_CCGP_Wrinkle_<A|B|C>_Normal` (normal map, green
+flipped for UE's convention) and `T_CCGP_Wrinkle_<A|B|C>_Mask` (masks, linear). `M_CCGP_Skin` has a `Wrinkles` static
+switch, on in `MI_CCGP_Head` / `MI_CCGP_Female_Head` only: a Custom node (generated from `wrinkles.json`) sums the
+maps' slopes, each weighted by saturate(dot(mask, the channels' weights)), into the normal. The weights come from 15
+scalar parameters named after the curves (`browInnerUp`, `eyeSquintLeft`, ...); the commandlet flags those curves as
+Material curves (and still morph target curves) on the skeleton and the meshes, so the animation curves that drive the
+morph targets (Live Link Face, `A_CCGP_FaceTest`) also set the parameters on the head's dynamic material instance,
+which the component creates for that by itself. The `-FaceTest` log lists the values the head material gets at each
+sample. Set Morph Target from a blueprint does not reach them: set the parameters too (Create Dynamic Material
+Instance on the `Head` slot -> Set Scalar Parameter Value), or drive the face with curves. A commandlet compiles no
+shaders by default; run it once with `-AllowCommandletRendering` (without `-FaceTest`, whose preview world has no
+renderer) to have the Wrinkles shaders compiled and their errors reported.
 
 LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 0, rebuilt on every run):
 
@@ -338,8 +370,9 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_params.py` | body parameters on `base_shared`: `Body_Height` (joints and joint-compensated morph, `output/ccgp_joint_offsets.json` for UE), `Body_Heavy`, `Body_Thin`, `Body_Muscle` (after the expressions, before the textures; `PARAMS_PREVIEW=<name>`: renders only, `PARAMS_FOCUS=<z>,<size>` for close-ups) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
+| `build_wrinkles.py` | expression wrinkle normal maps and masks in the head's UV layout -> `output/textures/Wrinkle_*`, `wrinkles.json` (curve weights per mask channel), placed by the face's landmarks (after the parameters, before the materials; `WRINKLE_DEBUG=1`: preview of the maps) |
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface), the eye, brow, lash, hair and mouth materials on the three outputs |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair and mouth materials on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 | `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |
