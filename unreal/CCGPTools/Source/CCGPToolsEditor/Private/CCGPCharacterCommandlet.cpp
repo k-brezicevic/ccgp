@@ -39,6 +39,10 @@ TArray<FVarSpec> Vars = {
 	{TEXT("BodyMuscle"), 0.f, 1.f, 0.f, TEXT("Body_Muscle"), -1, TEXT("Body_Muscle morph target: larger muscles")},
 	{TEXT("Melanin"), -1.f, 4.f, 0.f, nullptr, 1, TEXT("Skin pigment: + darker / browner (1 tan, 2 brown, 4 dark brown), - lighter; 0 = as photographed")},
 	{TEXT("Haemoglobin"), -0.5f, 0.5f, 0.f, nullptr, 2, TEXT("Blood in the skin: + redder, - paler; 0 = as photographed")},
+	{TEXT("HairLength"), 0.f, 28.f, 0.f, nullptr, 3, TEXT("Hair length in cm (the hair cards); 0 = the buzz cut of the photos")},
+	{TEXT("HairDensity"), 0.f, 1.f, 1.f, nullptr, 4, TEXT("Hair density: lower thins the hair cards evenly")},
+	{TEXT("Baldness"), 0.f, 1.f, 0.f, nullptr, 5, TEXT("Pattern baldness: male temples and crown (a horseshoe stays), female thinning on top")},
+	{TEXT("HairCurl"), 0.f, 1.f, 0.f, TEXT("Hair_Curl"), 6, TEXT("Hair_Curl morph target (waves, volume) and the curly strand texture")},
 };
 
 /** the expressions map variable (expression name -> value), set through CCGP Set Expressions (the morph targets and
@@ -223,7 +227,8 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		UE_LOG(LogCCGPCharacter, Display, TEXT("Mesh set to SKM_CCGP_Base"));
 	}
 
-	// BodySex, BodyHeight, BodyHeavy, BodyThin, BodyMuscle, Melanin, Haemoglobin variables (instance editable)
+	// BodySex, BodyHeight, BodyHeavy, BodyThin, BodyMuscle, Melanin, Haemoglobin, HairLength, HairDensity, Baldness,
+	// HairCurl variables (instance editable)
 	for (const FVarSpec& V : Vars)
 	{
 		if (FBlueprintEditorUtils::FindNewVariableIndex(BP, V.Name) == INDEX_NONE)
@@ -328,7 +333,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		Parts.Add(FString::Printf(TEXT("%s = %.2f"), *V.Name.ToString(), V.Default));
 	}
-	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin); %s %s"),
+	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle, Hair_Curl), CCGP Set Expressions (Expressions), Custom Primitive Data 0-6 (BodySex, Melanin, Haemoglobin, HairLength, HairDensity, Baldness, HairCurl); %s %s"),
 		*Path, *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
 	return bSaved ? 0 : 1;
 }

@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
-| `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
-| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
+| `output/male_base.blend` / `.fbx` | 27,590 / 42,200 | A-pose, symmetric; 20,514 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris; the hair cards: 11,440 verts, 10,400 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below); `Hair_Curl` |
+| `output/female_base.blend` / `.fbx` | 27,590 / 42,200 | the male topology refitted to her shape (same vertex order); her own expression morph targets and hair cards |
+| `output/base_shared.blend` / `.fbx` | 27,590 / 42,200 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below; `Hair_Curl`) and the male expression morph targets |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -62,6 +62,30 @@ vertex takes the weights of the skin vertex under it, and in `base_shared` `Body
 female shell (where only one sex has hair, the other's texture is transparent). Under the shell, the skin texture's
 scalp is tinted toward the hair's colour (the roots; up to 80%, by the hair coverage softened over 0.8 cm), so no pale
 bald skin shows at the hairline or under the shell's edge.
+
+Parametric hair (`scripts/build_hair_cards.py`): 520 hair cards (strips of 10 quads, 2.0 cm wide at the root, 1.3 cm
+at the tip) rooted on the shell, blue-noise spaced (about 1 cm apart), in the eighth material slot `HairCard`. Each
+card is built at its full length (24 cm ±15%; its segments shorter near the root) and grown as a strand: from the root
+along the comb direction (a side parting 2.5 cm left of the middle, combed away from it and back; behind the crown,
+away from the crown), bent down by gravity, held at its own height above the skin (0.05-0.8 cm, so the cards stack
+instead of crossing), pulled onto the skull above the ears and pushed out of the body; it drapes over the ears and
+stays beside the face (not in front of it). The cards lie flat, facing out. Male and female cards are grown on their
+own heads from the same roots (one topology); every card vertex takes its root's skin weights (the head), and in
+`base_shared` `Body_Sex` moves the cards to the female's. The sliders hide what is not wanted in the material, so only
+the curl moves the geometry:
+- `HairLength` (cm, 0-28; 0 = the shell's buzz cut of the photos): a card shows up to its length x its own 0.8-1.2
+  factor, the cut ragged per strand.
+- `HairDensity` (0-1): cards whose random value is above it are hidden (even thinning).
+- `Baldness` (0-1): cards whose balding order is below it are hidden, and the shell fades out the same way. Male
+  order: the temples recede, a spot opens at the crown, they meet; a horseshoe round the sides and back stays.
+  Female: diffuse thinning over the top, the front hairline kept.
+- `HairCurl` (0-1): the `Hair_Curl` shape key (5 cm waves of 0.6 cm, lifted up to 1.2 cm off the head for volume)
+  and the curly half of the strand texture.
+Where a sex has no hair (its coverage at the card's root), the card is hidden. The per-card data travels in three
+extra UV maps (`CardData`: cm from the root, random; `CardCover`: male, female coverage; `CardBald`: male, female
+balding order, also on the shell). In Blender `HairLength`, `HairDensity` and `Baldness` are object properties
+(sidebar, "Hair"), the curl the `Hair_Curl` shape key; in UE they are Custom Primitive Data 3-6 (set by the character
+blueprint, below).
 
 Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix
 rim, and out to the head at the front, above the lobe) is subdivided twice, flat (1,240 new vertices), and given relief
@@ -210,14 +234,17 @@ glossy clear coat (the wet cornea). The `Brow` material: `<sex>_Brow_BaseColor.p
 alpha: density from the darkness of the photo's brow, directions by the usual growth pattern: upright at the head,
 flattening towards the tail; the colour of the photo's brow hair), alpha dithered, no skin tone. The `Lash` material:
 `<sex>_Lash_BaseColor.png` (procedural lashes with alpha, leaning towards the outer corner, tapering; the brow hair
-colour, darker), two-sided, alpha dithered. The `Hair` material: `<sex>_Hair_BaseColor.png` (1024 px; alpha = the
+colour, darker), two-sided, alpha dithered. The `HairCard` material: `<sex>_HairCard_BaseColor.png` (1024 x 2048:
+procedural strands, 100 per card strip, straight in the left half, curly in the right; the scalp hair's median colour,
+roots darker; alpha faded at each strip's sides), two-sided, alpha dithered, times the sliders' visibility (above).
+The `Hair` material: `<sex>_Hair_BaseColor.png` (1024 px; alpha = the
 hair coverage from the close-ups, with a ragged hairline; colour = the side close-up's hair, blurred and partly evened
 out, unseen parts the median hair colour, times procedural short strands running down from the crown), alpha
 dithered, roughness 0.6. The `Mouth` material: `<sex>_Mouth_BaseColor.png` (1024 px, procedural: the bag dark red,
 darker towards the back; ivory crowns with dark gaps between the teeth, pink gums, the back teeth in the shade; a pink
 tongue with a groove), no skin tone, wet (roughness 0.3), a little subsurface scattering. Skin controls
 (object
-custom properties, "Skin" in the CCGP extension panel; 0 = as photographed):
+custom properties, "Skin" in the CCGP Character panel; 0 = as photographed):
 
 | property | range | effect |
 |---|---|---|
@@ -280,10 +307,13 @@ parameter. The eyeballs: `T_CCGP_<Sex>_Eye_BaseColor` -> `M_CCGP_Eye` (Clear Coa
 brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity mask from the texture's alpha,
 `Roughness` 0.55) -> `MI_CCGP_Brow` / `MI_CCGP_Female_Brow`; the lashes the same way, two-sided: `M_CCGP_Lash` ->
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
-`MI_CCGP_Female_Hair`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
+`MI_CCGP_Female_Hair` (its opacity also fades with `Baldness`, Custom Primitive Data 5). The hair cards:
+`T_CCGP_<Sex>_HairCard_BaseColor` -> `M_CCGP_HairCard` (two-sided, Masked, dithered; `Roughness` 0.6; a Custom node
+samples the straight / curly halves by `HairCurl` and hides cards by `HairLength`, `HairDensity`, `Baldness` and the
+coverage from UV channels 1-3: Custom Primitive Data 3, 4, 5, 6) -> `MI_CCGP_HairCard` / `MI_CCGP_Female_HairCard`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
 `MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
-`Body_Sex`, the body parameters, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and
-`CCGP_tongueLift`).
+`Body_Sex`, the body parameters, the expressions, `Hair_Curl` and `CCGP_tongueLift`; `SKM_CCGP_Female`: the
+expressions, `Hair_Curl` and `CCGP_tongueLift`).
 
 Expression wrinkles in UE: the wrinkle maps are imported as `T_CCGP_Wrinkle_<A|B|C>_Normal` (normal map, green
 flipped for UE's convention) and `T_CCGP_Wrinkle_<A|B|C>_Mask` (masks, linear). `M_CCGP_Skin` has a `Wrinkles` static
@@ -304,16 +334,16 @@ LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 
 
 | LOD | triangles | below screen size | notes |
 |---|---|---|---|
-| 0 | 31,800 | 1.0 | the FBX |
-| 1 | 15,900 | 0.5 | |
-| 2 | 7,950 | 0.25 | mouth interior and lashes hidden |
-| 3 | 3,970 | 0.125 | mouth interior and lashes hidden |
+| 0 | 42,200 | 1.0 | the FBX |
+| 1 | 21,100 | 0.5 | the hair cards keep their shape |
+| 2 | 10,550 | 0.25 | mouth interior, lashes and hair cards hidden |
+| 3 | 5,270 | 0.125 | mouth interior, lashes and hair cards hidden |
 
 All morph targets (the body parameters and the expressions) are carried over to every LOD; the imported normals and up to 8
 bone influences are kept; vertices are welded only within 0.01 mm (the default 1 mm would close the lips' 0.2 mm gap
 for good). From LOD 2 the reduced cheeks cut further inwards than the mouth interior's 1.5 mm clearance, so it would
 show through the skin: its section is hidden there (an open mouth is a few pixels at that size, showing what is
-behind the head), and so are the lash cards, which break up. The reduced lids no longer close fully with
+behind the head), and so are the lash cards and the hair cards, which break up (the shell's buzz cut stays). The reduced lids no longer close fully with
 `eyeBlinkLeft` / `Right` from LOD 2. `-DumpLODs=<dir> [-DumpMorphs=jawOpen,...]` writes each LOD (with those morph
 targets applied) as OBJ for checking.
 
@@ -337,14 +367,16 @@ crosses itself on 79 (male) / 82 (female) of the 463 frames without the guard an
 female frames a quarter of the way into and out of the blink (4 faces at the lids).
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-BodyHeight=0]
-[-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0]` sets up a character blueprint for it:
+[-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0] [-HairLength=0] [-HairDensity=1] [-Baldness=0]
+[-HairCurl=0]` sets up a character blueprint for it:
 - Mesh = `SKM_CCGP_Base`.
 - Instance-editable variables (category CCGP): `BodySex` (0–1), `BodyHeight` (-1..1), `BodyHeavy`, `BodyThin` and
-  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5), and `Expressions` (expression name -> value,
+  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5), `HairLength` (cm, 0–28), `HairDensity`,
+  `Baldness` and `HairCurl` (0–1), and `Expressions` (expression name -> value,
   empty by default: e.g. `mouthSmileLeft` 1 and `browInnerUp` 0.5 for a posed face, wrinkles included, in the editor).
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
-  `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
-  1 `Melanin`, 2 `Haemoglobin`).
+  `BodySex`, `Body_Height` from `BodyHeight`, and so on, `Hair_Curl` from `HairCurl`) -> CCGP Set Expressions (`Expressions`) -> Set Custom
+  Primitive Data Float (0 `BodySex`, 1 `Melanin`, 2 `Haemoglobin`, 3 `HairLength`, 4 `HairDensity`, 5 `Baldness`, 6 `HairCurl`).
 
 ## Pipeline
 
@@ -358,7 +390,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> hair cards -> skin -> renders
 ```
 
 | script | what it does |
@@ -385,11 +417,13 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
 | `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order, and `CCGP_tongueLift` for the UE face guard (after the mouth, before the parameters) |
 | `build_params.py` | body parameters on `base_shared`: `Body_Height` (joints and joint-compensated morph, `output/ccgp_joint_offsets.json` for UE), `Body_Heavy`, `Body_Thin`, `Body_Muscle` (after the expressions, before the textures; `PARAMS_PREVIEW=<name>`: renders only, `PARAMS_FOCUS=<z>,<size>` for close-ups) |
+| `build_hair_cards.py` | parametric hair: hair cards grown from the shell, `HairCard` material slot, `Hair_Curl` shape key, per-card data in UV maps (after the parameters, before the textures; rerun after `build_hair.py`, which removes them) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
 | `build_wrinkles.py` | expression wrinkle normal maps and masks in the head's UV layout -> `output/textures/Wrinkle_*`, `wrinkles.json` (curve weights per mask channel), placed by the face's landmarks (after the parameters, before the materials; `WRINKLE_DEBUG=1`: preview of the maps) |
-| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair and mouth materials on the three outputs |
+| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair, hair card and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash, hair and hair card textures only; `-- mouth`: the mouth map only) |
+| `build_panel.py` | the CCGP Character panel embedded in the three .blend files (text block, registered on load), sidebar open, Material Preview, framed (last step) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair, hair card and mouth materials on the three outputs |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 | `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |
@@ -397,7 +431,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 Settings: stature in `common.py` (`HEIGHT`), mesh density per character in `run_all.sh` (body and head quad targets),
 nostril/eye/mouth proportions in `face_build.py`.
 
-## Parameters (Blender extension)
+## Parameters (Blender panel)
 
 `output/base_shared.blend` / `.fbx` holds the male mesh with the character parameters as shape keys (morph targets
 in UE5). The expression morph targets (above) are shape keys too.
@@ -426,15 +460,22 @@ in UE5). The expression morph targets (above) are shape keys too.
 - `male_base` and `female_base` don't have the body parameters.
 
 `params/ccgp_params.json` lists the parameters: group, label, range, default and end labels. The **CCGP Character**
-extension (`blender_ext/ccgp_character/`) shows them as grouped sliders in the 3D view sidebar (N panel, "CCGP" tab),
-with reset buttons and "Apply Ranges" (slider ranges from the file). Shape keys the file does not list still appear,
-grouped by name prefix (`Face_Jaw` -> "Face").
+panel (`blender_ext/ccgp_character/`) shows them all as grouped sliders in the 3D view sidebar (N panel, "Item" tab):
+Body; Hair (curl, length, density, baldness); Skin (Melanin, Haemoglobin, Roughness: the skin material's object
+properties); then, closed, the shape keys the file does not list, grouped by name prefix (`Face_Jaw` -> "Face"; the
+ARKit expressions under "Expressions"). Reset buttons per slider and "Reset All"; "Apply Ranges" sets the slider
+ranges from the file. It shows the scene's CCGP mesh even when nothing (or something else) is selected.
+
+The panel comes with the output .blend files: `scripts/build_panel.py` (the last pipeline step) embeds it as the text
+block `ccgp_character_panel.py`, marked Register, with the parameter file as a fallback, and saves the files with the
+sidebar open, in Material Preview, framed on the character. On opening, Blender asks to "Allow Execution" (Python in
+the file); allow it (or Preferences > Save & Load > Auto Run Python Scripts) and the panel is there, in the "Item" tab
+below Transform (a script cannot choose the sidebar's tab or the panel order). For other files, install the same code
+as an extension (then the embedded copy stays idle):
 
 ```bash
 bash scripts/build_extension.sh        # -> dist/ccgp_character-<version>.zip
 ```
-
-The panel also has a "Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties).
 
 Install: Blender > Edit > Preferences > Get Extensions > drop-down (top right) > Install from Disk, pick the zip (or
 drag the zip into Blender). With a .blend inside this repo open, the panel reads `params/ccgp_params.json` directly,

@@ -1247,6 +1247,59 @@ def hair_strands(sex, sel, crown, px_cm):
     return d / d[sel].mean()
 
 
+CARD_W, CARD_H = 1024, 2048     # hair card strand map (build_hair_cards.py): u 0..0.5 straight, 0.5..1 curly; v = s / TEX_LEN
+CARD_STRIPS = 4                # card strips per half (a card is CARD_U = 1/8 of the width: 2 cm over 128 texels)
+CARD_STRANDS = 100             # strands per strip
+CARD_WAVE = ((1.0, 3.0), (300.0, 900.0))     # straight strands: sideways drift (texels), its wave length
+CARD_CURL = ((10.0, 22.0), (75.0, 115.0))    # curly strands: amplitude, wave length (texels; about 74 per cm)
+CARD_EDGE = 0.15               # alpha fades out over this fraction of a strip at its sides
+CARD_ROOT = 0.04               # v: the roots darker up to here
+
+
+def hair_card_texture(sex, colour):
+    """the hair cards' strand map: RGBA, colour = the scalp hair's median (linear) x per-strand brightness, roots
+    darker; alpha = strand coverage, faded at each card strip's sides. Left half straight strands, right half curly
+    ones (HairCurl blends to it); strands end at random heights (the tips)"""
+    rng = np.random.default_rng(43 if sex == "male" else 47)
+    acc = np.zeros((CARD_H, CARD_W))
+    bsum = np.zeros((CARD_H, CARD_W))
+    half = CARD_W // 2
+    strip = half // CARD_STRIPS
+    n = CARD_STRIPS * CARD_STRANDS
+    for h, (amp, wave) in enumerate((CARD_WAVE, CARD_CURL)):
+        x0 = h * half + rng.uniform(0, half, n)
+        a, lam = rng.uniform(*amp, n), rng.uniform(*wave, n)
+        ph = rng.uniform(0, 2 * np.pi, n)
+        top = rng.uniform(0.7, 1.0, n) * CARD_H
+        b = rng.uniform(0.7, 1.3, n)
+        y = np.arange(0, CARD_H, 0.5)[None, :]                       # from the root (v = 0, the bottom row)
+        X = x0[:, None] + a[:, None] * np.sin(2 * np.pi * y / lam[:, None] + ph[:, None])
+        # keep each strand in its strip (no strand crosses a card's edge)
+        s0 = h * half + np.floor((x0 - h * half) / strip)[:, None] * strip
+        X = s0 + np.mod(X - s0, strip)
+        W = np.clip(1.0 - 0.6 * y / top[:, None], 0, 1) * (y < top[:, None]) * 0.7
+        rows = (CARD_H - 1 - y).astype(int).repeat(n, 0).ravel()
+        X, W = X.ravel(), W.ravel()
+        B = np.repeat(b, y.shape[1])
+        x_i = np.floor(X).astype(int)
+        fx = X - x_i
+        for ox, w in ((0, 1 - fx), (1, fx)):
+            xi = np.clip(x_i + ox, 0, CARD_W - 1)
+            np.add.at(acc, (rows, xi), w * W)
+            np.add.at(bsum, (rows, xi), w * W * B)
+    u = (np.arange(CARD_W) % strip + 0.5) / strip
+    edge = np.clip(np.minimum(u, 1 - u) / CARD_EDGE, 0, 1)
+    alpha = (1 - np.exp(-1.6 * acc)) * edge[None, :]
+    bright = np.where(acc > 1e-6, bsum / np.maximum(acc, 1e-6), 1.0)
+    v = (CARD_H - 0.5 - np.arange(CARD_H)) / CARD_H
+    shade = (0.7 + 0.3 * np.clip(v / CARD_ROOT, 0, 1)) * (1 + 0.1 * v)
+    rgb = colour[None, None, :] * (bright * shade[:, None])[..., None]
+    path = os.path.join(TEX_DIR, f"{sex}_HairCard_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
+    print("%s HairCard: %dx%d strand map, %.0f%% covered -> %s" % (sex, CARD_W, CARD_H, 100 * (alpha > 0.4).mean(), path),
+          flush=True)
+
+
 def scalp_tint(sex, m, sel, t, bary, out, gains):
     """the scalp under the hair shell (Head texels): the bald close-ups' pale skin, which shows at the shell's
     hairline and through its edge, made the colour of short hair's roots: blended toward the hair colour x
@@ -1315,6 +1368,7 @@ def hair_texture(sex, m, gains):
     print("%s Hair: %d texels, %.0f%% hair, colour (linear, median) %s -> %s" % (
         sex, sel.sum(), 100 * (alpha[sel] > 0.5).mean(), np.round(np.median(col[cov > HAIR_SOLID], 0), 3), path),
         flush=True)
+    hair_card_texture(sex, np.median(col[cov > HAIR_SOLID], 0))
 
 
 def nostril_shade(m, P, N, face):
@@ -1675,7 +1729,7 @@ for sx in sexes:
     if "mouth" in ARGS:                  # the mouth interior's map only (procedural)
         mouth_texture(sx)
         continue
-    if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp), with the colour gains of the last full run
+    if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp, cards), with the colour gains of the last full run
         gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}
         lash_texture(sx, brow_texture(sx, gains["head_front"]))
         hair_texture(sx, load_mesh(sx), gains)
