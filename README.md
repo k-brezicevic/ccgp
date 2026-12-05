@@ -184,7 +184,9 @@ Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB),
 onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose (`side_skin_t.png`: the flank, the
 side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
 camera, so the rows of the shoulder are left out), the bald head close-ups and the hand close-ups (the back of the
-hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm). Where a `<view>_skin.png`
+hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
+likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
+differently from the mesh's). Where a `<view>_skin.png`
 re-shoot in skin-coloured underwear without straps exists (also `head_side_bald_skin.png`), it is used instead, warped
 onto the original photo's silhouette, which the mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes
 `work/renders/<sex>_align_<view>.png`. Background, grey / white underwear and hair are masked out, and so is the

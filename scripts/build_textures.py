@@ -120,6 +120,8 @@ def load_mesh(sex):
     arm_g = hand_g | {i for i, n in enumerate(names) if n.startswith(("upperarm", "lowerarm"))}
     arm = np.array([sum(g.weight for g in v.groups if g.group in arm_g) for v in me.vertices])
     hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
+    thumb_g = {i for i, n in enumerate(names) if n.startswith(("thumb_02", "thumb_03"))}   # the free thumb
+    thumb = np.array([sum(g.weight for g in v.groups if g.group in thumb_g) for v in me.vertices])
     if not arm_g:
         print("WARNING: no arm vertex groups (run the rig step first): no arm occlusion mask", flush=True)
     att = me.attributes.get("nostril")
@@ -132,7 +134,7 @@ def load_mesh(sex):
     hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
     hv = hv[P[hv, 1] > 0] if len(hv) else hv
     nape = float(P[hv, 2].min()) if len(hv) else None
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, nostril=nostril, nape=nape)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, nostril=nostril, nape=nape)
 
 
 def rasterize_uv(m, set_index, res):
@@ -186,6 +188,7 @@ def texel_points(m, tri_id, bary):
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
     arm = (m["arm"][vi] * b).sum(1) > 0.5
     m["_hand_t"] = (m["hand"][vi] * b).sum(1)              # per texel of the last rasterized set
+    m["_thumb_t"] = (m["thumb"][vi] * b).sum(1)
     m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)
     return sel, P, N, arm
 
@@ -203,6 +206,8 @@ class View:
         self.no_arm = False           # arm texels take nothing from this photo (side_t: the arm is raised)
         self.hand_only = False        # only hand texels take from this photo (the hand close-ups)
         self.arm_only = False         # only arm texels (the palm close-up: the hand and the inner forearm)
+        self.no_thumb = False         # thumb texels take nothing (hand_side: the photo's thumb is posed differently:
+                                      # in front of the palm, the nail to the camera)
 
     def mirrored(self, P, N):
         """the side photos: texels on the unseen side use the mirror image of their point"""
@@ -290,7 +295,7 @@ class View:
             self.zbuf = z
         return z
 
-    def sample(self, P, N, tol, arm=None, hand=None):
+    def sample(self, P, N, tol, arm=None, hand=None, thumb=None):
         """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
         P, N = self.mirrored(P, N)
         col, row = self.to_px(P)
@@ -309,6 +314,8 @@ class View:
             wgt = wgt * (arm if arm is not None else 0.0)
         if self.hand_only:
             wgt = wgt * (np.clip((hand - 0.3) / 0.4, 0, 1) if hand is not None else 0.0)
+        if self.no_thumb and thumb is not None:
+            wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
         zf = np.ones(len(P))
         if self.zlim:                 # (z0, z1): fade in from z0 to z1; z0 > z1: fade out
             z0, z1 = self.zlim
@@ -497,8 +504,9 @@ def hand_views(sex, m):
     """the hand close-ups (left hand, +X; the right hand uses them mirrored), registered as render_hand.py /
     render_palm.py place their cameras: hand_back (the mesh hand was fitted to it) and hand_palm (thumb on the right;
     mirrored if the photo has it on the left), the palm photo warped onto the mesh hand's outline in that view first
-    (its fingers are spread differently). Only hand texels take from the back of the hand (the full-body photos see the forearm); the palm photo also
-    colours the inner forearm"""
+    (its fingers are spread differently), and hand_side (thumb side, also warped onto the mesh's outline; not the
+    thumb itself). Only hand texels take from the back of the hand and the side (the full-body photos see the
+    forearm); the palm photo also colours the inner forearm"""
     import hand_build as HB
     import hand_measure as HM
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
@@ -510,7 +518,8 @@ def hand_views(sex, m):
     E = np.array(hm["edges"]); F_ = HB.FOREARM
     fc = float(np.mean([(np.interp(y, E[:, 0], E[:, 1]) + np.interp(y, E[:, 0], E[:, 2])) / 2 for y in (-F_, -F_ / 2)]))
     out = []
-    hand_tris = m["tris"][(m["hand"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))]
+    hand_sel = (m["hand"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))
+    hand_tris = m["tris"][hand_sel]
 
     def projector(cx, wr, L_px, Wp, Hp):
         cpp = hl / L_px
@@ -543,7 +552,8 @@ def hand_views(sex, m):
     v = View("hand_palm", None, f, T, None, -1, CLOSEUP_WEIGHT)
     v.img = np.zeros((Hp, Wp, 3))
     # the mesh hand and forearm's outline from the palm side, and the photo warped onto it
-    arm_tris = m["tris"][(m["arm"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))]
+    arm_sel = (m["arm"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))
+    arm_tris = m["tris"][arm_sel]
     sil = np.isfinite(v.build_zbuffer(m, arm_tris, store=False))
     img, wm = align_to(img, msk, sil, loose=True)
     v.img = srgb_to_lin(img)
@@ -555,6 +565,61 @@ def hand_views(sex, m):
     if DEBUG_ALIGN:
         iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_palm.png"),
                     iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
+    # thumb side (hand_side: the hand hanging, forearm at the top, the back of the hand on the image left): the side
+    # of the index finger (and what shows of the others) and the hand's radial edge. Flipped so the back of the hand is on the right,
+    # as a camera looking along -W (from the thumb side, fingers down) sees the left hand. The mesh's wrist goes to
+    # the photo's narrowest forearm row and its fingertips to the photo's lowest row; then the photo is warped onto
+    # the mesh's outline in that view (the fingers are flexed in the photo)
+    p = os.path.join(C.REF, sex, "hand_side.png")
+    if os.path.exists(p):
+        img = iu.load_rgb(p)[:, ::-1].copy()
+        msk = C.load_mask(sex, "hand_side")[:, ::-1].copy()
+        Hp, Wp = msk.shape
+        ys = np.nonzero(msk.any(1))[0]
+        width = msk.sum(1)
+        top = int(0.4 * ys.max())
+        narrow = int(np.argmin(np.where(width[:top] > 0, width[:top], 1 << 30)))
+        # the wrist: the ulnar head's bump below the forearm's narrowest row
+        wr = narrow + int(np.argmax(width[narrow:top] > 1.04 * width[narrow]))
+        tip = ys.max()
+        # the photo's thumb (in front of the palm, the nail to the camera) doesn't match the mesh's (in the palm's
+        # plane): cut off where it is a separate silhouette run (palmar = the image left), and above that, the
+        # pixels palmar of the gap between the thumb and the hand up to 0.1 hand lengths
+        split = []
+        for y in range(wr, tip):
+            rr = silhouette_runs(msk[y])
+            if len(rr) >= 2:
+                split.append((y, rr[0][1], rr[1][0]))
+            elif split:               # the first block only (lower down the fingertips part)
+                break
+        for y, end, _ in split:
+            msk[y, :end] = False
+        if split:
+            y0, end, start = split[0]
+            for y in range(max(y0 - int(0.1 * (tip - wr)), 0), y0):
+                msk[y, :(end + start) // 2] = False
+        hv = (m["hand"] > 0.5) & (m["P"][:, 0] > 0)
+        tip_cm = float(((m["P"][hv] - wrist) @ Lw).max())
+        cpp = tip_cm / (tip - wr)
+        row_w = np.nonzero(msk[wr])[0]
+        cxp = (row_w.min() + row_w.max()) / 2
+        av = (m["arm"] > 0.5) & (m["hand"] < 0.5) & (m["P"][:, 0] > 0)
+        near = av & (np.abs((m["P"] - wrist) @ Lw) < 2.0)
+        tc = float(np.mean((m["P"][near] - wrist) @ T)) if near.any() else 0.0
+        f = lambda P: (cxp + ((P - wrist) @ T - tc) / cpp, wr + (P - wrist) @ Lw / cpp)
+        v = View("hand_side", None, f, -W, None, -1, CLOSEUP_WEIGHT)
+        v.img = np.zeros((Hp, Wp, 3))
+        no_th = m["thumb"][m["tris"]].mean(1) < 0.5
+        sil = np.isfinite(v.build_zbuffer(m, arm_tris[no_th[arm_sel]], store=False))
+        img, wm = align_to(img, msk, sil, loose=True)
+        v.img = srgb_to_lin(img)
+        v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4)
+        v.hand_only = v.no_thumb = True
+        v.build_zbuffer(m, hand_tris[no_th[hand_sel]])
+        out.append(v)
+        if DEBUG_ALIGN:
+            iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_side.png"),
+                        iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
     return out
 
 
@@ -1178,7 +1243,7 @@ def build(sex):
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
-        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"]) for v in views]
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
@@ -1254,6 +1319,21 @@ def build(sex):
             best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
     gains["hand_palm"] = best[2] if best else gains["hand_back"]
     print(f"   colour match hand_palm -> {best[1] if best else 'hand_back'}: {best[0] if best else 0} texels", flush=True)
+    # the thumb side: to whichever photo shares most of its skin (the back of the hand, the palm, the full-body shots)
+    if "hand_side" in idx:
+        best = None
+        for b in ("hand_back", "hand_palm", "front", "side", "back"):
+            ca, cb = [], []
+            for name in SETS:
+                sel, samples = texels[name][:2]
+                (xa, wa, _), (xb, wb, _) = samples[idx["hand_side"]], samples[idx[b]]
+                both = (wa > 0.2 * CLOSEUP_WEIGHT) & (wb > 0.05 * views[idx[b]].weight)
+                ca.append(xa[both]); cb.append(xb[both])
+            ca, cb = np.concatenate(ca), np.concatenate(cb)
+            if len(ca) > 200 and (best is None or len(ca) > best[0]):
+                best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
+        gains["hand_side"] = best[2] if best else gains["hand_back"]
+        print(f"   colour match hand_side -> {best[1] if best else 'hand_back'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
