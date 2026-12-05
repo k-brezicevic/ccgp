@@ -78,7 +78,8 @@ def measure(sex, verbose=False):
         if p[0] < 0.55:
             wmin = min(wmin, w)
         keep.append(p)
-    res = dict(L=float(L), W=float(W), side=side, plan=sorted(keep))
+    res = dict(L=float(L), W=float(W), side=side, plan=sorted(keep),
+               reg=dict(s=float(s), ch=int(ch), sole=sole, y_heel=float(y1p)))   # close-up px <-> body y, z (cm)
     if verbose:
         print("foot close-ups %s: side scale %.4f cm/px (length %.1f cm), top scale %.4f cm/px (ball width %.1f cm), "
               "plan t %.2f..1, ball at t %.2f" % (sex, s, L, st, W, res["plan"][0][0],

@@ -186,7 +186,8 @@ side of the torso and the outer thigh, which the hanging arm hides in the side p
 camera, so the rows of the shoulder are left out), the bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
-differently from the mesh's). Where a `<view>_skin.png`
+differently from the mesh's) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
+the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes). Where a `<view>_skin.png`
 re-shoot in skin-coloured underwear without straps exists (also `head_side_bald_skin.png`), it is used instead, warped
 onto the original photo's silhouette, which the mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes
 `work/renders/<sex>_align_<view>.png`. Background, grey / white underwear and hair are masked out, and so is the

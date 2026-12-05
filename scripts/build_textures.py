@@ -12,8 +12,9 @@ Every texel of the Head and Body sets gets its 3D point and normal on <sex>_base
 the photos that see it: front, side and back full-body shots, the side re-shoot in a T pose (side_skin_t.png: the
 flank, the side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm,
 pointing at the camera, masks the shoulder's rows; arm texels do not use it), the bald head close-ups (front and
-side) and the hand close-ups (back of the hand; the palm, warped onto the mesh hand's outline, also for the inner
-forearm); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
+side), the hand close-ups (back of the hand; the palm, warped onto the mesh hand's outline, also for the inner
+forearm; the thumb side) and the foot side close-up (warped onto the mesh foot's outline; the outer side, and flipped
+for the inner side except the toes); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
 silhouette (head_side_bald_skin.png too). The
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
@@ -24,7 +25,7 @@ photos are registered to the model exactly as in render_compare.py (orthographic
 The side photos show one side of the body; the other side uses them mirrored (so do the hand close-ups: the left
 hand). Before blending, each photo's colour is matched to the front photo (median ratio where they overlap). The back
 photo also colours the back of the neck, up to just below the hairline (the hair shell's lower edge). Texels no
-photo sees (inner legs and upper arms, armpits, soles, the back of the skull) get the colour diffused over the mesh
+photo sees (inner legs and upper arms, armpits, soles, the toes' inner side, the back of the skull) get the colour diffused over the mesh
 from the seen skin around them (continuous across UV seams), the photos fading into it over EDGE_SOFT cm, plus skin
 detail mirrored in from the nearest well-seen skin of the same UV island (fill_detail); pull-push pads the islands for
 mipmapping.
@@ -122,6 +123,10 @@ def load_mesh(sex):
     hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
     thumb_g = {i for i, n in enumerate(names) if n.startswith(("thumb_02", "thumb_03"))}   # the free thumb
     thumb = np.array([sum(g.weight for g in v.groups if g.group in thumb_g) for v in me.vertices])
+    ball_g = {i for i, n in enumerate(names) if n.startswith("ball_")}                     # the toes
+    foot_g = ball_g | {i for i, n in enumerate(names) if n.startswith("foot_")}
+    foot = np.array([sum(g.weight for g in v.groups if g.group in foot_g) for v in me.vertices])
+    ball = np.array([sum(g.weight for g in v.groups if g.group in ball_g) for v in me.vertices])
     if not arm_g:
         print("WARNING: no arm vertex groups (run the rig step first): no arm occlusion mask", flush=True)
     att = me.attributes.get("nostril")
@@ -134,7 +139,7 @@ def load_mesh(sex):
     hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
     hv = hv[P[hv, 1] > 0] if len(hv) else hv
     nape = float(P[hv, 2].min()) if len(hv) else None
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, nostril=nostril, nape=nape)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, foot=foot, ball=ball, nostril=nostril, nape=nape)
 
 
 def rasterize_uv(m, set_index, res):
@@ -189,6 +194,8 @@ def texel_points(m, tri_id, bary):
     arm = (m["arm"][vi] * b).sum(1) > 0.5
     m["_hand_t"] = (m["hand"][vi] * b).sum(1)              # per texel of the last rasterized set
     m["_thumb_t"] = (m["thumb"][vi] * b).sum(1)
+    m["_foot_t"] = (m["foot"][vi] * b).sum(1)
+    m["_ball_t"] = (m["ball"][vi] * b).sum(1)
     m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)
     return sel, P, N, arm
 
@@ -208,6 +215,8 @@ class View:
         self.arm_only = False         # only arm texels (the palm close-up: the hand and the inner forearm)
         self.no_thumb = False         # thumb texels take nothing (hand_side: the photo's thumb is posed differently:
                                       # in front of the palm, the nail to the camera)
+        self.foot_only = False        # only foot texels (the foot close-ups)
+        self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
 
     def mirrored(self, P, N):
         """the side photos: texels on the unseen side use the mirror image of their point"""
@@ -295,7 +304,7 @@ class View:
             self.zbuf = z
         return z
 
-    def sample(self, P, N, tol, arm=None, hand=None, thumb=None):
+    def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None):
         """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
         P, N = self.mirrored(P, N)
         col, row = self.to_px(P)
@@ -316,6 +325,10 @@ class View:
             wgt = wgt * (np.clip((hand - 0.3) / 0.4, 0, 1) if hand is not None else 0.0)
         if self.no_thumb and thumb is not None:
             wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
+        if self.foot_only:
+            wgt = wgt * (np.clip((foot - 0.3) / 0.4, 0, 1) if foot is not None else 0.0)
+        if self.no_toes and ball is not None:
+            wgt = wgt * np.clip((0.6 - ball) / 0.4, 0, 1)
         zf = np.ones(len(P))
         if self.zlim:                 # (z0, z1): fade in from z0 to z1; z0 > z1: fade out
             z0, z1 = self.zlim
@@ -497,6 +510,48 @@ def views_for(sex, z_neck, nape=None):
         d, mirror = (-1, 0, 0), -1
     out.append(View("head_side", srgb_to_lin(img), f, d, skin_valid(img, msk, 12, 8), mirror, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
+    return out
+
+
+def foot_views(sex, m):
+    """the foot side close-up (foot_side.png: the outer side of the right foot, heel on the image left, sole at the
+    bottom), registered as foot_measure.py scales it (its length 1 cm above the sole = the side photo's), then warped
+    onto the mesh foot's outline in that view. foot_side: the outer side (camera at -X; the left foot mirrored);
+    foot_side_in: the same photo flipped for the inner side (camera at +X, the right leg alone in the z-buffer), not
+    on the toes (the photo's row of toes, little toe in front, is not what the big toe's side looks like). Only foot
+    texels take from them"""
+    import foot_measure as FM
+    p = os.path.join(C.REF, sex, "foot_side.png")
+    if not os.path.exists(p) or not os.path.exists(os.path.join(C.MASKS, f"{sex}_foot_side.png")):
+        return []
+    reg = FM.measure(sex)["reg"]
+    s, ch, sole, y1 = reg["s"], reg["ch"], reg["sole"], reg["y_heel"]
+    img0 = iu.load_rgb(p)
+    msk0 = C.load_mask(sex, "foot_side")
+    Hp, Wp = msk0.shape
+    sel = (m["mat"] < len(SETS)) & (m["P"][m["tris"]][:, :, 0].max(1) < 0)      # the right leg
+    leg_tris = m["tris"][sel]
+    out = []
+    for name, d, flip in (("foot_side", (1, 0, 0), False), ("foot_side_in", (-1, 0, 0), True)):
+        if flip:
+            f = lambda P: ((Wp - 1) - (ch + (y1 - P[:, 1]) / s), sole - P[:, 2] / s)
+            img, msk = img0[:, ::-1].copy(), msk0[:, ::-1].copy()
+        else:
+            f = lambda P: (ch + (y1 - P[:, 1]) / s, sole - P[:, 2] / s)
+            img, msk = img0, msk0
+        v = View(name, None, f, d, None, 1, CLOSEUP_WEIGHT)
+        v.img = np.zeros((Hp, Wp, 3))
+        sil = np.isfinite(v.build_zbuffer(m, leg_tris, store=False))
+        img, wm = align_to(img, msk, sil, loose=True)
+        v.img = srgb_to_lin(img)
+        v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4, dark=0.6)   # not the contact shadow along the sole
+        v.foot_only = True
+        v.no_toes = flip
+        v.build_zbuffer(m, leg_tris)
+        out.append(v)
+        if DEBUG_ALIGN:
+            iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_{name}.png"),
+                        iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
     return out
 
 
@@ -1227,6 +1282,7 @@ def build(sex):
     print(f"   neck seam z {z_neck:.1f} cm, nape hairline z {m['nape'] or 0:.1f} cm", flush=True)
     n_main = len(views)
     views += hand_views(sex, m)
+    views += foot_views(sex, m)
     skin_tris = m["mat"] < len(SETS)                              # the skin (not the eyeballs, brow cards)
     no_arm_tris = skin_tris & ~(m["arm"][m["tris"]].mean(1) > 0.5)
     for v in views[:n_main]:
@@ -1243,7 +1299,8 @@ def build(sex):
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
-        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"]) for v in views]
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"],
+                            foot=m["_foot_t"], ball=m["_ball_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
@@ -1334,6 +1391,22 @@ def build(sex):
                 best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
         gains["hand_side"] = best[2] if best else gains["hand_back"]
         print(f"   colour match hand_side -> {best[1] if best else 'hand_back'}: {best[0] if best else 0} texels", flush=True)
+    # the foot close-up: to the full-body side photo (which sees the outer side too); the inner side, same photo
+    if "foot_side" in idx:
+        best = None
+        for b in ("side", "front", "back"):
+            ca, cb = [], []
+            for name in SETS:
+                sel, samples = texels[name][:2]
+                (xa, wa, _), (xb, wb, _) = samples[idx["foot_side"]], samples[idx[b]]
+                both = (wa > 0.3 * CLOSEUP_WEIGHT) & (wb > 0.3)
+                ca.append(xa[both]); cb.append(xb[both])
+            ca, cb = np.concatenate(ca), np.concatenate(cb)
+            if len(ca) > 200 and (best is None or len(ca) > best[0]):
+                best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
+        gains["foot_side"] = best[2] if best else gains["side"]
+        gains["foot_side_in"] = gains["foot_side"]
+        print(f"   colour match foot_side -> {best[1] if best else 'side'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
