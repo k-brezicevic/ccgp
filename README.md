@@ -59,7 +59,9 @@ the normals by the hair's thickness: the median gap between the side close-ups' 
 (male 2.9 mm, female 4.6 mm; the front pair's bald edit is less reliable). The lift tapers to 0.3 mm at the hairline
 and over the shell's outer two rings. One UV island (angle-based unwrap, the same in all three files). Each shell
 vertex takes the weights of the skin vertex under it, and in `base_shared` `Body_Sex` moves it with that vertex to the
-female shell (where only one sex has hair, the other's texture is transparent).
+female shell (where only one sex has hair, the other's texture is transparent). Under the shell, the skin texture's
+scalp is tinted toward the hair's colour (the roots; up to 80%, by the hair coverage softened over 0.8 cm), so no pale
+bald skin shows at the hairline or under the shell's edge.
 
 Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix
 rim, and out to the head at the front, above the lobe) is subdivided twice, flat (1,240 new vertices), and given relief

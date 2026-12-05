@@ -34,7 +34,7 @@ mipmapping.
 Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair|Mouth>_BaseColor.png (sRGB; Eye: procedural, colours from
 the close-up; Mouth: procedural (mouth bag, teeth and gums, tongue); Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
 lashes with alpha, the brow hair colour darkened; Hair: the scalp hair shell, colour and hairline (alpha) projected
-from the close-ups with hair, hair.py).
+from the close-ups with hair, hair.py; under it the Head texture's scalp is tinted toward the hair colour, scalp_tint).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
@@ -1201,6 +1201,10 @@ def lash_texture(sex, hair):
 
 
 HAIR_RES = 1024
+SCALP_TINT = 0.8          # the scalp under the hair: at most this much of the hair (root) colour
+SCALP_DARK = 0.85         # x the hair colour (the roots are in the hair's shadow)
+SCALP_SOFT = 0.8          # cm: the coverage blurred over this (the tint fades out just past the hairline)
+SCALP_COV = (0.1, 0.6)    # blurred coverage: tint from 0 to full
 HAIR_SLOT = 5
 HAIR_SOLID = 0.6          # hair colour from photo pixels with at least this coverage (the rest filled)
 HAIR_BLUR = 0.6           # cm: the photo colour is kept at this scale only (the back is seen edge-on, smeared)
@@ -1241,6 +1245,35 @@ def hair_strands(sex, sel, crown, px_cm):
     cover = 1 - np.exp(-1.5 * acc)
     d = np.where(acc > 1e-6, bsum / np.maximum(acc, 1e-6), 1.0) * cover + 0.45 * (1 - cover)
     return d / d[sel].mean()
+
+
+def scalp_tint(sex, m, sel, t, bary, out, gains):
+    """the scalp under the hair shell (Head texels): the bald close-ups' pale skin, which shows at the shell's
+    hairline and through its edge, made the colour of short hair's roots: blended toward the hair colour x
+    SCALP_DARK by the hair coverage (hair.py), blurred over SCALP_SOFT cm so it fades out just past the hairline
+    (fine stubble), at most SCALP_TINT"""
+    cls, _ = HR.closeups(sex)
+    vi = m["tris"][t]
+    P = (m["P"][vi] * bary[:, :, None]).sum(1)
+    N = (m["N"][vi] * bary[:, :, None]).sum(1)
+    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
+    cov = HR.coverage(cls, P, N)
+    col, w = HR.colour(cls, P, N, np.array(gains["head_side"]))
+    good = (w > 0.3) & (cov > HAIR_SOLID)
+    if good.sum() < 100:
+        return out
+    hair = np.median(col[good], 0) * SCALP_DARK
+    img = np.zeros((RES, RES))
+    img[sel] = cov
+    ins = sel.astype(np.float64)
+    r = max(1, int(round(SCALP_SOFT * texel_density(m, SETS.index("Head"), RES) / 2)))
+    for _ in range(2):
+        img = iu.box_blur(img * ins, r) / np.maximum(iu.box_blur(ins, r), 1e-6)
+    a = SCALP_TINT * np.clip((img - SCALP_COV[0]) / (SCALP_COV[1] - SCALP_COV[0]), 0, 1)
+    a = a[..., None] * sel[..., None]
+    print(f"   Head: scalp tinted toward the hair colour {np.round(hair, 3)} on {(a[..., 0] > 0.05).sum()} texels",
+          flush=True)
+    return out * (1 - a) + hair * a
 
 
 def hair_texture(sex, m, gains):
@@ -1532,6 +1565,8 @@ def build(sex):
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
             print(f"   {name}: skin detail on {n_det} filled texels", flush=True)
+        if name == "Head":
+            out = scalp_tint(sex, m, sel, t, bary, out, gains)
         frac_seen, frac_fill, w_t = seen_frac[name]
         if DEBUG_SEEN:                    # photo coverage: grey = weight from the photos, red = fill only
             dbg = np.zeros((RES, RES, 3))
