@@ -20,21 +20,24 @@ DEFINE_LOG_CATEGORY_STATIC(LogCCGPCharacter, Log, All);
 
 namespace
 {
-const FName VarName(TEXT("BodySex"));
-const FName MorphName(TEXT("Body_Sex"));
-
-/** the blueprint's CCGP variables; DataIndex: the skin material's Custom Primitive Data slot (M_CCGP_Skin) */
+/** the blueprint's CCGP variables; Morph: the morph target it sets (or none); DataIndex: the skin material's Custom
+ *  Primitive Data slot (M_CCGP_Skin; -1: none) */
 struct FVarSpec
 {
 	FName Name;
 	float Min, Max, Default;
+	const TCHAR* Morph;
 	int32 DataIndex;
 	const TCHAR* Tooltip;
 };
 TArray<FVarSpec> Vars = {
-	{TEXT("BodySex"), 0.f, 1.f, 1.f, 0, TEXT("Body_Sex morph target: 0 male, 1 female (the joints and the skin textures follow)")},
-	{TEXT("Melanin"), -1.f, 4.f, 0.f, 1, TEXT("Skin pigment: + darker / browner (1 tan, 2 brown, 4 dark brown), - lighter; 0 = as photographed")},
-	{TEXT("Haemoglobin"), -0.5f, 0.5f, 0.f, 2, TEXT("Blood in the skin: + redder, - paler; 0 = as photographed")},
+	{TEXT("BodySex"), 0.f, 1.f, 1.f, TEXT("Body_Sex"), 0, TEXT("Body_Sex morph target: 0 male, 1 female (the joints and the skin textures follow)")},
+	{TEXT("BodyHeight"), -1.f, 1.f, 0.f, TEXT("Body_Height"), -1, TEXT("Body_Height morph target: -1 shorter, +1 taller (about 8%; the joints follow)")},
+	{TEXT("BodyHeavy"), 0.f, 1.f, 0.f, TEXT("Body_Heavy"), -1, TEXT("Body_Heavy morph target: more body fat")},
+	{TEXT("BodyThin"), 0.f, 1.f, 0.f, TEXT("Body_Thin"), -1, TEXT("Body_Thin morph target: less body fat")},
+	{TEXT("BodyMuscle"), 0.f, 1.f, 0.f, TEXT("Body_Muscle"), -1, TEXT("Body_Muscle morph target: larger muscles")},
+	{TEXT("Melanin"), -1.f, 4.f, 0.f, nullptr, 1, TEXT("Skin pigment: + darker / browner (1 tan, 2 brown, 4 dark brown), - lighter; 0 = as photographed")},
+	{TEXT("Haemoglobin"), -0.5f, 0.5f, 0.f, nullptr, 2, TEXT("Blood in the skin: + redder, - paler; 0 = as photographed")},
 };
 
 bool IsOurVar(FName Name)
@@ -143,16 +146,28 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 	return bOk;
 }
 
-/** after Start: Mesh -> Set Morph Target(Body_Sex, BodySex) -> Set Custom Primitive Data Float(i, <var i>) ... */
+/** after Start: Mesh -> Set Morph Target(<morph>, <var>) for each morph variable -> Set Custom Primitive Data Float(i,
+ *  <var i>) for each material variable */
 bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData)
 {
 	UEdGraphPin* Then = Start->FindPin(UEdGraphSchema_K2::PN_Then);
-	int32 X = Start->NodePosX + 300;
-	bool bOk = InsertCall(Graph, Then, SetMorph, TEXT("MorphTargetName"), MorphName.ToString(), VarName, X, Start->NodePosY);
+	int32 X = Start->NodePosX - 300;
+	bool bOk = true;
 	for (const FVarSpec& V : Vars)
 	{
-		X += 600;
-		bOk &= InsertCall(Graph, Then, SetData, TEXT("DataIndex"), FString::FromInt(V.DataIndex), V.Name, X, Start->NodePosY);
+		if (V.Morph)
+		{
+			X += 600;
+			bOk &= InsertCall(Graph, Then, SetMorph, TEXT("MorphTargetName"), V.Morph, V.Name, X, Start->NodePosY);
+		}
+	}
+	for (const FVarSpec& V : Vars)
+	{
+		if (V.DataIndex >= 0)
+		{
+			X += 600;
+			bOk &= InsertCall(Graph, Then, SetData, TEXT("DataIndex"), FString::FromInt(V.DataIndex), V.Name, X, Start->NodePosY);
+		}
 	}
 	return bOk;
 }
@@ -174,7 +189,6 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		FParse::Value(*Params, *(V.Name.ToString() + TEXT("=")), V.Default);
 	}
-	const float BodySex = Vars[0].Default;
 	const FString Name = FPackageName::GetShortName(Path);
 	UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *FString::Printf(TEXT("%s.%s"), *Path, *Name));
 	USkeletalMesh* Base = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/CCGP/SKM_CCGP_Base.SKM_CCGP_Base"));
@@ -197,7 +211,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		UE_LOG(LogCCGPCharacter, Display, TEXT("Mesh set to SKM_CCGP_Base"));
 	}
 
-	// BodySex, Melanin, Haemoglobin variables (instance editable)
+	// BodySex, BodyHeight, BodyHeavy, BodyThin, BodyMuscle, Melanin, Haemoglobin variables (instance editable)
 	for (const FVarSpec& V : Vars)
 	{
 		if (FBlueprintEditorUtils::FindNewVariableIndex(BP, V.Name) == INDEX_NONE)
@@ -223,8 +237,8 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	}
 
 	// Construction Script (editor preview) and Event BeginPlay (in game; the engine flags Set Morph Target as
-	// unsafe during construction): Mesh -> Set Morph Target(Body_Sex, BodySex) -> Set Custom Primitive Data Float
-	// (0 BodySex, 1 Melanin, 2 Haemoglobin: read by M_CCGP_Skin)
+	// unsafe during construction): Mesh -> Set Morph Target(Body_Sex, BodySex), (Body_Height, BodyHeight), ... -> Set
+	// Custom Primitive Data Float (0 BodySex, 1 Melanin, 2 Haemoglobin: read by M_CCGP_Skin)
 	UFunction* SetMorph = USkeletalMeshComponent::StaticClass()->FindFunctionByName(TEXT("SetMorphTarget"));
 	UFunction* SetData = UPrimitiveComponent::StaticClass()->FindFunctionByName(TEXT("SetCustomPrimitiveDataFloat"));
 	UEdGraph* Construction = FBlueprintEditorUtils::FindUserConstructionScript(BP);
@@ -278,7 +292,12 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		NewCDO->GetMesh()->SetSkeletalMeshAsset(Base);
 	}
 	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages({BP->GetPackage()}, false);
-	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target(%s, BodySex = %.2f), Custom Primitive Data 0-2 (BodySex, Melanin = %.2f, Haemoglobin = %.2f) %s"),
-		*Path, *MorphName.ToString(), BodySex, Vars[1].Default, Vars[2].Default, bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
+	TArray<FString> Parts;
+	for (const FVarSpec& V : Vars)
+	{
+		Parts.Add(FString::Printf(TEXT("%s = %.2f"), *V.Name.ToString(), V.Default));
+	}
+	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin); %s %s"),
+		*Path, *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
 	return bSaved ? 0 : 1;
 }

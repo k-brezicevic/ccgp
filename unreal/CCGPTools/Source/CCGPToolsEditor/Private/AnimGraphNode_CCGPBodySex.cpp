@@ -6,12 +6,13 @@
 
 FText UAnimGraphNode_CCGPBodySex::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	return LOCTEXT("BodySexTitle", "CCGP Body Sex");
+	return FText::Format(LOCTEXT("BodyJointsTitle", "CCGP Body Joints ({0})"), FText::FromName(Node.MorphTarget));
 }
 
 FText UAnimGraphNode_CCGPBodySex::GetTooltipText() const
 {
-	return LOCTEXT("BodySexTooltip", "Moves the joints with the Body_Sex morph target (male -> female joint positions)");
+	return LOCTEXT("BodyJointsTooltip", "Moves the joints with a body morph target (Body_Sex: male -> female joint positions; "
+		"Body_Height: the longer / shorter bones), value x offset per bone");
 }
 
 FString UAnimGraphNode_CCGPBodySex::GetNodeCategory() const

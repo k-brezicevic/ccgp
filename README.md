@@ -9,7 +9,7 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 |---|---|---|
 | `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
 | `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
-| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female) and the male expression morph targets |
+| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -160,7 +160,7 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
   linear skinning, as in UE:
   - Bending, arching, twisting, side-bending, the head poses, the splits, the arm raised behind and the kick come
     out clean.
-  - With the arms raised and the collarbone lifted (as animations do), only 0�4 face pairs cross, at the armpit. The
+  - With the arms raised and the collarbone lifted (as animations do), only 0–4 face pairs cross, at the armpit. The
     small armpit fold that remains is in the mesh itself, at rest.
   - The other crossings are skin touching skin, which LBS doesn't resolve. That covers arms crossed in front, the
     elbow fully bent, the squat (the test pose also brings the knees together), and the fist (the test curls every
@@ -171,8 +171,8 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
     - Wider weight smoothing bleeds into the neck.
     Pose-driven corrective shapes would have to be sculpted.
 - `base_shared` carries the male skeleton, and the joints follow `Body_Sex` to the female positions (up to about
-  11 cm, rotations stay the male's). In Blender the slider drives the bones; in UE the `CCGP Body Sex` anim node
-  (`unreal/CCGPTools`, below) does. The `Body_Sex` morph target is joint-compensated: the
+  11 cm, rotations stay the male's). In Blender the slider drives the bones; in UE the `CCGP Body Joints` anim node
+  (`unreal/CCGPTools`, below) does. `Body_Height` moves the joints the same way. The `Body_Sex` morph target is joint-compensated: the
   female shape minus what the moved joints already do, so morph + moved joints give exactly the male-to-female
   blend at every value. The morph alone, without the joint offsets, does not give the female shape.
 - The knees keep the Mannequin's slight forward bend (5 degrees) in the rest pose: UE's leg IK takes the bend
@@ -216,21 +216,26 @@ skull, soles) are smooth fill without detail, and Melanin also darkens the lips 
 with the age / feature phase).
 
 In UE5: import the FBX as a Skeletal Mesh, Skeleton = `SK_Mannequin`, and the Mannequin's animations play on it
-(tick Import Morph Targets for the expressions and `base_shared`'s `Body_Sex`).
+(tick Import Morph Targets for the expressions and `base_shared`'s body parameters).
 
-`Body_Sex` in UE (`base_shared` only): the `unreal/CCGPTools` plugin has the `CCGP Body Sex` anim node (adds
-weight x joint offset to each bone's local translation, weight = the mesh's `Body_Sex` morph target value) and a
-setup commandlet. With the editor closed:
+`Body_Sex` and `Body_Height` in UE (`base_shared` only): the `unreal/CCGPTools` plugin has the `CCGP Body Joints`
+anim node (adds weight x joint offset to each bone's local translation, weight = the mesh's value for one morph
+target; one node per morph target) and a setup commandlet. With the editor closed:
 
 ```
 "<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" <project>.uproject -run=CCGPSetup [-Output=<folder with the FBX files>]
 ```
 
 It imports `base_shared.fbx` -> `/Game/CCGP/SKM_CCGP_Base` (with the morph target) and `female_base.fbx` ->
-`SKM_CCGP_Female` (existing assets are replaced in place; material slots the FBX no longer has are removed), computes the joint offsets from the two reference
-skeletons, builds `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Sex -> CCGP Face Guard -> Output Pose)
-and sets it as the Post Process Anim Blueprint of both meshes. Then Set Morph Target `Body_Sex` on the mesh component
-moves the mesh and the joints together, with any animation blueprint. See `unreal/README.md` for installing the plugin.
+`SKM_CCGP_Female` (existing assets are replaced in place; material slots the FBX no longer has are removed), computes the `Body_Sex` joint offsets from the two reference
+skeletons, reads the `Body_Height` ones from `output/ccgp_joint_offsets.json` (written by `build_params.py`; its
+rest joints are checked against the imported skeleton, which also settles the axis convention), builds
+`/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Joints (Body_Sex) -> CCGP Body Joints (Body_Height) -> CCGP
+Face Guard -> Output Pose) and sets it as the Post Process Anim Blueprint of both meshes. Then Set Morph Target
+`Body_Sex` / `Body_Height` on the mesh component moves the mesh and the joints together, with any animation
+blueprint (`Body_Height` takes -1..1). `-BodyTest` logs the joints of `SKM_CCGP_Base` for a few body settings:
+with `Body_Height` ±1 the pelvis moves ±10.1 cm and the head ±14.6 cm, as in Blender, and the IK bones follow the
+hands and feet. See `unreal/README.md` for installing the plugin.
 
 It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Lash|Hair>_BaseColor`) and builds the skin material
 `M_CCGP_Skin` (Subsurface Profile shading, the same skin-tone formula as in Blender): `MI_CCGP_Head` / `MI_CCGP_Body`
@@ -244,7 +249,8 @@ brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity 
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
 `MI_CCGP_Female_Hair`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
 `MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
-`Body_Sex`, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and `CCGP_tongueLift`).
+`Body_Sex`, the body parameters, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and
+`CCGP_tongueLift`).
 
 LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 0, rebuilt on every run):
 
@@ -255,7 +261,7 @@ LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 
 | 2 | 7,950 | 0.25 | mouth interior and lashes hidden |
 | 3 | 3,970 | 0.125 | mouth interior and lashes hidden |
 
-All morph targets (`Body_Sex` and the expressions) are carried over to every LOD; the imported normals and up to 8
+All morph targets (the body parameters and the expressions) are carried over to every LOD; the imported normals and up to 8
 bone influences are kept; vertices are welded only within 0.01 mm (the default 1 mm would close the lips' 0.2 mm gap
 for good). From LOD 2 the reduced cheeks cut further inwards than the mouth interior's 1.5 mm clearance, so it would
 show through the skin: its section is hidden there (an open mouth is a few pixels at that size, showing what is
@@ -282,11 +288,14 @@ after the guard, and writes LOD 0 with the final weights as OBJ. Checked in Blen
 crosses itself on 79 (male) / 82 (female) of the 463 frames without the guard and on none with it, except two
 female frames a quarter of the way into and out of the blink (4 faces at the lids).
 
-`-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-Melanin=0]
-[-Haemoglobin=0]` sets up a character blueprint for it: Mesh = `SKM_CCGP_Base`, instance-editable `BodySex` (0-1),
-`Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5) variables (category CCGP), and Mesh -> Set Morph Target (`Body_Sex`,
-`BodySex`) -> Set Custom Primitive Data Float (0 `BodySex`, 1 `Melanin`, 2 `Haemoglobin`) in the Construction Script
-(editor preview) and on BeginPlay (game).
+`-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-BodyHeight=0]
+[-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0]` sets up a character blueprint for it:
+- Mesh = `SKM_CCGP_Base`.
+- Instance-editable variables (category CCGP): `BodySex` (0–1), `BodyHeight` (-1..1), `BodyHeavy`, `BodyThin` and
+  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5).
+- In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
+  `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> Set Custom Primitive Data Float (0 `BodySex`,
+  1 `Melanin`, 2 `Haemoglobin`).
 
 ## Pipeline
 
@@ -300,7 +309,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> skin -> renders
 ```
 
 | script | what it does |
@@ -325,7 +334,8 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
 | `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
-| `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order, and `CCGP_tongueLift` for the UE face guard (after the mouth, before the textures) |
+| `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order, and `CCGP_tongueLift` for the UE face guard (after the mouth, before the parameters) |
+| `build_params.py` | body parameters on `base_shared`: `Body_Height` (joints and joint-compensated morph, `output/ccgp_joint_offsets.json` for UE), `Body_Heavy`, `Body_Thin`, `Body_Muscle` (after the expressions, before the textures; `PARAMS_PREVIEW=<name>`: renders only, `PARAMS_FOCUS=<z>,<size>` for close-ups) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
@@ -340,7 +350,30 @@ nostril/eye/mouth proportions in `face_build.py`.
 ## Parameters (Blender extension)
 
 `output/base_shared.blend` / `.fbx` holds the male mesh with the character parameters as shape keys (morph targets
-in UE5). Currently one: `Body_Sex` (0 = male, 1 = female). The expression morph targets (above) are shape keys too.
+in UE5). The expression morph targets (above) are shape keys too.
+
+| shape key | range | what it does |
+|---|---|---|
+| `Body_Sex` | 0..1 | male to female: body, face and hands; the joints move with it |
+| `Body_Height` | -1..1 | about -8% / +8% stature (male 163–192 cm, female 150–180 cm). Legs lengthen most, then the arms, spine and neck; hands and feet change a little, the head not at all. The joints move with it and the feet stay on the ground |
+| `Body_Heavy` | 0..1 | more body fat, up to 4.4 cm: belly and waist most, then hips, buttocks, thighs, chest, upper arms, neck and under the chin |
+| `Body_Thin` | 0..1 | less body fat in the same places: 40% of `Body_Heavy`, at most 2 cm |
+| `Body_Muscle` | 0..1 | larger muscles, up to 2.7 cm: shoulders, chest, back, arms, buttocks, thighs, calves; the waist a little narrower |
+
+`scripts/build_params.py` makes them procedurally on the male mesh; there are no photos of other builds or heights.
+- `Body_Height` scales each bone's segment (legs 12%, arms 9%, spine 7%, neck 6%, pelvis 5%, hands and feet 3–4%)
+  and skins the mesh with those bones. The morph target is that shape minus what the moved joints already do, like
+  `Body_Sex`'s.
+- The fat and muscle keys push the skin along its normal, by an amount per bone (from the skin weights) and facing
+  (e.g. the belly's front). The joints don't move for them.
+  - Each push is limited to 40% of the free space in front of the skin, measured in the male and in the female shape.
+  - Where the skin still crosses itself, the push is damped. That is checked for each key alone, for heavy +
+    muscle and thin + muscle, at both heights and for both sexes, until nothing new crosses.
+- The face is left alone: nothing from 2.5 cm below the mouth up. A heavier face (cheeks, jowls) would need its own
+  shapes.
+- The keys are computed on the male; with `Body_Sex` they act on the female the same way (the same fat
+  distribution).
+- `male_base` and `female_base` don't have the body parameters.
 
 `params/ccgp_params.json` lists the parameters: group, label, range, default and end labels. The **CCGP Character**
 extension (`blender_ext/ccgp_character/`) shows them as grouped sliders in the 3D view sidebar (N panel, "CCGP" tab),

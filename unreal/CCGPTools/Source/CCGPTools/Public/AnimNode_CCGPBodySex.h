@@ -4,7 +4,7 @@
 #include "Animation/AnimNodeBase.h"
 #include "AnimNode_CCGPBodySex.generated.h"
 
-/** Local (parent-space) translation added to a bone at Body_Sex = 1 */
+/** Local (parent-space) translation added to a bone at morph target value 1 */
 USTRUCT(BlueprintType)
 struct CCGPTOOLS_API FCCGPBoneOffset
 {
@@ -18,9 +18,10 @@ struct CCGPTOOLS_API FCCGPBoneOffset
 };
 
 /**
- * Moves the joints with the Body_Sex morph target: adds weight x offset to each listed bone's local translation,
- * weight = the mesh component's morph target value (Set Morph Target). The offsets take the male joints of
- * SKM_CCGP_Base to the female joints (rotations stay); the morph target is joint-compensated to match.
+ * Moves the joints with a body morph target: adds weight x offset to each listed bone's local translation,
+ * weight = the mesh component's morph target value (Set Morph Target; may be negative). Body_Sex: the offsets take the
+ * male joints of SKM_CCGP_Base to the female joints; Body_Height: the joints of the longer bones (rotations stay).
+ * The morph targets are joint-compensated to match. Shown as "CCGP Body Joints (<morph target>)"; one node per morph.
  * Meant for the skeletal mesh's Post Process Anim Blueprint (Input Pose -> this -> Output Pose).
  */
 USTRUCT(BlueprintInternalUseOnly)
@@ -35,7 +36,8 @@ struct CCGPTOOLS_API FAnimNode_CCGPBodySex : public FAnimNode_Base
 	UPROPERTY(EditAnywhere, Category = Settings)
 	FName MorphTarget = TEXT("Body_Sex");
 
-	/** filled by the CCGPSetup commandlet from the base and female reference skeletons */
+	/** filled by the CCGPSetup commandlet (Body_Sex: from the base and female reference skeletons; others: from
+	 *  output/ccgp_joint_offsets.json) */
 	UPROPERTY(EditAnywhere, Category = Settings)
 	TArray<FCCGPBoneOffset> Offsets;
 

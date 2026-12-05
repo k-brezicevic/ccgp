@@ -1,8 +1,9 @@
 # CCGPTools (UE 5.8 plugin)
 
-- `CCGPTools` (runtime): `FAnimNode_CCGPBodySex`, the **CCGP Body Sex** anim node. It adds weight x offset to the
-  listed bones' local translations, with weight = the skeletal mesh component's `Body_Sex` morph target value. It
-  makes the skeleton of `SKM_CCGP_Base` follow the `Body_Sex` morph target (male -> female joints).
+- `CCGPTools` (runtime): `FAnimNode_CCGPBodySex`, the **CCGP Body Joints** anim node. It adds weight x offset to
+  the listed bones' local translations, with weight = the skeletal mesh component's value for its morph target
+  (`MorphTarget`; may be negative). It makes the skeleton of `SKM_CCGP_Base` follow `Body_Sex` (male -> female
+  joints) and `Body_Height` (the longer / shorter bones), one node each.
   `FAnimNode_CCGPFaceGuard`, the **CCGP Face Guard** anim node: rewrites the ARKit expression curves on the pose
   (tongueOut in two stages with the jaw opened for it, mouthClose capped by jawOpen, funnel + pucker capped) so the
   morph targets never push the face through itself.

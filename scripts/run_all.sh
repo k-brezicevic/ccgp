@@ -65,6 +65,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 900 "$B" -b --factory-startup -P scripts/build_mouth.py 2>&1 | grep -E "mouth:|verts,|Error|Traceback"
     echo "== expressions (morph targets: eyeBlinkLeft / Right, jawOpen, mouthSmileLeft / Right)"
     timeout 900 "$B" -b --factory-startup -P scripts/build_expressions.py 2>&1 | grep -E "^(male|female):|morph targets|Error|Traceback"
+    echo "== body parameters (base_shared: Body_Height, Body_Heavy, Body_Thin, Body_Muscle)"
+    timeout 1800 "$B" -b --factory-startup -P scripts/build_params.py 2>&1 | grep -E "Body_|untangle|saved|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi

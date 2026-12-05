@@ -672,20 +672,10 @@ TArray<FTransform> ComponentSpace(const FReferenceSkeleton& Ref)
 	return Out;
 }
 
-/** female joint - male joint, as the local (parent-space) translation of the male skeleton */
-TArray<FCCGPBoneOffset> JointOffsets(const USkeletalMesh* Base, const USkeletalMesh* Female)
+/** component-space joint offsets (cm) -> the local (parent-space) translations of Base's skeleton */
+TArray<FCCGPBoneOffset> LocalOffsets(const FReferenceSkeleton& RB, const TArray<FTransform>& CB, const TArray<FVector>& World,
+	const FString& Label)
 {
-	const FReferenceSkeleton& RB = Base->GetRefSkeleton();
-	const FReferenceSkeleton& RF = Female->GetRefSkeleton();
-	const TArray<FTransform> CB = ComponentSpace(RB);
-	const TArray<FTransform> CF = ComponentSpace(RF);
-	TArray<FVector> World;
-	World.SetNum(RB.GetNum());
-	for (int32 i = 0; i < RB.GetNum(); ++i)
-	{
-		const int32 j = RF.FindBoneIndex(RB.GetBoneName(i));
-		World[i] = j == INDEX_NONE ? FVector::ZeroVector : CF[j].GetLocation() - CB[i].GetLocation();
-	}
 	TArray<FCCGPBoneOffset> Out;
 	float MaxMove = 0.f;
 	FName MaxBone;
@@ -704,7 +694,94 @@ TArray<FCCGPBoneOffset> JointOffsets(const USkeletalMesh* Base, const USkeletalM
 			Out.Add({RB.GetBoneName(i), L});
 		}
 	}
-	UE_LOG(LogCCGP, Display, TEXT("joint offsets: %d bones, largest move %s %.1f cm"), Out.Num(), *MaxBone.ToString(), MaxMove);
+	UE_LOG(LogCCGP, Display, TEXT("joint offsets %s: %d bones, largest move %s %.1f cm"), *Label, Out.Num(), *MaxBone.ToString(),
+		MaxMove);
+	return Out;
+}
+
+/** female joint - male joint, as the local (parent-space) translation of the male skeleton */
+TArray<FCCGPBoneOffset> JointOffsets(const USkeletalMesh* Base, const USkeletalMesh* Female)
+{
+	const FReferenceSkeleton& RB = Base->GetRefSkeleton();
+	const FReferenceSkeleton& RF = Female->GetRefSkeleton();
+	const TArray<FTransform> CB = ComponentSpace(RB);
+	const TArray<FTransform> CF = ComponentSpace(RF);
+	TArray<FVector> World;
+	World.SetNum(RB.GetNum());
+	for (int32 i = 0; i < RB.GetNum(); ++i)
+	{
+		const int32 j = RF.FindBoneIndex(RB.GetBoneName(i));
+		World[i] = j == INDEX_NONE ? FVector::ZeroVector : CF[j].GetLocation() - CB[i].GetLocation();
+	}
+	return LocalOffsets(RB, CB, World, TEXT("Body_Sex"));
+}
+
+/** output/ccgp_joint_offsets.json (scripts/build_params.py): per morph target, the joints' offsets at value 1 in
+ *  Blender world space (m). The axis convention is taken from the file's rest joints against Base's skeleton. */
+TMap<FName, TArray<FCCGPBoneOffset>> FileJointOffsets(const USkeletalMesh* Base, const FString& File)
+{
+	TMap<FName, TArray<FCCGPBoneOffset>> Out;
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	if (!FFileHelper::LoadFileToString(Text, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root)
+		|| !Root.IsValid())
+	{
+		UE_LOG(LogCCGP, Warning, TEXT("no %s: only Body_Sex moves the joints"), *File);
+		return Out;
+	}
+	auto Vec = [](const TSharedPtr<FJsonValue>& V)
+	{
+		const TArray<TSharedPtr<FJsonValue>>& A = V->AsArray();
+		return FVector(A[0]->AsNumber(), A[1]->AsNumber(), A[2]->AsNumber()) * 100.0;
+	};
+	const FReferenceSkeleton& RB = Base->GetRefSkeleton();
+	const TArray<FTransform> CB = ComponentSpace(RB);
+	const TSharedPtr<FJsonObject>& Rest = Root->GetObjectField(TEXT("rest"));
+	// Blender -> UE component space: per-axis signs (the FBX import may mirror an axis), the smallest error wins
+	FVector Best = FVector::OneVector;
+	double BestErr = TNumericLimits<double>::Max();
+	for (int32 k = 0; k < 8; ++k)
+	{
+		const FVector S(k & 1 ? -1 : 1, k & 2 ? -1 : 1, k & 4 ? -1 : 1);
+		double Err = 0;
+		int32 N = 0;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& R : Rest->Values)
+		{
+			const int32 i = RB.FindBoneIndex(FName(*R.Key));
+			if (i != INDEX_NONE)
+			{
+				Err += FVector::Dist(CB[i].GetLocation(), Vec(R.Value) * S);
+				++N;
+			}
+		}
+		Err /= FMath::Max(N, 1);
+		if (Err < BestErr)
+		{
+			BestErr = Err;
+			Best = S;
+		}
+	}
+	if (BestErr > 0.5)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: rest joints do not match SKM_CCGP_Base (mean error %.2f cm)"), *File, BestErr);
+		return Out;
+	}
+	UE_LOG(LogCCGP, Display, TEXT("%s: axes x %+.0f y %+.0f z %+.0f, rest joints within %.3f cm"), *FPaths::GetCleanFilename(File),
+		Best.X, Best.Y, Best.Z, BestErr);
+	for (const TPair<FString, TSharedPtr<FJsonValue>>& M : Root->GetObjectField(TEXT("offsets"))->Values)
+	{
+		TArray<FVector> World;
+		World.Init(FVector::ZeroVector, RB.GetNum());
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& B : M.Value->AsObject()->Values)
+		{
+			const int32 i = RB.FindBoneIndex(FName(*B.Key));
+			if (i != INDEX_NONE)
+			{
+				World[i] = Vec(B.Value) * Best;
+			}
+		}
+		Out.Add(FName(*M.Key), LocalOffsets(RB, CB, World, M.Key));
+	}
 	return Out;
 }
 
@@ -720,7 +797,8 @@ UEdGraphPin* FirstOutput(UEdGraphNode* Node)
 	return nullptr;
 }
 
-UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview, const TArray<FCCGPBoneOffset>& Offsets)
+UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview,
+	const TArray<TPair<FName, TArray<FCCGPBoneOffset>>>& Joints)
 {
 	const FString Name = TEXT("ABP_CCGP_PostProcess");
 	UAnimBlueprint* ABP = LoadAsset<UAnimBlueprint>(Name);
@@ -768,27 +846,36 @@ UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview
 		UE_LOG(LogCCGP, Error, TEXT("%s has no AnimGraph output node"), *Name);
 		return nullptr;
 	}
+	// Input Pose -> CCGP Body Joints (one per morph target: Body_Sex, Body_Height, ...) -> CCGP Face Guard -> Output
+	const int32 Step = 350;
 	FGraphNodeCreator<UAnimGraphNode_LinkedInputPose> InputCreator(*Graph);
 	UAnimGraphNode_LinkedInputPose* Input = InputCreator.CreateNode();
-	Input->NodePosX = Root->NodePosX - 700;
+	Input->NodePosX = Root->NodePosX - Step * (Joints.Num() + 2);
 	Input->NodePosY = Root->NodePosY;
 	InputCreator.Finalize();
-	FGraphNodeCreator<UAnimGraphNode_CCGPBodySex> BodySexCreator(*Graph);
-	UAnimGraphNode_CCGPBodySex* BodySex = BodySexCreator.CreateNode();
-	BodySex->Node.Offsets = Offsets;
-	BodySex->NodePosX = Root->NodePosX - 350;
-	BodySex->NodePosY = Root->NodePosY;
-	BodySexCreator.Finalize();
-	Input->NodePosX = Root->NodePosX - 1050;
-	BodySex->NodePosX = Root->NodePosX - 700;
+	const UEdGraphSchema* Schema = Graph->GetSchema();
+	UEdGraphNode* Prev = Input;
+	bool bLinked = true;
+	FString Chain = TEXT("Input Pose");
+	for (int32 k = 0; k < Joints.Num(); ++k)
+	{
+		FGraphNodeCreator<UAnimGraphNode_CCGPBodySex> Creator(*Graph);
+		UAnimGraphNode_CCGPBodySex* Node = Creator.CreateNode();
+		Node->Node.MorphTarget = Joints[k].Key;
+		Node->Node.Offsets = Joints[k].Value;
+		Node->NodePosX = Root->NodePosX - Step * (Joints.Num() + 1 - k);
+		Node->NodePosY = Root->NodePosY;
+		Creator.Finalize();
+		bLinked &= Schema->TryCreateConnection(FirstOutput(Prev), Node->FindPin(TEXT("Source")));
+		Prev = Node;
+		Chain += FString::Printf(TEXT(" -> CCGP Body Joints (%s)"), *Joints[k].Key.ToString());
+	}
 	FGraphNodeCreator<UAnimGraphNode_CCGPFaceGuard> GuardCreator(*Graph);
 	UAnimGraphNode_CCGPFaceGuard* Guard = GuardCreator.CreateNode();
-	Guard->NodePosX = Root->NodePosX - 350;
+	Guard->NodePosX = Root->NodePosX - Step;
 	Guard->NodePosY = Root->NodePosY;
 	GuardCreator.Finalize();
-	const UEdGraphSchema* Schema = Graph->GetSchema();
-	const bool bLinked = Schema->TryCreateConnection(FirstOutput(Input), BodySex->FindPin(TEXT("Source"))) &&
-		Schema->TryCreateConnection(FirstOutput(BodySex), Guard->FindPin(TEXT("Source"))) &&
+	bLinked &= Schema->TryCreateConnection(FirstOutput(Prev), Guard->FindPin(TEXT("Source"))) &&
 		Schema->TryCreateConnection(FirstOutput(Guard), Root->FindPin(TEXT("Result")));
 	if (!bLinked)
 	{
@@ -802,7 +889,7 @@ UAnimBlueprint* PostProcessBlueprint(USkeleton* Skeleton, USkeletalMesh* Preview
 		UE_LOG(LogCCGP, Error, TEXT("%s failed to compile"), *Name);
 		return nullptr;
 	}
-	UE_LOG(LogCCGP, Display, TEXT("built %s: Input Pose -> CCGP Body Sex -> CCGP Face Guard -> Output Pose"), *ABP->GetPathName());
+	UE_LOG(LogCCGP, Display, TEXT("built %s: %s -> CCGP Face Guard -> Output Pose"), *ABP->GetPathName(), *Chain);
 	return ABP;
 }
 
@@ -982,6 +1069,48 @@ void RunFaceTest(USkeletalMesh* Mesh, UAnimSequence* Seq, const FFaceTest& Test,
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 }
+
+/** -BodyTest: the base mesh in a preview world with body morph targets set (through its post-process blueprint: the
+ *  CCGP Body Joints nodes); logs the joints' component-space positions (cm) per case */
+void RunBodyTest(USkeletalMesh* Mesh)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::EditorPreview, false, TEXT("CCGPBodyTest"));
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::EditorPreview);
+	Context.SetCurrentWorld(World);
+	ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>();
+	USkeletalMeshComponent* Comp = Actor->GetSkeletalMeshComponent();
+	Comp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Comp->SetSkeletalMesh(Mesh);
+	Comp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Comp->InitAnim(true);
+	const TCHAR* Bones[] = {TEXT("pelvis"), TEXT("head"), TEXT("hand_l"), TEXT("foot_l"), TEXT("ik_foot_l"), TEXT("ik_hand_r")};
+	TArray<TPair<FString, TMap<FName, float>>> Cases;
+	const FName Sex(TEXT("Body_Sex")), Height(TEXT("Body_Height"));
+	Cases.Emplace(TEXT("rest"), TMap<FName, float>());
+	Cases.Emplace(TEXT("tall"), TMap<FName, float>({{Height, 1.f}}));
+	Cases.Emplace(TEXT("short"), TMap<FName, float>({{Height, -1.f}}));
+	Cases.Emplace(TEXT("female"), TMap<FName, float>({{Sex, 1.f}}));
+	Cases.Emplace(TEXT("female_tall"), TMap<FName, float>({{Sex, 1.f}, {Height, 1.f}}));
+	for (const TPair<FString, TMap<FName, float>>& C : Cases)
+	{
+		Comp->ClearMorphTargets();
+		for (const TPair<FName, float>& W : C.Value)
+		{
+			Comp->SetMorphTarget(W.Key, W.Value);
+		}
+		Comp->TickAnimation(0.f, false);
+		Comp->RefreshBoneTransforms();
+		TArray<FString> Parts;
+		for (const TCHAR* B : Bones)
+		{
+			const FVector L = Comp->GetBoneLocation(B, EBoneSpaces::ComponentSpace);
+			Parts.Add(FString::Printf(TEXT("%s (%.1f %.1f %.1f)"), B, L.X, L.Y, L.Z));
+		}
+		UE_LOG(LogCCGP, Display, TEXT("body test %-12s %s"), *C.Key, *FString::Join(Parts, TEXT(", ")));
+	}
+	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
+}
 }
 
 UCCGPSetupCommandlet::UCCGPSetupCommandlet()
@@ -1098,7 +1227,13 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		UE_LOG(LogCCGP, Display, TEXT("%s morph targets: %s"), *Mesh->GetName(), *FString::Join(Morphs, TEXT(", ")));
 	}
 
-	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, JointOffsets(Base, Female));
+	TArray<TPair<FName, TArray<FCCGPBoneOffset>>> Joints;
+	Joints.Emplace(FName(TEXT("Body_Sex")), JointOffsets(Base, Female));
+	for (TPair<FName, TArray<FCCGPBoneOffset>>& J : FileJointOffsets(Base, OutputDir / TEXT("ccgp_joint_offsets.json")))
+	{
+		Joints.Emplace(J.Key, MoveTemp(J.Value));
+	}
+	UAnimBlueprint* ABP = PostProcessBlueprint(Skeleton, Base, Joints);
 	if (!ABP)
 	{
 		return 1;
@@ -1128,6 +1263,10 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 				RunFaceTest(Mesh, Seq, Test, TestDir);
 			}
 		}
+	}
+	if (FParse::Param(*Params, TEXT("BodyTest")))
+	{
+		RunBodyTest(Base);
 	}
 	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, false);
 	UE_LOG(LogCCGP, Display, TEXT("%s %d packages"), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"), Packages.Num());

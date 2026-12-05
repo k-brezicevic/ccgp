@@ -831,10 +831,11 @@ def deltas(me, P, sex):
 
 
 def write(ob, P, D):
-    """the keys (P + D, cm -> m) after Basis / Body_Sex, older expression keys replaced"""
+    """the keys (P + D, cm -> m) after Basis / Body_Sex, older expression keys replaced (the body parameters,
+    Body_*, kept)"""
     if not ob.data.shape_keys:
         ob.shape_key_add(name="Basis", from_mix=False)
-    for kb in [kb for kb in ob.data.shape_keys.key_blocks if kb.name not in KEEP]:
+    for kb in [kb for kb in ob.data.shape_keys.key_blocks if kb.name not in KEEP and not kb.name.startswith("Body_")]:
         ob.shape_key_remove(kb)
     for name in KEYS + EXTRA:
         kb = ob.shape_key_add(name=name, from_mix=False)

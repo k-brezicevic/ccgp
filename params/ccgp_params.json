@@ -14,6 +14,46 @@
           "default": 0.0,
           "min_label": "Male",
           "max_label": "Female"
+        },
+        {
+          "key": "Body_Height",
+          "label": "Height",
+          "description": "Shorter (-1, about -8%) to taller (+1, about +8%): limbs, spine and neck lengthen, the joints move with it",
+          "min": -1.0,
+          "max": 1.0,
+          "default": 0.0,
+          "min_label": "Short",
+          "max_label": "Tall"
+        },
+        {
+          "key": "Body_Heavy",
+          "label": "Heavy",
+          "description": "More body fat: belly, waist, hips, thighs, chest, arms, neck, under the chin",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "min_label": "Average",
+          "max_label": "Heavy"
+        },
+        {
+          "key": "Body_Thin",
+          "label": "Thin",
+          "description": "Less body fat in the same places",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "min_label": "Average",
+          "max_label": "Thin"
+        },
+        {
+          "key": "Body_Muscle",
+          "label": "Muscle",
+          "description": "Larger muscles: shoulders, chest, back, arms, buttocks, thighs, calves",
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "min_label": "Average",
+          "max_label": "Muscular"
         }
       ]
     }

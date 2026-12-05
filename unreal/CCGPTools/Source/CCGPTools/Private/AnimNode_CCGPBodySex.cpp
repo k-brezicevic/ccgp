@@ -60,7 +60,7 @@ void FAnimNode_CCGPBodySex::Evaluate_AnyThread(FPoseContext& Output)
 
 void FAnimNode_CCGPBodySex::GatherDebugData(FNodeDebugData& DebugData)
 {
-	DebugData.AddDebugItem(FString::Printf(TEXT("CCGP Body Sex (%s = %.2f, %d bones)"), *MorphTarget.ToString(), Weight,
+	DebugData.AddDebugItem(FString::Printf(TEXT("CCGP Body Joints (%s = %.2f, %d bones)"), *MorphTarget.ToString(), Weight,
 		BoneIndices.Num()));
 	Source.GatherDebugData(DebugData.BranchFlow(1.f));
 }
