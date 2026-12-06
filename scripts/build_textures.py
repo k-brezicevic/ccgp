@@ -34,7 +34,7 @@ mipmapping.
 Output: output/textures/<sex>_<Head|Body|Eye|Brow|Lash|Hair|Mouth>_BaseColor.png (sRGB; Eye: procedural, colours from
 the close-up; Mouth: procedural (mouth bag, teeth and gums, tongue); Brow: procedural hair strands with alpha, shape / density / colour from the close-up; Lash: procedural
 lashes with alpha, the brow hair colour darkened; Hair: the scalp hair shell, colour and hairline (alpha) projected
-from the close-ups with hair, hair.py; under it the Head texture's scalp is tinted toward the hair colour, scalp_tint).
+from the close-ups with hair, hair.py).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
@@ -1201,10 +1201,6 @@ def lash_texture(sex, hair):
 
 
 HAIR_RES = 1024
-SCALP_TINT = 0.8          # the scalp under the hair: at most this much of the hair (root) colour
-SCALP_DARK = 0.85         # x the hair colour (the roots are in the hair's shadow)
-SCALP_SOFT = 0.8          # cm: the coverage blurred over this (the tint fades out just past the hairline)
-SCALP_COV = (0.1, 0.6)    # blurred coverage: tint from 0 to full
 HAIR_SLOT = 5
 HAIR_SOLID = 0.6          # hair colour from photo pixels with at least this coverage (the rest filled)
 HAIR_BLUR = 0.6           # cm: the photo colour is kept at this scale only (the back is seen edge-on, smeared)
@@ -1247,88 +1243,6 @@ def hair_strands(sex, sel, crown, px_cm):
     return d / d[sel].mean()
 
 
-CARD_W, CARD_H = 1024, 2048     # hair card strand map (build_hair_cards.py): u 0..0.5 straight, 0.5..1 curly; v = s / TEX_LEN
-CARD_STRIPS = 4                # card strips per half (a card is CARD_U = 1/8 of the width: 2 cm over 128 texels)
-CARD_STRANDS = 100             # strands per strip
-CARD_WAVE = ((1.0, 3.0), (300.0, 900.0))     # straight strands: sideways drift (texels), its wave length
-CARD_CURL = ((10.0, 22.0), (75.0, 115.0))    # curly strands: amplitude, wave length (texels; about 74 per cm)
-CARD_EDGE = 0.15               # alpha fades out over this fraction of a strip at its sides
-CARD_ROOT = 0.04               # v: the roots darker up to here
-
-
-def hair_card_texture(sex, colour):
-    """the hair cards' strand map: RGBA, colour = the scalp hair's median (linear) x per-strand brightness, roots
-    darker; alpha = strand coverage, faded at each card strip's sides. Left half straight strands, right half curly
-    ones (HairCurl blends to it); strands end at random heights (the tips)"""
-    rng = np.random.default_rng(43 if sex == "male" else 47)
-    acc = np.zeros((CARD_H, CARD_W))
-    bsum = np.zeros((CARD_H, CARD_W))
-    half = CARD_W // 2
-    strip = half // CARD_STRIPS
-    n = CARD_STRIPS * CARD_STRANDS
-    for h, (amp, wave) in enumerate((CARD_WAVE, CARD_CURL)):
-        x0 = h * half + rng.uniform(0, half, n)
-        a, lam = rng.uniform(*amp, n), rng.uniform(*wave, n)
-        ph = rng.uniform(0, 2 * np.pi, n)
-        top = rng.uniform(0.7, 1.0, n) * CARD_H
-        b = rng.uniform(0.7, 1.3, n)
-        y = np.arange(0, CARD_H, 0.5)[None, :]                       # from the root (v = 0, the bottom row)
-        X = x0[:, None] + a[:, None] * np.sin(2 * np.pi * y / lam[:, None] + ph[:, None])
-        # keep each strand in its strip (no strand crosses a card's edge)
-        s0 = h * half + np.floor((x0 - h * half) / strip)[:, None] * strip
-        X = s0 + np.mod(X - s0, strip)
-        W = np.clip(1.0 - 0.6 * y / top[:, None], 0, 1) * (y < top[:, None]) * 0.7
-        rows = (CARD_H - 1 - y).astype(int).repeat(n, 0).ravel()
-        X, W = X.ravel(), W.ravel()
-        B = np.repeat(b, y.shape[1])
-        x_i = np.floor(X).astype(int)
-        fx = X - x_i
-        for ox, w in ((0, 1 - fx), (1, fx)):
-            xi = np.clip(x_i + ox, 0, CARD_W - 1)
-            np.add.at(acc, (rows, xi), w * W)
-            np.add.at(bsum, (rows, xi), w * W * B)
-    u = (np.arange(CARD_W) % strip + 0.5) / strip
-    edge = np.clip(np.minimum(u, 1 - u) / CARD_EDGE, 0, 1)
-    alpha = (1 - np.exp(-1.6 * acc)) * edge[None, :]
-    bright = np.where(acc > 1e-6, bsum / np.maximum(acc, 1e-6), 1.0)
-    v = (CARD_H - 0.5 - np.arange(CARD_H)) / CARD_H
-    shade = (0.7 + 0.3 * np.clip(v / CARD_ROOT, 0, 1)) * (1 + 0.1 * v)
-    rgb = colour[None, None, :] * (bright * shade[:, None])[..., None]
-    path = os.path.join(TEX_DIR, f"{sex}_HairCard_BaseColor.png")
-    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
-    print("%s HairCard: %dx%d strand map, %.0f%% covered -> %s" % (sex, CARD_W, CARD_H, 100 * (alpha > 0.4).mean(), path),
-          flush=True)
-
-
-def scalp_tint(sex, m, sel, t, bary, out, gains):
-    """the scalp under the hair shell (Head texels): the bald close-ups' pale skin, which shows at the shell's
-    hairline and through its edge, made the colour of short hair's roots: blended toward the hair colour x
-    SCALP_DARK by the hair coverage (hair.py), blurred over SCALP_SOFT cm so it fades out just past the hairline
-    (fine stubble), at most SCALP_TINT"""
-    cls, _ = HR.closeups(sex)
-    vi = m["tris"][t]
-    P = (m["P"][vi] * bary[:, :, None]).sum(1)
-    N = (m["N"][vi] * bary[:, :, None]).sum(1)
-    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
-    cov = HR.coverage(cls, P, N)
-    col, w = HR.colour(cls, P, N, np.array(gains["head_side"]))
-    good = (w > 0.3) & (cov > HAIR_SOLID)
-    if good.sum() < 100:
-        return out
-    hair = np.median(col[good], 0) * SCALP_DARK
-    img = np.zeros((RES, RES))
-    img[sel] = cov
-    ins = sel.astype(np.float64)
-    r = max(1, int(round(SCALP_SOFT * texel_density(m, SETS.index("Head"), RES) / 2)))
-    for _ in range(2):
-        img = iu.box_blur(img * ins, r) / np.maximum(iu.box_blur(ins, r), 1e-6)
-    a = SCALP_TINT * np.clip((img - SCALP_COV[0]) / (SCALP_COV[1] - SCALP_COV[0]), 0, 1)
-    a = a[..., None] * sel[..., None]
-    print(f"   Head: scalp tinted toward the hair colour {np.round(hair, 3)} on {(a[..., 0] > 0.05).sum()} texels",
-          flush=True)
-    return out * (1 - a) + hair * a
-
-
 def hair_texture(sex, m, gains):
     """scalp hair (the shell of build_hair.py, its own UVs) colour + alpha: from the close-ups with hair (hair.py):
     coverage -> alpha, with a ragged edge; the colour of the side close-up's hair pixels (matched to the front photo
@@ -1369,6 +1283,86 @@ def hair_texture(sex, m, gains):
         sex, sel.sum(), 100 * (alpha[sel] > 0.5).mean(), np.round(np.median(col[cov > HAIR_SOLID], 0), 3), path),
         flush=True)
     hair_card_texture(sex, np.median(col[cov > HAIR_SOLID], 0))
+
+
+CARD_RES = 2048               # hair card strand atlas (build_hair_cards.py): CARD_RES x CARD_RES, CARD_STRIPS strips
+CARD_STRIPS = 4               # side by side, each the full card length (v = s / the card's length, root at v = 0)
+CARD_KINDS = ((1500, 0.30), (1500, 0.45), (950, 0.6), (380, 1.0))   # per strip: strands, waviness
+CARD_ALPHA = 2.4              # alpha = 1 - exp(-CARD_ALPHA x strand coverage)
+CARD_CLUMP = 45              # strands per sub-clump
+CARD_ROOT_FADE = 0.07        # v: strands start between the root and this
+CARD_TIP = 0.3                # strands at the strip's sides end up to this much earlier (a pointed clump tip)
+CARD_ROOT_DARK = (0.06, 0.72)  # v over which the roots brighten from x0.72
+CARD_TIP_LIGHT = 0.18         # the ends this much lighter
+CARD_CAP = (0.03, 0.22, 0.03, 0.12)   # u0, u1, v0, v1 of strip 0 that the cap maps to (dense, dark roots)
+
+
+def hair_card_texture(sex, colour):
+    """the hair cards' strand atlas: CARD_STRIPS strips (dense clumps, a medium and a wispy one), each a clump of
+    strands from the root (v = 0, bottom) to a pointed tip (v = 1): strands denser in the middle, those at the sides
+    ending earlier and drawn in towards the middle near the tip; gently drifting, wavier towards the ends. RGB = the
+    scalp hair's median colour (linear) x per-strand brightness and warmth, the front strands (random depth)
+    dominating, roots darker, ends lighter; alpha = 1 - exp(-CARD_ALPHA coverage): opaque in the clump's body"""
+    rng = np.random.default_rng(43 if sex == "male" else 47)
+    H = W = CARD_RES
+    sw = W // CARD_STRIPS
+    acc = np.zeros(H * W)
+    wsum = np.zeros(H * W)
+    csum = np.zeros((3, H * W))
+    y = np.arange(0, H, 0.5)
+    v = y / H
+    for k, (n, wav) in enumerate(CARD_KINDS):
+        c = k * sw + sw / 2
+        # sub-clumps of about CARD_CLUMP strands share a place, brightness and drift
+        ng = max(n // CARD_CLUMP, 2)
+        cen = np.linspace(-0.92, 0.92, ng) + rng.uniform(-0.3, 0.3, ng) * 1.84 / ng     # evenly across, jittered
+        g = rng.choice(ng, n, p=(1.15 - np.abs(cen) ** 2) / (1.15 - np.abs(cen) ** 2).sum())   # fewer at the sides
+        side = np.clip(cen[g] + rng.normal(0, 1.2 / ng, n), -1, 1)
+        top = 1 - CARD_TIP * np.abs(side) ** 1.5 * rng.uniform(0.5, 1, n) - 0.06 * rng.uniform(0, 1, n)
+        amp = wav * rng.uniform(1.5, 7.0, ng)[g] * rng.uniform(0.8, 1.2, n)
+        lam = rng.uniform(250, 900, ng)[g]
+        ph = rng.uniform(0, 2 * np.pi, ng)[g] + rng.normal(0, 0.25, n)
+        V = v[None, :]
+        pull = 1 - 0.45 * np.clip((V - 0.55) / 0.45, 0, 1) ** 1.5
+        X = c + 0.47 * sw * side[:, None] * pull + amp[:, None] * (0.4 + V) * np.sin(2 * np.pi * y[None, :] / lam[:, None] + ph[:, None])
+        X = np.clip(X, k * sw + 1, (k + 1) * sw - 2)
+        start = rng.uniform(0, CARD_ROOT_FADE, n)[:, None]       # strands start at random near the root (soft root edge)
+        on = (V < top[:, None]) & (V > start)
+        fade = np.clip((top[:, None] - V) / 0.08, 0, 1) * np.clip((V - start) / 0.02, 0, 1)   # thin ends
+        wgt = (0.8 * fade * on).ravel()
+        depth = rng.uniform(0, 1, n)
+        bright = rng.normal(1.0, 0.14, n) * rng.normal(1.0, 0.2, ng)[g] * (0.6 + 0.6 * depth)
+        warm = rng.normal(0, 0.05, n)
+        rows = np.broadcast_to((H - 1 - y).astype(int)[None, :], X.shape).ravel()
+        Xf = X.ravel()
+        xi = np.floor(Xf).astype(int)
+        fx = Xf - xi
+        dw = np.repeat(np.exp(3 * depth), len(y))
+        br = np.repeat(bright, len(y))
+        tint = np.stack([1 + warm, np.ones(n), 1 - warm], 1)
+        tint = np.repeat(tint, len(y), 0)
+        for ox, f in ((0, 1 - fx), (1, fx)):
+            idx = rows * W + xi + ox
+            a = f * wgt
+            acc += np.bincount(idx, a, H * W)
+            wsum += np.bincount(idx, a * dw, H * W)
+            for ch in range(3):
+                csum[ch] += np.bincount(idx, a * dw * br * tint[:, ch], H * W)
+    acc, wsum = acc.reshape(H, W), wsum.reshape(H, W)
+    col = (csum.reshape(3, H, W) / np.maximum(wsum, 1e-9)).transpose(1, 2, 0)
+    col[wsum < 1e-9] = 1.0
+    alpha = 1 - np.exp(-CARD_ALPHA * acc)
+    vv = ((H - 0.5 - np.arange(H)) / H)[:, None, None]
+    lo, dark = CARD_ROOT_DARK
+    shade = (dark + (1 - dark) * np.clip(vv / lo, 0, 1)) * (1 + CARD_TIP_LIGHT * np.clip((vv - 0.5) / 0.5, 0, 1))
+    # under-layer shadow: the clump's dense middle a little darker (depth), the coverage blurred
+    occ = iu.box_blur(acc, 6)
+    shade = shade * (1 - 0.18 * np.clip(occ / 3, 0, 1))[..., None]
+    rgb = colour[None, None, :] * col * shade
+    path = os.path.join(TEX_DIR, f"{sex}_HairCard_BaseColor.png")
+    iu.save_rgb(path, lin_to_srgb(np.clip(rgb, 0, 1)), alpha)
+    print("%s HairCard: %dx%d strand atlas (%d strips), %.0f%% opaque -> %s" % (
+        sex, W, H, CARD_STRIPS, 100 * (alpha > 0.5).mean(), path), flush=True)
 
 
 def nostril_shade(m, P, N, face):
@@ -1619,8 +1613,6 @@ def build(sex):
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
             print(f"   {name}: skin detail on {n_det} filled texels", flush=True)
-        if name == "Head":
-            out = scalp_tint(sex, m, sel, t, bary, out, gains)
         frac_seen, frac_fill, w_t = seen_frac[name]
         if DEBUG_SEEN:                    # photo coverage: grey = weight from the photos, red = fill only
             dbg = np.zeros((RES, RES, 3))
@@ -1729,7 +1721,7 @@ for sx in sexes:
     if "mouth" in ARGS:                  # the mouth interior's map only (procedural)
         mouth_texture(sx)
         continue
-    if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp, cards), with the colour gains of the last full run
+    if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp, hair cards), with the colour gains of the last full run
         gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}
         lash_texture(sx, brow_texture(sx, gains["head_front"]))
         hair_texture(sx, load_mesh(sx), gains)

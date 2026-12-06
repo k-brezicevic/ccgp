@@ -1,34 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CCGP Character: all of the base mesh's parameters as grouped sliders in the 3D view sidebar (N panel), in its "Item"
-tab: the tab the sidebar opens on (a script cannot choose the sidebar's tab).
+"""CCGP Character: the base mesh's parameters as grouped sliders in the 3D view sidebar (N panel, "CCGP" tab).
 
-Two ways to get it:
-  - installed as a Blender extension (scripts/build_extension.sh), for every file;
-  - embedded in the output .blend files as the text block "ccgp_character_panel.py" (scripts/build_panel.py), marked
-    Register: it loads with the file once Python scripts may run (Blender asks: "Allow Execution", or allow Auto Run
-    Python Scripts in the preferences). When the extension is installed, the embedded copy does nothing.
-
-The panel shows the CCGP mesh: the active object if it is one, else the scene's (no selection needed).
-Parameters are shape keys (they export to FBX / UE5 as morph targets). Their groups, labels, ranges and defaults come
-from the parameter file:
+Parameters are shape keys on the active mesh (they export to FBX / UE5 as morph targets). Their groups, labels,
+ranges and defaults come from the parameter file:
   1. params/ccgp_params.json in the CCGP repo, found by walking up from the open .blend (live edits, no rebuild)
-  2. else the copy bundled with the extension (params.json, put there by scripts/build_extension.sh), or the copy
-     embedded in the text block
-Shape keys that the file does not list are still shown, grouped by their name prefix ("Face_Jaw" -> "Face"); those
-without one (the ARKit expressions) under "Expressions".
-The materials' controls are object custom properties (scripts/build_materials.py): Melanin, Haemoglobin, Roughness
-under "Skin"; HairLength, HairDensity, Baldness under "Hair", with the Hair_Curl shape key.
+  2. else the copy bundled with the extension (params.json, put there by scripts/build_extension.sh)
+Shape keys that the file does not list are still shown, grouped by their name prefix ("Face_Jaw" -> "Face").
+The skin material's controls (object custom properties Melanin, Haemoglobin, Roughness) are shown under "Skin", the
+hair cards' length (HairLength) under "Hair".
+
+Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
+tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
 """
 import json
 import os
 
 import bpy
+from bpy.app.handlers import persistent
 
 PARAMS_REL = os.path.join("params", "ccgp_params.json")
 SKIN_PROPS = ("Melanin", "Haemoglobin", "Roughness")   # object custom properties (scripts/build_materials.py)
-HAIR_PROPS = ("HairLength", "HairDensity", "Baldness")
-PROP_GROUPS = {"Hair": HAIR_PROPS}                      # parameter-file group id -> object properties drawn in it
-EMBEDDED_PARAMS = None                                  # the parameter file, in the embedded text block
+HAIR_PROPS = ("HairLength",)                           # (scripts/build_hair_cards.py, build_materials.py)
+CATEGORY = "CCGP"
 _cache = {"path": None, "mtime": None, "data": {"groups": []}}
 
 
@@ -42,18 +35,16 @@ def params_path():
         if up == d:
             break
         d = up
-    here = globals().get("__file__")
-    p = os.path.join(os.path.dirname(here), "params.json") if here else ""
-    return p if p and os.path.isfile(p) else None
+    p = os.path.join(os.path.dirname(__file__), "params.json")
+    return p if os.path.isfile(p) else None
 
 
 def load_params():
     """parameter file contents, re-read when the file (or which file) changes"""
     p = params_path()
     if p is None:
-        data = EMBEDDED_PARAMS or {"groups": []}
-        _cache.update(path="embedded" if EMBEDDED_PARAMS else None, mtime=None, data=data)
-        return data
+        _cache.update(path=None, mtime=None, data={"groups": []})
+        return _cache["data"]
     m = os.path.getmtime(p)
     if p != _cache["path"] or m != _cache["mtime"]:
         try:
@@ -75,50 +66,24 @@ def shape_keys(ob):
     return ob.data.shape_keys
 
 
-def is_ccgp(ob):
-    return shape_keys(ob) is not None and any(p in ob.keys() for p in SKIN_PROPS + HAIR_PROPS)
-
-
-def target(context):
-    """the CCGP mesh: the active object if it is one, else the first in the scene"""
-    ob = context.active_object
-    if is_ccgp(ob):
-        return ob
-    return next((o for o in context.scene.objects if is_ccgp(o)), ob if shape_keys(ob) else None)
-
-
-def reset_props(ob, props):
-    n = 0
-    for p in props:
-        if p in ob.keys():
-            ob[p] = ob.id_properties_ui(p).as_dict().get("default", ob[p])
-            n += 1
-    return n
-
-
 class CCGP_OT_reset_params(bpy.types.Operator):
     """Set the parameter(s) back to their default values"""
     bl_idname = "ccgp.reset_params"
     bl_label = "Reset"
     bl_options = {"REGISTER", "UNDO"}
 
-    key: bpy.props.StringProperty(description="Shape key or object property to reset (empty: all parameters)")
+    key: bpy.props.StringProperty(description="Shape key to reset (empty: all parameters)")
     group: bpy.props.StringProperty(description="Group to reset (empty: all groups)")
 
     @classmethod
     def poll(cls, context):
-        return target(context) is not None
+        return shape_keys(context.active_object) is not None
 
     def execute(self, context):
-        ob = target(context)
-        sk = shape_keys(ob)
+        sk = shape_keys(context.active_object)
         listed = all_params()
         groups = {g.get("id"): g for g in load_params().get("groups", [])}
         n = 0
-        if self.key in SKIN_PROPS + HAIR_PROPS:
-            n = reset_props(ob, (self.key,))
-            self.report({"INFO"}, f"Reset {n} parameter(s)")
-            return {"FINISHED"}
         for kb in sk.key_blocks:
             if kb == sk.reference_key:
                 continue
@@ -131,9 +96,6 @@ class CCGP_OT_reset_params(bpy.types.Operator):
                     continue
             kb.value = float(listed.get(kb.name, {}).get("default", 0.0))
             n += 1
-        if not self.key:
-            props = SKIN_PROPS + HAIR_PROPS if not self.group else PROP_GROUPS.get(self.group, ())
-            n += reset_props(ob, props)
         self.report({"INFO"}, f"Reset {n} parameter(s)")
         return {"FINISHED"}
 
@@ -146,10 +108,10 @@ class CCGP_OT_sync_ranges(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return shape_keys(target(context)) is not None
+        return shape_keys(context.active_object) is not None
 
     def execute(self, context):
-        sk = shape_keys(target(context))
+        sk = shape_keys(context.active_object)
         n = 0
         for key, p in all_params().items():
             kb = sk.key_blocks.get(key)
@@ -186,91 +148,121 @@ def draw_param(layout, kb, p):
                   icon="INFO")
 
 
-def draw_props(layout, ob, props):
-    """object properties as sliders with a reset button each"""
-    col = layout.column(align=True)
-    for p in props:
-        if ob is not None and p in ob.keys():
-            row = col.row(align=True)
-            row.prop(ob, f'["{p}"]', text=p, slider=True)
-            op = row.operator(CCGP_OT_reset_params.bl_idname, text="", icon="LOOP_BACK")
-            op.key, op.group = p, ""
+def draw_props(layout, ob, props, label):
+    """a group of object custom properties; False if the object has none of them"""
+    have = [p for p in props if ob is not None and p in ob.keys()]
+    if not have:
+        return False
+    header, body = layout.panel(f"ccgp_{label.lower()}", default_closed=False)
+    header.label(text=label)
+    if body is not None:
+        col = body.column(align=True)
+        for p in have:
+            col.prop(ob, f'["{p}"]', text=p, slider=True)
+    return True
+
+
+def draw_skin(layout, ob):
+    """the skin and hair object properties; False if the object has none"""
+    skin = draw_props(layout, ob, SKIN_PROPS, "Skin")
+    hair = draw_props(layout, ob, HAIR_PROPS, "Hair")
+    return skin or hair
+
+
+def is_ccgp(ob):
+    return ob is not None and ob.type == "MESH" and any(p in ob.keys() for p in SKIN_PROPS + HAIR_PROPS)
+
+
+def show_panel():
+    """every 3D view: the sidebar open on the CCGP tab; the CCGP mesh active (if the active object is not one)"""
+    try:
+        ctx = bpy.context
+        vl = ctx.view_layer
+        if vl is not None and not is_ccgp(vl.objects.active):
+            ob = next((o for o in vl.objects if is_ccgp(o) and o.visible_get()), None)
+            if ob is not None:
+                vl.objects.active = ob
+                ob.select_set(True)
+        for win in ctx.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type != "VIEW_3D":
+                    continue
+                area.spaces.active.show_region_ui = True
+                for region in area.regions:
+                    if region.type == "UI":
+                        try:
+                            region.active_panel_category = CATEGORY
+                        except (TypeError, ValueError):
+                            pass
+                area.tag_redraw()
+    except (AttributeError, ReferenceError):
+        pass
+    return None
+
+
+@persistent
+def on_load(_dummy):
+    # after the file's UI is set up (the sidebar's tabs exist once it has been drawn)
+    bpy.app.timers.register(show_panel, first_interval=0.1)
+    bpy.app.timers.register(show_panel, first_interval=0.6)
 
 
 class CCGP_PT_character(bpy.types.Panel):
-    bl_label = "CCGP Character"
+    bl_label = "Character"
     bl_idname = "CCGP_PT_character"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Item"
+    bl_category = CATEGORY
 
     def draw(self, context):
         layout = self.layout
-        ob = target(context)
-        if ob is None:
-            layout.label(text="No CCGP base mesh in the scene", icon="INFO")
-            return
-        layout.label(text=ob.name, icon="OUTLINER_OB_MESH")
+        ob = context.active_object
         sk = shape_keys(ob)
+        if sk is None:
+            if not draw_skin(layout, ob):
+                layout.label(text="Select the CCGP base mesh", icon="INFO")
+            return
         data = load_params()
         if data.get("error"):
             layout.label(text="Parameter file error:", icon="ERROR")
             layout.label(text=data["error"][:60])
-        shown = {sk.reference_key.name} if sk else set()
-        drawn_props = set()
+        shown = {sk.reference_key.name}
         for g in data.get("groups", []):
-            gid = g.get("id")
-            # the file's parameters this mesh has (male_base / female_base have no body parameters: base_shared does)
-            have = [(p, sk.key_blocks[p["key"]]) for p in g.get("params", []) if sk and p["key"] in sk.key_blocks]
-            props = [p for p in PROP_GROUPS.get(gid, ()) if p in ob.keys()]
-            for p in g.get("params", []):
-                shown.add(p["key"])
-            drawn_props.update(PROP_GROUPS.get(gid, ()))
-            if not have and not props:
-                continue
-            header, body = layout.panel(f"ccgp_group_{gid}", default_closed=False)
-            header.label(text=g.get("label", gid or ""))
+            header, body = layout.panel(f"ccgp_group_{g.get('id')}", default_closed=False)
+            header.label(text=g.get("label", g.get("id", "")))
             if body is None:
                 continue
-            for p, kb in have:
+            for p in g.get("params", []):
+                kb = sk.key_blocks.get(p["key"])
+                shown.add(p["key"])
+                if kb is None:
+                    body.label(text=f"{p.get('label', p['key'])}: no shape key '{p['key']}'", icon="ERROR")
+                    continue
                 draw_param(body, kb, p)
-            draw_props(body, ob, props)
-        rest = [p for p in HAIR_PROPS if p not in drawn_props and p in ob.keys()]
-        if rest:
-            header, body = layout.panel("ccgp_hair_props", default_closed=False)
-            header.label(text="Hair")
-            if body is not None:
-                draw_props(body, ob, rest)
-        if any(p in ob.keys() for p in SKIN_PROPS):
-            header, body = layout.panel("ccgp_skin", default_closed=False)
-            header.label(text="Skin")
-            if body is not None:
-                draw_props(body, ob, SKIN_PROPS)
-        # shape keys the file does not list: by name prefix; without one (the ARKit expressions) "Expressions"
+        # shape keys the file does not list, grouped by name prefix
         other = {}
-        for kb in (sk.key_blocks if sk else ()):
+        for kb in sk.key_blocks:
             if kb.name not in shown:
-                pre, _, rest_name = kb.name.partition("_")
-                other.setdefault(pre if rest_name else "Expressions", []).append(kb)
-        for pre, kbs in sorted(other.items(), key=lambda t: (t[0] != "Expressions", t[0])):
-            header, body = layout.panel(f"ccgp_other_{pre}", default_closed=True)
-            header.label(text=f"{pre} ({len(kbs)})")
+                pre, _, rest = kb.name.partition("_")
+                other.setdefault(pre if rest else "Other", []).append(kb)
+        for pre, kbs in sorted(other.items()):
+            header, body = layout.panel(f"ccgp_other_{pre}", default_closed=False)
+            header.label(text=f"{pre} (not in the parameter file)")
             if body is None:
                 continue
             for kb in kbs:
                 draw_param(body, kb, {"label": kb.name.partition("_")[2] or kb.name})
+        draw_skin(layout, ob)
         row = layout.row(align=True)
         op = row.operator(CCGP_OT_reset_params.bl_idname, text="Reset All", icon="LOOP_BACK")
         op.key, op.group = "", ""
-        if sk:
-            row.operator(CCGP_OT_sync_ranges.bl_idname, icon="ARROW_LEFTRIGHT")
+        row.operator(CCGP_OT_sync_ranges.bl_idname, icon="ARROW_LEFTRIGHT")
         src = _cache["path"]
         if src:
             sub = layout.row()
             sub.scale_y = 0.6
             sub.enabled = False
-            kind = "repo file" if src.endswith(PARAMS_REL) else ("embedded" if src == "embedded" else "bundled file")
-            sub.label(text="Parameters: " + kind)
+            sub.label(text="Parameters: " + ("repo file" if src.endswith(PARAMS_REL) else "bundled file"))
 
 
 classes = (CCGP_OT_reset_params, CCGP_OT_sync_ranges, CCGP_PT_character)
@@ -279,8 +271,14 @@ classes = (CCGP_OT_reset_params, CCGP_OT_sync_ranges, CCGP_PT_character)
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    if on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(on_load)
+    if not bpy.app.background:
+        on_load(None)                     # the file Blender started with (or the one open when enabling)
 
 
 def unregister():
+    if on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(on_load)
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

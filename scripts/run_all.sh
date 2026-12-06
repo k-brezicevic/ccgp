@@ -69,16 +69,14 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 1800 "$B" -b --factory-startup -P scripts/build_params.py 2>&1 | grep -E "Body_|untangle|saved|Error|Traceback"
     echo "== expression wrinkle maps (normal maps + masks in the head UVs, weighted by the expression morph targets)"
     timeout 900 "$B" -b --factory-startup -P scripts/build_wrinkles.py 2>&1 | grep -E "landmarks|^map |saved|Error|Traceback"
-    echo "== hair cards (parametric hair grown from the shell; HairCard material slot, Hair_Curl shape key)"
-    timeout 900 "$B" -b --factory-startup -P scripts/build_hair_cards.py 2>&1 | grep -E "roots|cards|verts,|Error|Traceback"
+    echo "== hair cards (long hair draped over the head, ears and shoulders; HairCard material slot, hair cap)"
+    timeout 1800 "$B" -b --factory-startup -P scripts/build_hair_cards.py 2>&1 | grep -E "roots|cards,|faces|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
   echo "== skin, eye, brow, lash, hair, hair card and mouth textures (photo projection, procedural) + materials"
   timeout 1800 "$B" -b --factory-startup -P scripts/build_textures.py 2>&1 | grep -E "seen by a photo|gains|Error|Traceback"
   timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
-  echo "== CCGP Character panel embedded in the .blend files"
-  timeout 600 "$B" -b --factory-startup -P scripts/build_panel.py 2>&1 | grep -E "^panel:|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"

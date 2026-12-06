@@ -1,39 +1,45 @@
-"""Parametric scalp hair: hair cards grown from the scalp shell (run after build_params.py, before build_textures.py).
+"""Long scalp hair as hair cards (textured, alpha-tested ribbons) draped over the head, ears, neck and shoulders (run
+after build_params.py / build_wrinkles.py, before build_textures.py).
 
   blender -b --factory-startup -P scripts/build_hair_cards.py
 
-N_CARDS cards (strips of SEGS quads, alpha-tested strand textures) rooted on the hair shell (build_hair.py),
-blue-noise spaced. Each card is built at its full length (LEN cm, +-LEN_JITTER), its segments shorter near the root
-(SEG_POW), and grown as a strand: from the root along the comb direction (a side parting at PART_X, combed away from
-it and back; behind the crown, away from the crown), bent down by GRAVITY, held at its layer's height above the skin
-(LAYER, reached over RISE cm, so the cards stack instead of crossing) and pulled onto the skull above the ears
-(ATTRACT); everywhere pushed out of the body (the ears left out of the collision mesh: hair passes EAR_CLEAR outside
-them, draping over them), and kept FACE_CLEAR beside the face, not in front of it. These two only move the point, not
-the strand's direction (no flaring). The card lies flat, facing away from the skin.
+The style: long layered hair to the shoulder blades, a parting PART_X cm left of the middle, combed away from it
+(behind the crown, away from the crown), falling beside the face, over the ears and onto the shoulders and the back.
 
-The sliders do not move the geometry (except the curl): the material hides what is not wanted.
-  HairLength   cm; a card shows up to s < HairLength x its own factor (0.8..1.2), ragged per strand. 0 = the shell only
-               (the buzz cut of the photos). Cards are built for up to LEN x (1 + LEN_JITTER) cm.
-  HairDensity  0..1: a card shows if its random value is below it (thins evenly)
-  Baldness     0..1: a card shows if its balding order is above it, and so does the shell (it fades). Male order:
-               the temples recede, a spot opens at the crown, they meet; a horseshoe at the sides and back stays.
-               Female order: diffuse thinning over the top, the front hairline kept.
-  HairCurl     0..1: the Hair_Curl shape key (waves and volume) and the curly strand texture
-Where a sex has no hair (its coverage at the root, hair.py), its cards are hidden as well.
+Cards. LAYERS of cards stacked over the scalp, each layer rooted all over the hair region (blue noise; the inner
+layer most cards, the widest, the outer ones shorter, as layered hair). A card is a ribbon ACROSS quads wide and
+SEGS long, WIDTH cm wide (narrower at the root, tapering to the tip), its cross-section bowed (the sides SAG x width
+nearer the head: a rounded clump), its segments placed by length and by curvature (dense where it bends, ANG_COST),
+so the hair is smooth where it turns over the skull and the shoulders.
 
-Per-card data for the materials, in extra UV maps (each vertex of a card the same, except s):
-  UVMap      the strand texture: u across the card (a CARD_U wide strip of the straight half, 0..0.5; the curly
-             half is at u + 0.5), v = s / TEX_LEN
-  CardData   (s: cm from the root along the card, random 0..1)
-  CardCover  (male coverage, female coverage)
-  CardBald   (male balding order, female balding order); the shell's vertices carry their order here too
-The material slot "HairCard" (index 7); the cards' vertices have the point attribute "hair" = 2 (the shell: 1), so
-the steps that strip or skip the hair do the same with the cards, and a rerun replaces them.
+Draping. Each card's centre line is a strand of CHAIN points simulated with position-based dynamics: the root and
+the next point pinned (the root direction: the comb direction lifted off the scalp), inextensible segments, a
+bending stiffness (no folds), gravity, and collision with the skin (head with the ears, neck, body, arms) plus the
+hair cap below it: every point is kept its layer's height (GAP, reached over RISE cm from the root, random +-GAP_JIT
+so cards do not cross) above that surface; points touching it keep only (1 - FRICTION) of their sliding, so hair
+rests on the shoulders and the back instead of sliding off. In front of the ears the face is kept clear (the hair
+goes beside it, FACE_CLEAR). The card's sides follow the surface (they are pushed out of it too).
 
-Male and female cards are grown on their own heads from the same roots (one topology). Every card vertex takes the
-skin weights of its root's nearest shell vertex. Shape keys: Body_Sex (base_shared) moves the cards to the female's
-cards; Hair_Curl (all three) is that file's own curly shape; every other key moves a card with its root (the head).
-The FBX files are re-exported.
+Cap. A copy of the scalp hair shell (build_hair.py), CAP_GAP above it, textured with the atlas's dense roots: no skin
+shows between the cards or at the parting. Shown only with the cards.
+
+Length. Per root: in front of the ears LEN_FRONT, at the sides LEN_SIDE, at the back LEN_BACK (cm, female; x the
+height ratio for the male), x the layer's LAYER_LEN, x a random 0.93..1.06. HairLength (object property; Custom
+Primitive Data 3 in UE) cuts every card at s < HairLength x its own 0.85..1.0 (ragged per strand group); 0 = no cards and no
+cap (the shell's buzz cut); the default shows the full style.
+
+Texture: the hair card atlas (build_textures.hair_card_texture): 4 strips (dense, dense, medium, wispy), v = s / the
+card's length (the pointed clump tip at the card's end). Per-card data in extra UV maps:
+  UVMap      the atlas (each card one strip, the cap a patch of strip 0's roots)
+  CardData   (s: cm from the root, random 0..1)
+  CardCover  (male, female hair coverage at the root; the cap: per vertex): hidden for a sex without hair there
+The material slot "HairCard" (index 7). Card and cap vertices have the point attribute "hair" = 2 (the shell: 1); the
+steps that strip or skip the hair do the same with them, and a rerun replaces them.
+
+Male and female cards are draped on their own bodies from the same roots (one topology). Skin weights: near the root
+the root's (the head), blending to the nearest skin vertex's beyond ATTACH cm (neck, shoulders, back), so hair lying
+on the body moves with it. Shape keys move each vertex the same way (root and nearest skin vertex); Body_Sex
+(base_shared) moves the cards to the female's draped cards. The FBX files are re-exported.
 """
 import os
 import sys
@@ -43,47 +49,62 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common as C  # noqa: E402
 import hair as HR  # noqa: E402
 from fbx_export import export_ue_fbx  # noqa: E402
 
-N_CARDS = 520
-SEGS = 10
-SEG_POW = 1.5            # segment ends at s = L (i / SEGS)^SEG_POW: short near the root, where hair bends most
-LEN = 24.0               # cm, a card's full length (mean)
-LEN_JITTER = 0.15
-TEX_LEN = LEN * (1 + LEN_JITTER)   # cm covered by the strand texture's height (v = s / TEX_LEN)
-WIDTH = (2.0, 1.3)       # cm, at the root and the tip
-CARD_U = 0.125           # texture width per card
-ROOT_GAP = 0.03          # cm above the shell
-LAYER = (0.05, 0.8)      # cm, a card's own height above the shell (random), reached over RISE cm
-RISE = 3.0
-GRAVITY = 0.22           # direction change per cm towards -z
-ATTRACT = 0.5            # fraction of the gap to its layer closed per step, above ATTRACT_Z
-PART_X = 2.5             # cm, the parting (character's left of the middle)
-BACK_SWEEP = 1.4         # front hair combed back this much (x the sideways part)
-FACE_CLEAR = 1.0         # cm: in front of the ears, below FACE_TOP cm above their top, hair keeps this far out beside the face
-FACE_TOP = 3.0
-DIR_JITTER = 12.0        # deg
-CURL_AMP = 0.6           # cm, sideways wave at HairCurl 1
-CURL_WAVE = 5.0          # cm, wave length
-CURL_VOLUME = 1.2        # cm, lifted off the head at HairCurl 1, reached over CURL_RISE cm
-CURL_RISE = 4.0
-EAR_CLEAR = 0.4          # cm: hair passes the ears this far outside them (they are not in the collision mesh)
-COVER_R = 0.7            # cm, coverage averaged over the root and 6 points this far around
+# per layer (inner -> outer): cards, width (cm), height above the cap (cm), length factor, atlas strips used
+# rooted above this height over the ears' top (cm, male; None: everywhere): the outer layers on the top of the head,
+# sweeping down over the inner layers' roots as hair does
+LAYERS = (dict(n=60, width=4.6, gap=0.25, len=1.0, strips=(0, 1), above=None),
+          dict(n=46, width=4.2, gap=0.75, len=0.93, strips=(0, 1, 2), above=1.0),
+          dict(n=36, width=3.8, gap=1.25, len=0.85, strips=(0, 1, 2, 2, 3), above=5.0))
+ACROSS = 3               # quads across a card
+SEGS = 16                # quads along a card
+SAG = 0.07               # x width: the card's sides this much nearer the head than its middle
+W_ROOT, W_TIP = 0.75, 0.6  # width factor at the root (over the first 25%) and at the tip (over the last 30%)
+ANG_COST = np.radians(7.0)  # segment placement: this much turning counts as one mean segment length
+CHAIN = 48               # simulated points per strand
+ITERS = 400
+CONSTRAINT_PASSES = 4
+GRAVITY = 0.05           # cm per iteration
+DAMP = 0.9
+BEND = (0.97, 0.9)       # points 2 / 4 apart: at least this fraction of the straight distance
+FRICTION = 0.4
+STRAIGHTEN = (3, 0.35)   # passes, strength of the straightening per iteration
+FTL_DAMP = 0.9           # follow-the-leader velocity correction
+GAP_JIT = 0.12           # cm
+RISE = 3.0               # cm from the root to the full layer height
+ROOT_LIFT = (0.25, 0.3, 0.35)  # per layer: the root direction lifted off the scalp (tan)
+ROOT_GAP = 0.05          # cm above the cap
+CAP_GAP = 0.08           # cm above the shell
+PART_X = 2.0             # cm, the parting (character's left of the middle)
+BACK_SWEEP = 1.0         # front hair combed back this much (x the sideways part)
+DIR_JITTER = 5.0        # deg
+LEN_FRONT, LEN_SIDE, LEN_BACK = 34.0, 42.0, 48.0   # cm (female; male x his height ratio)
+LEN_RAND = (0.93, 1.06)
+FACE_CLEAR = 0.8         # cm: hair stays this far (+ half the card) outside the eyes' outer corners, from FACE_TOP cm
+FACE_TOP = 2.5           # above the eyes down to the chin, in front of FACE_BACK cm before the ears
+FACE_BACK = 2.0
+V_BACK = 0.12            # the back hair longer in the middle (a soft V): x (1 + V_BACK) at x = 0, x 1 at V_HALF cm
+V_HALF = 9.0
+ATTACH = (12.0, 28.0)    # cm from the root: skin weights / shape keys blend from the root's to the nearest skin's
+EDGE_GAP = 0.1           # cm: the cards' sides at least this far above the surface
+CAP_RECT = (0.03, 0.22, 0.03, 0.12)   # the cap's UVs: this patch of the atlas (u0, u1, v0, v1; build_textures.CARD_CAP)
+STRIPS = 4
 SLOT_NAME, SLOT_INDEX = "HairCard", 7
 HAIR_ID = 2
-CURL_KEY = "Hair_Curl"
-UV_DATA, UV_COVER, UV_BALD = "CardData", "CardCover", "CardBald"
+UV_DATA, UV_COVER = "CardData", "CardCover"
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 RNG = np.random.default_rng(41)
 
 
 def smoothstep(a, b, x):
-    t = np.clip((x - a) / (b - a), 0, 1)
+    t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
     return t * t * (3 - 2 * t)
 
 
@@ -92,8 +113,8 @@ def unit(v):
 
 
 def load(sex):
-    """that sex's mesh without cards: vertex positions (cm), normals, the shell's triangles and vertices, the skin's
-    BVH (Head, Body), the ears' vertices"""
+    """that sex's mesh without cards (cm): positions, normals, the shell (triangles, faces, vertices), the cap, the
+    collision surface (skin BVH and the cap's height over each skin face), the ears' and head's vertices"""
     with bpy.data.libraries.load(os.path.join(C.OUTPUT, f"{sex}_base.blend")) as (src, dst):
         dst.objects = [f"{sex}_base"]
     ob = dst.objects[0]
@@ -109,120 +130,95 @@ def load(sex):
     me.attributes["hair"].data.foreach_get("value", hair)
     ear = np.zeros(n, np.int32)
     me.attributes["ear"].data.foreach_get("value", ear)
-    shell_tris, skin_faces, head = [], [], set()
+    eye = np.zeros(n, np.int32)
+    me.attributes["eye"].data.foreach_get("value", eye)
+    shell_faces, skin_faces, head = [], [], set()
     for p in me.polygons:
         vs = list(p.vertices)
         if p.material_index == 5 and all(hair[v] == 1 for v in vs):
-            shell_tris += [(vs[0], vs[k], vs[k + 1]) for k in range(1, len(vs) - 1)]
-        elif p.material_index in (0, 1) and not all(ear[v] for v in vs):
-            skin_faces.append(vs)
+            shell_faces.append(vs)
+        elif p.material_index in (0, 1):
+            if not all(ear[v] for v in vs):          # the ears: their convex hulls instead (below)
+                skin_faces.append(vs)
             if p.material_index == 0:
                 head.update(vs)
     n_keep = int((hair != HAIR_ID).sum())
     assert (hair[n_keep:] == HAIR_ID).all(), "the cards are not the last vertices"
-    bvh = BVHTree.FromPolygons([Vector(p) for p in P[:n_keep]], skin_faces)
+    P, N = P[:n_keep], N[:n_keep]
+    shell = np.array(sorted({v for f in shell_faces for v in f}))
+    cap = P.copy()
+    cap[shell] += N[shell] * CAP_GAP
+    shell_tris = np.array([(f[0], f[k], f[k + 1]) for f in shell_faces for k in range(1, len(f) - 1)])
+    # the cap's height above each skin vertex (along its normal), smoothed; per skin face its mean
+    cap_bvh = BVHTree.FromPolygons([Vector(p) for p in cap], shell_faces)
+    skin_v = np.array(sorted({v for f in skin_faces for v in f}))
+    lift = np.zeros(n_keep)
+    for v in skin_v:
+        hit = cap_bvh.ray_cast(Vector(P[v] - N[v] * 0.05), Vector(N[v]), 4.0)
+        if hit[0] is not None:
+            lift[v] = hit[3] - 0.05
+    nb = [[] for _ in range(n_keep)]
+    for f in skin_faces:
+        for i, v in enumerate(f):
+            nb[v] += [f[i - 1], f[(i + 1) % len(f)]]
+    for _ in range(3):
+        lift[skin_v] = 0.5 * lift[skin_v] + 0.5 * np.array([lift[nb[v]].mean() for v in skin_v])
+    face_lift = np.array([lift[f].mean() for f in skin_faces])
+    # each ear's convex hull (well-defined normals: hair drapes over the ear instead of folding into its folds)
+    coll_P, coll_F = [Vector(p) for p in P], list(skin_faces)
+    E = np.nonzero(ear[:n_keep])[0]
+    for sgn in (-1, 1):
+        bm = bmesh.new()
+        for v in E[np.sign(P[E, 0]) == sgn]:
+            bm.verts.new(Vector(P[v]))
+        res = bmesh.ops.convex_hull(bm, input=bm.verts)
+        bm.verts.ensure_lookup_table()
+        geom = [g for g in res["geom"] if isinstance(g, bmesh.types.BMFace)]
+        bmesh.ops.recalc_face_normals(bm, faces=geom)
+        base = len(coll_P)
+        idx = {v: base + i for i, v in enumerate(bm.verts)}
+        coll_P += [v.co.copy() for v in bm.verts]
+        coll_F += [[idx[v] for v in f.verts] for f in geom]
+        bm.free()
+    face_lift = np.concatenate([face_lift, np.zeros(len(coll_F) - len(skin_faces))])
+    bvh = BVHTree.FromPolygons(coll_P, coll_F)
     bpy.data.objects.remove(ob)
-    return dict(P=P[:n_keep], N=N[:n_keep], tris=np.array(shell_tris), bvh=bvh, ear=np.nonzero(ear[:n_keep])[0],
-                shell=np.nonzero(hair[:n_keep] == 1)[0], n=n_keep,
-                head=np.array(sorted(head)))
+    return dict(P=P, N=N, n=n_keep, shell=shell, shell_faces=shell_faces, tris=shell_tris, cap=cap, bvh=bvh,
+                face_lift=face_lift, skin_v=skin_v, ear=np.nonzero(ear[:n_keep])[0], head=np.array(sorted(head)),
+                eye=np.nonzero(eye[:n_keep])[0])
 
 
-def sample_roots(m):
-    """N_CARDS points on the shell (triangle, barycentric), blue noise (dart throwing, the radius shrunk until
-    there are enough)"""
-    T = m["P"][m["tris"]]
-    area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
-    M = 30 * N_CARDS
-    t = RNG.choice(len(T), M, p=area / area.sum())
-    r1, r2 = np.sqrt(RNG.uniform(0, 1, M)), RNG.uniform(0, 1, M)
-    bary = np.stack([1 - r1, r1 * (1 - r2), r1 * r2], 1)
-    X = (T[t] * bary[:, :, None]).sum(1)
-    r = 1.2 * np.sqrt(area.sum() / N_CARDS)
-    while True:
-        grid, keep = {}, []
-        for i, x in enumerate(X):
-            c = tuple((x // r).astype(int))
-            if any(np.linalg.norm(X[j] - x) < r for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
-                   for j in grid.get((c[0] + dx, c[1] + dy, c[2] + dz), ())):
-                continue
-            grid.setdefault(c, []).append(i)
-            keep.append(i)
-            if len(keep) == N_CARDS:
-                break
-        if len(keep) == N_CARDS:
-            break
-        r *= 0.95
-    keep = np.array(keep)
-    print("roots: %d on %.0f cm2 of shell, spacing %.2f cm" % (N_CARDS, area.sum(), r), flush=True)
-    return t[keep], bary[keep]
+def surface(m, q):
+    """signed height of point q (cm) above the collision surface (the skin, raised to the cap over the scalp), and
+    the surface normal there"""
+    loc, nrm, idx, _ = m["bvh"].find_nearest(Vector(q))
+    d = (q[0] - loc[0]) * nrm[0] + (q[1] - loc[1]) * nrm[1] + (q[2] - loc[2]) * nrm[2]
+    return d - m["face_lift"][idx], nrm
 
 
 def frame(m):
-    """head landmarks on this sex's shell (cm): front and back of the shell, crown (whorl), top of the ears"""
+    """head landmarks (cm): front and back of the shell, crown (whorl), the ears (top, front), the face zone (the eyes'
+    outer corners' x, its top and bottom)"""
     S = m["P"][m["shell"]]
     yf, yb, zt = S[:, 1].min(), S[:, 1].max(), S[:, 2].max()
     crown = S[np.argmin(np.linalg.norm(S - (0, yf + 0.62 * (yb - yf), zt + 5), axis=1))]
     E = m["P"][m["ear"]]
     F = dict(yf=yf, yb=yb, crown=crown, ear_z=E[:, 2].max(), ear_y=E[:, 1].min())
-    # the ears' outer side per height (0.5 cm bins from their top down) and their front-back extent
-    F["ear_y1"], F["ear_zb"] = E[:, 1].max(), E[:, 2].min()
-    F["ear_w"] = np.array([np.abs(E[(E[:, 2] <= F["ear_z"] - 0.5 * i) & (E[:, 2] > F["ear_z"] - 0.5 * (i + 1)), 0]).max(initial=0.0)
-                           for i in range(int((F["ear_z"] - F["ear_zb"]) / 0.5) + 1)])
-    # the face's half width per height (head skin in front of the ears), 0.5 cm bins from FACE_TOP above the ears down
+    Y = m["P"][m["eye"]]
     H = m["P"][m["head"]]
-    F["face_z0"] = F["ear_z"] + FACE_TOP
-    H = H[(H[:, 1] < F["ear_y"]) & (H[:, 2] < F["face_z0"])]
-    F["face_w"] = np.array([np.abs(H[(H[:, 2] <= F["face_z0"] - 0.5 * i) & (H[:, 2] > F["face_z0"] - 0.5 * (i + 1)), 0]).max(initial=0.0)
-                            for i in range(70)])
+    F["eye_x"] = np.abs(Y[:, 0]).max()
+    F["face_z0"] = Y[:, 2].max() + FACE_TOP
+    F["face_z1"] = H[H[:, 1] < F["ear_y"] - FACE_BACK][:, 2].min()
     return F
 
 
-def over_ears(q, F):
-    """a point beside an ear is moved out sideways to EAR_CLEAR outside it (hair drapes over the ears)"""
-    if not (F["ear_y"] - 0.5 < q[1] < F["ear_y1"] + 0.5 and F["ear_zb"] - 0.5 < q[2] < F["ear_z"] + 0.5):
-        return q
-    i = int(np.clip((F["ear_z"] - q[2]) / 0.5, 0, len(F["ear_w"]) - 1))
-    w = F["ear_w"][max(i - 1, 0):i + 2].max() + EAR_CLEAR
-    if abs(q[0]) < w:
-        q = q.copy()
-        q[0] = w if q[0] >= 0 else -w
-    return q
-
-
-def keep_off_face(q, F):
-    """a point in front of the ears, below FACE_TOP above their top, is moved out sideways to beside the face"""
-    if q[2] >= F["face_z0"] or q[1] >= F["ear_y"]:
-        return q
-    i = min(int((F["face_z0"] - q[2]) / 0.5), len(F["face_w"]) - 1)
-    w = F["face_w"][i] + FACE_CLEAR
-    if w > FACE_CLEAR and abs(q[0]) < w:
-        q = q.copy()
-        q[0] = w if q[0] >= 0 else -w
-    return q
-
-
-def bald_order(P, F, cover_line, sex, rnd):
-    """balding order (0..~1.2: gone when Baldness passes it) at points P (cm) of this sex's head (frame F).
-    male: min(front, crown); front = distance back from the hairline (cover_line(x): its y), the temples counted
-    nearer; crown = distance from the whorl; below the horseshoe line (round the ears, lower at the back) never.
-    female: diffuse (rnd) thinning out from the parting's top, the front hairline last"""
-    x, y, z = P[:, 0], P[:, 1], P[:, 2]
-    yf_x = cover_line(x)
-    span = F["crown"][1] - F["yf"]
-    df = y - yf_x
-    if sex == "male":
-        temple = 3.0 * np.clip((np.abs(x) - 1.5) / 3.5, 0, 1)
-        front = (df - temple + 1.0) / span
-        crown = 0.3 + 0.7 * np.linalg.norm(P - F["crown"], axis=1) / 10.0
-        lev = np.minimum(front, crown)
-        back = np.clip((y - F["ear_y"]) / max(F["yb"] - F["ear_y"], 1e-3), 0, 1)
-        zl = F["ear_z"] + 2.0 - 4.0 * back
-        lev = np.maximum(lev, 1.2 * (1 - smoothstep(zl - 1, zl + 1, z)))
-        return lev + 0.04 * (rnd - 0.5)
-    top = np.hypot(x - PART_X * 0.5, (y - (F["yf"] + 0.4 * span)) * 0.7)
-    lev = 0.25 + 0.75 * np.clip(top / 9.0, 0, 1)
-    lev = lev + 0.4 * (1 - smoothstep(0.5, 2.0, df))
-    return lev + 0.35 * (rnd - 0.5)
+def keep_off_face(X, F, clear):
+    """points (S, n, 3) in the face zone (in front of the ears, from above the eyes to the chin) moved out sideways to
+    clear (S,) cm outside the eyes' outer corners"""
+    w = F["eye_x"] + clear[:, None]
+    sel = (X[..., 2] < F["face_z0"]) & (X[..., 2] > F["face_z1"]) & (X[..., 1] < F["ear_y"] - FACE_BACK) &         (np.abs(X[..., 0]) < w)
+    X[..., 0] = np.where(sel, np.where(X[..., 0] >= 0, w, -w), X[..., 0])
+    return X
 
 
 def comb_dir(P, n, F):
@@ -230,102 +226,229 @@ def comb_dir(P, n, F):
     in front of the crown; away from the crown behind it"""
     c = F["crown"]
     ff = np.clip((c[1] - P[:, 1]) / (c[1] - F["yf"]), 0, 1)
-    xp = PART_X * ff
-    side = np.where(P[:, 0] >= xp, 1.0, -1.0)
+    side = np.where(P[:, 0] >= PART_X * ff, 1.0, -1.0)
     v_front = np.stack([side, BACK_SWEEP * ff, np.zeros(len(P))], 1)
-    v_back = unit(P - c)
-    w = (P[:, 1] >= c[1]).astype(float)[:, None]
-    v = v_front * (1 - w) + v_back * w
+    w = smoothstep(c[1] - 1.5, c[1] + 1.5, P[:, 1])[:, None]
+    v = v_front * (1 - w) + unit(P - c) * w
     v = v - (v * n).sum(1, keepdims=True) * n
     return unit(v)
 
 
-def grow(m, root, n, d0, length, layer, F):
-    """one strand: SEGS + 1 points (cm), their surface normals and arc length"""
-    s = length * (np.arange(SEGS + 1) / SEGS) ** SEG_POW
-    loc, nrm, _, _ = m["bvh"].find_nearest(Vector(root))
-    h0 = float(np.dot(root - np.array(loc), np.array(nrm))) + ROOT_GAP
-    p = root + n * ROOT_GAP
-    d = unit(d0 + 0.25 * n)
-    pts, nrms = [p.copy()], [n.copy()]
-    for i in range(1, SEGS + 1):
-        ds = s[i] - s[i - 1]
-        d = unit(d + GRAVITY * ds * np.array((0.0, 0.0, -1.0)))
-        q = p + d * ds
-        loc, nrm, _, _ = m["bvh"].find_nearest(Vector(q))
-        loc, nrm = np.array(loc), np.array(nrm)
-        dist = float(np.dot(q - loc, nrm))
-        target = h0 + layer * min(1.0, s[i] / RISE)
-        if dist < target:
-            q = q + nrm * (target - dist)
-        elif loc[2] > F["attract_z"]:
-            q = q - nrm * ATTRACT * (dist - target)
-        d = unit(q - p)                       # the ears and the face move the point, not its direction (no flaring)
-        q = keep_off_face(over_ears(q, F), F)
-        p = q
-        pts.append(p.copy())
-        nrms.append(nrm)
-    return np.array(pts), np.array(nrms), s
+def sample_roots(m, covs):
+    """per layer its roots on the shell (triangle, barycentric), blue noise among points with hair (either sex)
+    above the layer's height"""
+    ear_z = m["P"][m["ear"]][:, 2].max()
+    T = m["P"][m["tris"]]
+    area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    M = 6000
+    t = RNG.choice(len(T), M, p=area / area.sum())
+    r1, r2 = np.sqrt(RNG.uniform(0, 1, M)), RNG.uniform(0, 1, M)
+    bary = np.stack([1 - r1, r1 * (1 - r2), r1 * r2], 1)
+    ok = np.maximum(*[c(t, bary) for c in covs]) > 0.5
+    t, bary = t[ok], bary[ok]
+    X = (T[t] * bary[:, :, None]).sum(1)
+    out = []
+    for L in LAYERS:
+        zone = np.ones(len(X), bool) if L["above"] is None else X[:, 2] > ear_z + L["above"]
+        hair_area = area.sum() * ok.mean() * zone.mean()
+        order = RNG.permutation(np.nonzero(zone)[0])
+        r = 1.1 * np.sqrt(hair_area / L["n"])
+        while True:
+            keep = []
+            for i in order:
+                if all(np.linalg.norm(X[j] - X[i]) >= r for j in keep):
+                    keep.append(i)
+                    if len(keep) == L["n"]:
+                        break
+            if len(keep) == L["n"]:
+                break
+            r *= 0.95
+        out.append((t[keep], bary[keep]))
+        print("roots: layer of %d, %.2f cm apart (%.0f cm2 of hair)" % (L["n"], r, hair_area), flush=True)
+    return out
 
 
-def cards(sex, m, t, bary, rnd):
-    """this sex's cards: straight and curly vertex positions (cm, per card 2 (SEGS + 1): left, right per point),
-    arc length per vertex, coverage and balding order per card, the shell vertices' balding order"""
+def simulate(m, F, R0, d0, length, gap, clear):
+    """the strands (S, CHAIN, 3) draped from roots R0 in directions d0; length (S,) cm; gap (S,) layer heights.
+    Returns the points and the surface normals at them"""
+    S = len(R0)
+    seg = length / (CHAIN - 1)
+    s = seg[:, None] * np.arange(CHAIN)[None, :]
+    margin = gap[:, None] * np.clip(s / RISE, 0, 1) + ROOT_GAP
+    # start: grown along the surface, bent down
+    X = np.zeros((S, CHAIN, 3))
+    for k in range(S):
+        p, d = R0[k].copy(), d0[k].copy()
+        X[k, 0] = p
+        for i in range(1, CHAIN):
+            d = unit(d + 0.08 * seg[k] * np.array((0.0, 0.0, -1.0)))
+            q = p + d * seg[k]
+            h, nrm = surface(m, q)
+            if h < margin[k, i]:
+                q = q + np.array(nrm) * (margin[k, i] - h)
+            d = unit(q - p)
+            p = q
+            X[k, i] = p
+    X = keep_off_face(X, F, clear)
+    X1 = R0 + d0 * seg[:, None]
+    Xp = X.copy()
+    inv = np.ones((S, CHAIN))
+    inv[:, :2] = 0
+    for it in range(ITERS):
+        V = (X - Xp) * DAMP
+        Xp = X.copy()
+        X = X + V
+        X[:, 2:, 2] -= GRAVITY
+        for _ in range(CONSTRAINT_PASSES):
+            for par in (0, 1):
+                i = np.arange(par, CHAIN - 1, 2)
+                dv = X[:, i + 1] - X[:, i]
+                L = np.linalg.norm(dv, axis=2, keepdims=True) + 1e-9
+                wa, wb = inv[:, i, None], inv[:, i + 1, None]
+                corr = (L - seg[:, None, None]) / L * dv / np.maximum(wa + wb, 1e-9)
+                X[:, i] += wa * corr
+                X[:, i + 1] -= wb * corr
+            for step, frac in ((2, BEND[0]), (4, BEND[1])):
+                i = np.arange(0, CHAIN - step)
+                dv = X[:, i + step] - X[:, i]
+                L = np.linalg.norm(dv, axis=2, keepdims=True) + 1e-9
+                rest = frac * step * seg[:, None, None]
+                wa, wb = inv[:, i, None], inv[:, i + step, None]
+                short = np.minimum(L - rest, 0.0)
+                corr = 0.5 * short / L * dv / np.maximum(wa + wb, 1e-9)
+                X[:, i] += wa * corr
+                X[:, i + step] -= wb * corr
+            X[:, 0], X[:, 1] = R0, X1
+        # collision, friction
+        for k in range(S):
+            for i in range(2, CHAIN):
+                h, nrm = surface(m, X[k, i])
+                if h < margin[k, i]:
+                    X[k, i] += np.array(nrm) * (margin[k, i] - h)
+                    Xp[k, i] = X[k, i] - (1 - FRICTION) * (X[k, i] - Xp[k, i])
+        X = keep_off_face(X, F, clear)
+        X[:, 0], X[:, 1] = R0, X1
+        # bending stiffness: each point pulled towards its neighbours' middle (straightens, no coiling)
+        for _ in range(STRAIGHTEN[0]):
+            X[:, 2:-1] += STRAIGHTEN[1] * (0.5 * (X[:, 1:-2] + X[:, 3:]) - X[:, 2:-1])
+            X[:, -1] += STRAIGHTEN[1] * (2 * X[:, -2] - X[:, -3] - X[:, -1])
+        # inextensible: follow the leader from the root (the moved points' velocity corrected, DFTL)
+        Xb = X.copy()
+        for i in range(2, CHAIN):
+            X[:, i] = X[:, i - 1] + unit(X[:, i] - X[:, i - 1]) * seg[:, None]
+        Xp += FTL_DAMP * (X - Xb)
+        if it in (ITERS // 2, ITERS - 1):
+            stretch = np.linalg.norm(np.diff(X, axis=1), axis=2).sum(1) / length
+            print("  iteration %d: still moving %.3f cm (max), length x%.3f (max)" % (
+                it, np.abs(V).max(), stretch.max()), flush=True)
+    # light smoothing (not the pinned root), then once more out of the surface
+    for _ in range(2):
+        X[:, 2:-1] = 0.5 * X[:, 2:-1] + 0.25 * (X[:, 1:-2] + X[:, 3:])
+    Nrm = np.zeros_like(X)
+    for k in range(S):
+        for i in range(CHAIN):
+            h, nrm = surface(m, X[k, i])
+            if i >= 2 and h < margin[k, i]:
+                X[k, i] += np.array(nrm) * (margin[k, i] - h)
+            Nrm[k, i] = nrm
+    return X, Nrm
+
+
+def resample(X, Nrm):
+    """a strand's SEGS + 1 card points, placed by length and turning (ANG_COST), their arc length and normals"""
+    d = np.diff(X, axis=0)
+    ds = np.linalg.norm(d, axis=1)
+    t = unit(d)
+    ang = np.arccos(np.clip((t[1:] * t[:-1]).sum(1), -1, 1))
+    cost = ds / ds.mean() + np.concatenate([[0], ang / ANG_COST]) * 0.5 + np.concatenate([ang / ANG_COST, [0]]) * 0.5
+    c = np.concatenate([[0], np.cumsum(cost)])
+    s = np.concatenate([[0], np.cumsum(ds)])
+    ci = np.linspace(0, c[-1], SEGS + 1)
+    si = np.interp(ci, c, s)
+    pts = np.stack([np.interp(si, s, X[:, k]) for k in range(3)], 1)
+    nr = unit(np.stack([np.interp(si, s, Nrm[:, k]) for k in range(3)], 1))
+    return pts, si, nr
+
+
+def cards(sex, m, roots, rnd):
+    """this sex's cards: vertex positions (cm; per card (SEGS + 1) x (ACROSS + 1), row by row from the root), arc
+    length per vertex, the card's length, coverage per card; the cap's coverage per shell vertex"""
     F = frame(m)
-    F["attract_z"] = F["ear_z"] - 1.0
-    tri = m["tris"][t]
-    root = (m["P"][tri] * bary[:, :, None]).sum(1)
-    n = unit((m["N"][tri] * bary[:, :, None]).sum(1))
     cls, _ = HR.closeups(sex)
-    # coverage: the root and 6 points around it
-    a = unit(np.cross(n, np.array((0.0, 0.0, 1.0))) + 1e-6)
-    b = np.cross(n, a)
-    cov = HR.coverage(cls, root, n)
-    for k in range(6):
-        ang = k * np.pi / 3
-        cov = cov + HR.coverage(cls, root + COVER_R * (np.cos(ang) * a + np.sin(ang) * b), n)
-    cov /= 7
-    # hairline y per x (the front-most covered roots near x)
-    hx, hy = root[cov > 0.5, 0], root[cov > 0.5, 1]
-    def cover_line(x):
-        out = np.empty(len(x))
-        for i, xi in enumerate(x):
-            sel = np.abs(hx - xi) < 1.5
-            out[i] = hy[sel].min() if sel.any() else F["yf"]
-        return out
-    d0 = comb_dir(root, n, F)
-    jit = np.radians(DIR_JITTER) * rnd["dir"]
-    d0 = unit(d0 * np.cos(jit)[:, None] + np.cross(n, d0) * np.sin(jit)[:, None])
-    V, Vc, S = [], [], []
-    for k in range(len(root)):
-        pts, nrm, s = grow(m, root[k], n[k], d0[k], LEN * rnd["len"][k], LAYER[0] + (LAYER[1] - LAYER[0]) * rnd["layer"][k], F)
-        tng = np.gradient(pts, axis=0)
-        side = unit(np.cross(nrm, tng))
-        w = (WIDTH[0] + (WIDTH[1] - WIDTH[0]) * s / s[-1])[:, None] / 2
-        wave = CURL_AMP * np.sin(2 * np.pi * s / CURL_WAVE + rnd["phase"][k]) * np.clip(s / 2, 0, 1)
-        lift = CURL_VOLUME * np.clip(s / CURL_RISE, 0, 1) * (0.6 + 0.8 * rnd["layer"][k])
-        curl = pts + side * wave[:, None] + nrm * lift[:, None]
-        V.append(np.stack([pts - side * w, pts + side * w], 1).reshape(-1, 3))
-        Vc.append(np.stack([curl - side * w, curl + side * w], 1).reshape(-1, 3))
-        S.append(np.repeat(s, 2))
-    shell = m["P"][m["shell"]]
-    order = np.maximum(bald_order(root, F, cover_line, sex, rnd["bald"]), 0.01)       # > 0: shown at Baldness 0
-    shell_order = np.maximum(bald_order(shell, F, cover_line, sex, np.full(len(shell), 0.5)), 0.01)
+    scale = C.HEIGHT[sex] / C.HEIGHT["female"]
+    out = dict(V=[], S=[], L=[], cov=[], root=[])
+    for li, (t, bary) in enumerate(roots):
+        Ly = LAYERS[li]
+        tri = m["tris"][t]
+        root = (m["P"][tri] * bary[:, :, None]).sum(1)
+        n = unit((m["N"][tri] * bary[:, :, None]).sum(1))
+        cov = HR.coverage(cls, root, n)
+        d0 = comb_dir(root, n, F)
+        jit = np.radians(DIR_JITTER) * rnd[li]["dir"]
+        d0 = unit(d0 * np.cos(jit)[:, None] + np.cross(n, d0) * np.sin(jit)[:, None])
+        d0 = unit(d0 + ROOT_LIFT[li] * n)
+        back = np.clip((root[:, 1] - F["ear_y"]) / max(F["yb"] - F["ear_y"], 1e-3), 0, 1)
+        front = smoothstep(F["ear_y"] + 1.0, F["ear_y"] - 2.0, root[:, 1])
+        L = (LEN_SIDE + (LEN_BACK - LEN_SIDE) * back) * (1 - front) + LEN_FRONT * front
+        L = L * (1 + V_BACK * back * np.clip(1 - np.abs(root[:, 0]) / V_HALF, 0, 1))
+        L = L * scale * Ly["len"] * rnd[li]["len"]
+        gap = Ly["gap"] + GAP_JIT * (2 * rnd[li]["gap"] - 1)
+        R0 = root + n * (CAP_GAP + ROOT_GAP)
+        print("%s: layer %d: %d strands, %.0f-%.0f cm" % (sex, li, len(R0), L.min(), L.max()), flush=True)
+        X, Nrm = simulate(m, F, R0, d0, L, gap, np.full(len(R0), FACE_CLEAR + 0.5 * Ly["width"] * scale ** 0.5))
+        for k in range(len(R0)):
+            pts, s, nr = resample(X[k], Nrm[k])
+            tng = unit(np.gradient(pts, axis=0))
+            side = unit(np.cross(tng, nr))
+            nr = unit(np.cross(side, tng))
+            w = Ly["width"] * scale ** 0.5 * (W_ROOT + (1 - W_ROOT) * smoothstep(0, 0.25 * L[k], s)) * \
+                (1 - (1 - W_TIP) * smoothstep(0.7 * L[k], L[k], s))
+            rows = []
+            for j in range(ACROSS + 1):
+                u = -1 + 2 * j / ACROSS
+                rows.append(pts + side * (u * w / 2)[:, None] - nr * (SAG * w * u * u)[:, None])
+            V = np.stack(rows, 1)                                  # (SEGS + 1, ACROSS + 1, 3)
+            # the sides out of the surface, along the card's normal (the card bends, it does not tear)
+            for a in range(1, SEGS + 1):
+                for j in (0, ACROSS):
+                    h, nrm = surface(m, V[a, j])
+                    if h < EDGE_GAP:
+                        V[a, j] += nr[a] * (EDGE_GAP - h) / max(float(np.dot(nr[a], nrm)), 0.3)
+            out["V"].append(V.reshape(-1, 3))
+            out["S"].append(np.repeat(s, ACROSS + 1))
+            out["L"].append(s[-1])
+        out["cov"].append(cov)
+        out["root"].append(root)
+    out = {k: (np.concatenate(v) if k in ("cov", "root") else np.array(v)) for k, v in out.items()}
+    out["cap_cov"] = HR.coverage(cls, m["P"][m["shell"]], m["N"][m["shell"]])
     print("%s: %d cards, %.0f%% of them on hair; crown (%.1f, %.1f, %.1f) cm, ears top %.1f cm" % (
-        sex, len(root), 100 * (cov > 0.5).mean(), *F["crown"], F["ear_z"]), flush=True)
-    return dict(V=np.array(V), Vc=np.array(Vc), S=np.array(S), cov=cov, order=order, root=root,
-                shell_order=dict(zip(m["shell"].tolist(), shell_order)))
+        sex, len(out["V"]), 100 * (out["cov"] > 0.5).mean(), *F["crown"], F["ear_z"]), flush=True)
+    return out
 
 
 M = {sex: load(sex) for sex in ("male", "female")}
 assert M["male"]["n"] == M["female"]["n"] and (M["male"]["tris"] == M["female"]["tris"]).all()
-T_ROOT, B_ROOT = sample_roots(M["male"])
-RND = dict(dir=RNG.normal(0, 1, N_CARDS), len=1 + LEN_JITTER * RNG.uniform(-1, 1, N_CARDS),
-           layer=RNG.uniform(0, 1, N_CARDS), phase=RNG.uniform(0, 2 * np.pi, N_CARDS),
-           bald=RNG.uniform(0, 1, N_CARDS), dens=RNG.uniform(0, 1, N_CARDS),
-           strip=RNG.integers(0, int(round(0.5 / CARD_U)), N_CARDS))
-CARDS = {sex: cards(sex, M[sex], T_ROOT, B_ROOT, RND) for sex in M}
-NV = 2 * (SEGS + 1)
+CLS = {sex: HR.closeups(sex)[0] for sex in M}
+
+
+def cov_fn(sex):
+    def f(t, bary):
+        tri = M[sex]["tris"][t]
+        return HR.coverage(CLS[sex], (M[sex]["P"][tri] * bary[:, :, None]).sum(1),
+                           unit((M[sex]["N"][tri] * bary[:, :, None]).sum(1)))
+    return f
+
+
+ROOTS = sample_roots(M["male"], [cov_fn("male"), cov_fn("female")])
+RND = [dict(dir=RNG.normal(0, 1, L["n"]), len=RNG.uniform(*LEN_RAND, L["n"]), gap=RNG.uniform(0, 1, L["n"]),
+            dens=RNG.uniform(0, 1, L["n"]), strip=RNG.choice(L["strips"], L["n"])) for L in LAYERS]
+CARDS = {sex: cards(sex, M[sex], ROOTS, RND) for sex in M}
+T_ROOT = np.concatenate([t for t, _ in ROOTS])
+B_ROOT = np.concatenate([b for _, b in ROOTS])
+DENS = np.concatenate([r["dens"] for r in RND])
+STRIP = np.concatenate([r["strip"] for r in RND])
+N_CARDS = len(T_ROOT)
+NV = (SEGS + 1) * (ACROSS + 1)
 
 
 def build(blend, obj_name, sexes):
@@ -339,87 +462,137 @@ def build(blend, obj_name, sexes):
         me.materials.append(mat)
         slot = len(me.materials) - 1
     assert slot == SLOT_INDEX, "HairCard slot is %d" % slot
-    for name in (UV_DATA, UV_COVER, UV_BALD):
+    for name in (UV_DATA, UV_COVER):
         if name not in me.uv_layers:
             me.uv_layers.new(name=name, do_init=False)
     me.uv_layers.active = me.uv_layers["UVMap"]
     for u in me.uv_layers:
         u.active_render = u.name == "UVMap"
-    sk = me.shape_keys
-    keys = [k.name for k in sk.key_blocks] if sk else []
-    if CURL_KEY not in keys:
-        ob.shape_key_add(name=CURL_KEY, from_mix=False)
-        keys.append(CURL_KEY)
-    kb = me.shape_keys.key_blocks
-    kb[CURL_KEY].slider_min, kb[CURL_KEY].slider_max = 0.0, 1.0
-    kb[CURL_KEY].value = 0.0                                   # a new key starts at 1 (straight hair by default)
+    keys = [k.name for k in me.shape_keys.key_blocks]
     bm = bmesh.new()
     bm.from_mesh(me)
     lay = bm.verts.layers.int["hair"]
     bmesh.ops.delete(bm, geom=[v for v in bm.verts if v[lay] == HAIR_ID], context="VERTS")
     bm.verts.index_update()
     bm.verts.ensure_lookup_table()
-    assert len(bm.verts) == M["male"]["n"], "%s: %d vertices, expected %d" % (blend, len(bm.verts), M["male"]["n"])
+    n0 = M["male"]["n"]
+    assert len(bm.verts) == n0, "%s: %d vertices, expected %d" % (blend, len(bm.verts), n0)
     deform = bm.verts.layers.deform.verify()
     shape = {k: bm.verts.layers.shape[k] for k in keys}
     uv0 = bm.loops.layers.uv["UVMap"]
-    uvd, uvc, uvb = (bm.loops.layers.uv[n] for n in (UV_DATA, UV_COVER, UV_BALD))
-    cm, cf = CARDS["male"], CARDS["female"]
-    own = CARDS[sexes[0]]
-    # the shell's balding order (both sexes)
-    for f in bm.faces:
-        if f.material_index == 5:
-            for l in f.loops:
-                i = l.vert.index
-                l[uvb].uv = (cm["shell_order"].get(i, 0.0), cf["shell_order"].get(i, 0.0))
+    uvd, uvc = bm.loops.layers.uv[UV_DATA], bm.loops.layers.uv[UV_COVER]
+    own_sex = sexes[0]
+    own, cm, cf = CARDS[own_sex], CARDS["male"], CARDS["female"]
+    Pown = M[own_sex]["P"]
+    # every key's positions (cm) of the existing vertices
+    K = {k: np.array([tuple(v[shape[k]]) for v in bm.verts]) * 100 for k in keys}
+    Pf = M["female"]["P"]
+    shared = len(sexes) == 2
+
+    def key_pos(k, Pv, anchor, w):
+        """vertex positions Pv (cm) under key k: moved with the anchor vertices (weights w over them)"""
+        if k == "Body_Sex" and shared:
+            return None
+        return Pv + (w[:, :, None] * (K[k][anchor] - K["Basis"][anchor])).sum(1)
+
+    weights = [dict(v[deform].items()) for v in bm.verts]
+    skin_v = M[own_sex]["skin_v"]
+    kd = KDTree(len(skin_v))
+    for i in skin_v:
+        kd.insert(Vector(Pown[i]), int(i))
+    kd.balance()
     tri = M["male"]["tris"][T_ROOT]
-    basis = {k: np.array([[tuple(bm.verts[i][shape[k]]) for i in t] for t in tri]) for k in keys}   # m
-    root_key = {k: (basis[k] * B_ROOT[:, :, None]).sum(1) for k in keys}
-    nearest = tri[np.arange(N_CARDS), np.argmax(B_ROOT, 1)]
-    weights = [dict(bm.verts[int(i)][deform].items()) for i in nearest]      # before adding vertices
-    new_faces = 0
+    root_v = tri[np.arange(N_CARDS), np.argmax(B_ROOT, 1)]
+    new_verts = []
+    # cards
     for c in range(N_CARDS):
-        w = weights[c]
-        P = own["V"][c] / 100
-        D_curl = (own["Vc"][c] - own["V"][c]) / 100
-        Pf = cf["V"][c] / 100
-        rf = cf["root"][c] / 100
-        rm = own["root"][c] / 100
+        P = own["V"][c]
+        s = own["S"][c]
+        a = smoothstep(*ATTACH, s)
+        near = np.array([kd.find(Vector(p))[1] for p in P])
+        anchor = np.stack([np.full(NV, root_v[c]), near], 1)
+        w = np.stack([1 - a, a], 1)
+        cos = {}
+        for k in keys:
+            if k == "Basis":
+                cos[k] = P
+            elif k == "Body_Sex" and shared:
+                # her draped card, moved with her root / skin like the male's (the key's joint compensation)
+                Pc = cf["V"][c]
+                nf = np.array([kd.find(Vector(p))[1] for p in P])
+                A = np.stack([np.full(NV, root_v[c]), nf], 1)
+                off = (w[:, :, None] * (K[k][A] - Pf[A])).sum(1)
+                cos[k] = Pc + off
+            else:
+                cos[k] = key_pos(k, P, anchor, w)
         vs = []
         for j in range(NV):
-            v = bm.verts.new(Vector(P[j]))
+            v = bm.verts.new(Vector(P[j] / 100))
             v[lay] = HAIR_ID
-            for g, wt in w.items():
-                v[deform][g] = wt
+            wt = {}
+            for g, x in weights[root_v[c]].items():
+                wt[g] = wt.get(g, 0) + (1 - a[j]) * x
+            for g, x in weights[near[j]].items():
+                wt[g] = wt.get(g, 0) + a[j] * x
+            for g, x in wt.items():
+                if x > 1e-4:
+                    v[deform][g] = x
             for k in keys:
-                if k == "Basis":
-                    co = P[j]
-                elif k == CURL_KEY:
-                    co = P[j] + D_curl[j]
-                elif k == "Body_Sex" and len(sexes) == 2:
-                    co = root_key[k][c] + (Pf[j] - rf)
-                else:
-                    co = P[j] + (root_key[k][c] - root_key["Basis"][c])
-                v[shape[k]] = Vector(co)
+                v[shape[k]] = Vector(cos[k][j] / 100)
             vs.append(v)
-        u0 = RND["strip"][c] * CARD_U
+        new_verts += vs
+        u0 = STRIP[c] / STRIPS
+        L = own["L"][c]
         for i in range(SEGS):
-            a, b, cc, d = vs[2 * i], vs[2 * i + 2], vs[2 * i + 3], vs[2 * i + 1]
-            f = bm.faces.new((a, b, cc, d))
-            f.material_index = slot
-            f.smooth = True
-            for l, (j, side) in zip(f.loops, ((2 * i, 0), (2 * i + 2, 0), (2 * i + 3, 1), (2 * i + 1, 1))):
-                s = own["S"][c][j]
-                l[uv0].uv = (u0 + CARD_U * side, s / TEX_LEN)
-                l[uvd].uv = (s, RND["dens"][c])
-                l[uvc].uv = (cm["cov"][c], cf["cov"][c])
-                l[uvb].uv = (cm["order"][c], cf["order"][c])
-            new_faces += 1
+            for j in range(ACROSS):
+                q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                f = bm.faces.new([vs[a_ * (ACROSS + 1) + b_] for a_, b_ in q])
+                f.material_index = slot
+                f.smooth = True
+                for l, (a_, b_) in zip(f.loops, q):
+                    sv = own["S"][c][a_ * (ACROSS + 1)]
+                    l[uv0].uv = (u0 + (0.015 + 0.97 * b_ / ACROSS) / STRIPS, sv / L)
+                    l[uvd].uv = (sv, DENS[c])
+                    l[uvc].uv = (cm["cov"][c], cf["cov"][c])
+    # cap: the shell, CAP_GAP out, its UVs squeezed into CAP_RECT
+    shell = M["male"]["shell"]
+    cap_of = {}
+    cov_m = dict(zip(shell.tolist(), cm["cap_cov"]))
+    cov_f = dict(zip(shell.tolist(), cf["cap_cov"]))
+    Nown = M[own_sex]["N"]
+    for i in shell:
+        off = Nown[i] * CAP_GAP
+        v = bm.verts.new(Vector((Pown[i] + off) / 100))
+        v[lay] = HAIR_ID
+        for g, x in weights[i].items():
+            v[deform][g] = x
+        for k in keys:
+            v[shape[k]] = Vector((K[k][i] + off) / 100)
+        cap_of[int(i)] = v
+    shell_uv = {}
+    for f in list(bm.faces):
+        if f.material_index == 5 and all(l.vert.index in cap_of for l in f.loops):
+            for l in f.loops:
+                shell_uv[l.vert.index] = tuple(l[uv0].uv)
+    u_all = np.array(list(shell_uv.values()))
+    lo, hi = u_all.min(0), u_all.max(0)
+    for fv in M["male"]["shell_faces"]:
+        f = bm.faces.new([cap_of[v] for v in fv])
+        f.material_index = slot
+        f.smooth = True
+        for l, v in zip(f.loops, fv):
+            uv = (np.array(shell_uv[v]) - lo) / (hi - lo)
+            l[uv0].uv = (CAP_RECT[0] + uv[0] * (CAP_RECT[1] - CAP_RECT[0]), CAP_RECT[2] + uv[1] * (CAP_RECT[3] - CAP_RECT[2]))
+            l[uvd].uv = (0.0, 0.5)
+            l[uvc].uv = (cov_m[v], cov_f[v])
     bm.to_mesh(me)
     bm.free()
     me.update()
-    print("%s: %d verts, %d faces (%d cards, %d card faces)" % (blend, len(me.vertices), len(me.polygons), N_CARDS,
-                                                               new_faces), flush=True)
+    n_card_f = N_CARDS * SEGS * ACROSS
+    print("%s: %d verts, %d faces (%d cards: %d faces; cap: %d faces)" % (
+        blend, len(me.vertices), len(me.polygons), N_CARDS, n_card_f, len(M["male"]["shell_faces"])), flush=True)
+    if "HairLength" not in ob.keys():
+        ob["HairLength"] = 60.0
     bpy.ops.wm.save_mainfile()
     export_ue_fbx(ob, arm, os.path.join(C.OUTPUT, blend + ".fbx"))
 

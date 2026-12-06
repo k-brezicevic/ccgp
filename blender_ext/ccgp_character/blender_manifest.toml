@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "ccgp_character"
-version = "0.1.0"
+version = "0.2.0"
 name = "CCGP Character"
-tagline = "Grouped sliders for the CCGP base mesh parameters"
+tagline = "Grouped sliders for the CCGP base mesh parameters, skin and hair"
 maintainer = "k-brezicevic"
 type = "add-on"
 
