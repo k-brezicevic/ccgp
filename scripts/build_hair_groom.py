@@ -27,7 +27,8 @@ Groom (Geometry Nodes; Blender's procedural hair node assets), in rest space, th
                           Body_Sex 1 the hair is exactly hers (female_base's)
   Interpolate Hair Curves child strands on the scalp (CHILD_DENSITY; mask: the coverage of the sex, blended by Body
                           Sex), each from its INTERP nearest guides of its own mesh island (no mixing across the parting)
-  Clump Hair Curves       strands drawn towards their guide
+  Clump Hair Curves       strands drawn towards their guide, then into small locks (FINE_CLUMP, about 3 mm apart)
+  Hair Curves Noise       each strand its own small sway (JITTER): strands cross rather than run parallel
   Frizz / Hair Curves Noise   stray strands, waves
   Face clear              the few strands still entering the box in front of the eyes are left out
   Surface deform          with the scalp (shape keys and armature), from its rest position: each strand turns and
@@ -35,7 +36,7 @@ Groom (Geometry Nodes; Blender's procedural hair node assets), in rest space, th
                           the original mesh, the male body in base_shared)
   Shrinkwrap Hair Curves  nothing below the collider
   Trim Hair Curves        cut to Hair Length (each strand x a random LEN_CUT_RAND..1); below 0.5 cm none
-  Set Hair Curve Profile  strand radius, tapering to the tip
+  Set Hair Curve Profile  strand radius (0.08 mm across at the root), tapering to a tenth at the tip
 Material Hair_Strands: Principled Hair BSDF (Huang model, melanin); Cycles renders the strands.
 
 Parameters (custom properties on the body, shown by the CCGP Character extension under "Hair"; PROPS): HairLength
@@ -82,18 +83,21 @@ V_BACK = 0.12
 V_HALF = 9.0
 EAR_PAD = 1.12
 COVER = 0.5              # coverage: hair where above this
-CHILD_DENSITY = 50.0     # child strands per cm2 of scalp with hair
+CHILD_DENSITY = 150.0    # child strands per cm2 of scalp with hair (a real scalp: 150-250)
 INTERP = 4
 CLUMP = dict(factor=0.55, shape=0.35, tip_spread=0.0015)   # towards each strand's guide (m)
+FINE_CLUMP = dict(factor=0.5, distance=0.003, shape=0.5, tip_spread=0.0005)   # small locks inside them (m)
 FRIZZ = dict(factor=0.25, distance=0.004)
 NOISE = dict(distance=0.003, scale=25.0)
+JITTER = dict(distance=0.0006, scale=150.0)   # m: each strand its own small sway, so they cross, not run parallel
 COLLIDE_OFFSET = 0.0012  # m
-RADIUS = 0.00006         # m, strand radius at the root
+RADIUS = 0.00004         # m, strand radius at the root (0.08 mm across, real hair 0.07-0.1)
+TIP = 0.1                # the radius at the tip, x RADIUS
 LEN_CUT_RAND = 0.88
 MELANIN, REDNESS, ROUGHNESS = 0.62, 0.35, 0.32
 # body custom property, groom input (or material input), default, min, max, description
 PROPS = (("HairLength", "Hair Length", 60.0, 0.0, 60.0, "Hair length in cm (0 = the buzz cut; 60 = the full style)"),
-         ("HairDensity", "Viewport Amount", 0.35, 0.0, 1.0,
+         ("HairDensity", "Viewport Amount", 0.2, 0.0, 1.0,
           "Share of the strands shown in the viewport (renders always use every strand)"),
          ("HairClump", "Clump", CLUMP["factor"], 0.0, 1.0, "Strands drawn together into clumps"),
          ("HairFrizz", "Frizz", FRIZZ["factor"], 0.0, 1.0, "Stray, frizzy strands"),
@@ -761,6 +765,11 @@ def groom_tree(scalp, collider, mat, density, zones):
                   Seed=5)
     nt.links.new(interp.outputs["Guide Index"], clump.inputs["Guide Index"])   # its own guide: not across the parting
     nt.links.new(gin.outputs["Clump"], clump.inputs["Factor"])
+    fine = group("Clump Hair Curves", Factor=FINE_CLUMP["factor"], Shape=FINE_CLUMP["shape"],
+                 Tip_Spread=FINE_CLUMP["tip_spread"], Existing_Guide_Map=False, Guide_Distance=FINE_CLUMP["distance"],
+                 Seed=13)
+    jitter = group("Hair Curves Noise", Distance=JITTER["distance"], Scale=JITTER["scale"], Offset_per_Curve=1.0,
+                   Seed=17)
     frizz = group("Frizz Hair Curves", Distance=FRIZZ["distance"], Seed=9)
     nt.links.new(gin.outputs["Frizz"], frizz.inputs["Factor"])
     noise = group("Hair Curves Noise", Scale=NOISE["scale"], Seed=11)
@@ -798,10 +807,10 @@ def groom_tree(scalp, collider, mat, density, zones):
     gone = nt.nodes.new("GeometryNodeDeleteGeometry")
     gone.domain = "CURVE"
     nt.links.new(math("LESS_THAN", gin.outputs["Hair Length"], 0.5), gone.inputs["Selection"])
-    prof = group("Set Hair Curve Profile", Radius=RADIUS, Shape=0.3, Factor_Min=0.3)
+    prof = group("Set Hair Curve Profile", Radius=RADIUS, Shape=0.3, Factor_Min=TIP)
     setm = nt.nodes.new("GeometryNodeSetMaterial")
     setm.inputs["Material"].default_value = mat
-    chain = [gin, blend, interp, clump, frizz, noise, clear, deform, wrap, trim, gone, prof, setm, gout]
+    chain = [gin, blend, interp, clump, fine, jitter, frizz, noise, clear, deform, wrap, trim, gone, prof, setm, gout]
     for a, b in zip(chain, chain[1:]):
         nt.links.new(a.outputs[0], b.inputs[0])
     for i, n in enumerate(chain):

@@ -68,16 +68,19 @@ falling beside the face and onto the shoulders and the back. Not in the FBX (FBX
   each body by a strand simulation (gravity, exact length, straightening, friction, collision with the skin and the
   shell, the ears as ellipsoids, the face kept clear from the hairline down). Lengths 34 cm in front of the ears,
   42 at the sides, 48 at the back (female; the male x his height ratio).
-- Strands (Geometry Nodes, Blender's procedural hair node assets): Interpolate Hair Curves (about 26,000 / 30,000
+- Strands (Geometry Nodes, Blender's procedural hair node assets): Interpolate Hair Curves (150 per cm², about 78,000 / 89,000
   strands, female / male, where the photos show hair; the scalp cut at the parting so strands never mix the two
-  combing directions), Clump, Frizz, Hair Curves Noise, a surface deform (each strand rigid with the scalp, from its rest position), Shrinkwrap (out of the skin),
-  Trim (the length), Set Hair Curve Profile (tapering strands).
+  combing directions), Clump (towards the guides, then into small locks about 3 mm apart), a small sway per strand
+  (so strands cross rather than run parallel), Frizz, Hair Curves Noise, a surface deform (each strand rigid with the scalp, from its rest position), Shrinkwrap (out of the skin),
+  Trim (the length), Set Hair Curve Profile (0.08 mm across at the root, tapering to a tenth at the tip). Count, thickness, taper and
+  clumping are the strands' geometry, so they carry over to a UE5 groom; the material and render settings do not.
 - Follows the body: the groom's surface `Hair_Scalp` and its collider `Hair_Collider` carry the body's shape keys
   (driven by the body's) and skin weights, so the hair follows the parameters, the expressions and the pose. In
   `base_shared`, `Body_Sex` blends the male hair into the female hair (at 1 exactly `female_base`'s).
 - Material `Hair_Strands`: Principled Hair BSDF (Huang model), colour by melanin.
 - Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairLength` (cm, 0-60; 0 = the buzz
-  cut), `HairDensity` (share of the strands in the viewport; renders use all), `HairClump`, `HairFrizz`, `HairWave`,
+  cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
+  0.1 is as fast as the old groom), `HairClump`, `HairFrizz`, `HairWave`,
   `HairMelanin`, `HairRedness`.
 - `GROOM_REUSE=1` reuses the last simulated guides (`work/groom_guides_<sex>.npy`) to rebuild only the groom.
 
