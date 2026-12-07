@@ -1,0 +1,877 @@
+"""Long scalp hair as a native Blender Hair Curves groom (strands) on the three outputs (run after build_materials.py).
+
+  blender -b --factory-startup -P scripts/build_hair_groom.py
+
+GROOM_REUSE=1 reuses the simulated guides of the last run (work/groom_guides_<sex>.npy) to rebuild only the groom.
+The FBX files are not touched (FBX has no hair curves; the export takes the body mesh and the armature only).
+
+Guides. GUIDES guide curves rooted on the hair shell where either sex has hair (blue noise; the same roots, as
+triangle + barycentric, on both sexes: one topology), draped on each sex's body with a strand simulation
+(position-based dynamics: gravity, inextensible, straightening, friction, collision with the skin raised to the hair
+shell, the ears as ellipsoids, the face kept clear from that sex's hairline down). Combed away from a parting PART_X
+cm left of the middle in front of the crown, away from the crown behind it; roots higher on the head lie further out
+(GAP), as hair does. Lengths LEN_FRONT / LEN_SIDE / LEN_BACK (female; the male x his height ratio).
+
+Objects (collection "CCGP_Hair"; Hair_Scalp and Hair_Collider hidden, not rendered):
+  Hair_Scalp     the hair shell where there is hair: the groom's surface (UVMap, rest position), the parting in front
+                 of the crown cut into its own mesh island (per shell face; the guides comb to the same side); per
+                 vertex density_m / density_f (the photos' coverage)
+  Hair_Collider  skin (no ears) + hair shell, what strands are kept out of
+  Hair           the guide curves (surface Hair_Scalp) and the groom modifier
+Both meshes carry the body's shape keys (each driven by the body's key) and its skin weights (armature modifier), so
+the hair follows the parameters, the expressions and the pose.
+
+Groom (Geometry Nodes; Blender's procedural hair node assets), in rest space, then deformed:
+  Body Sex blend          (base_shared) guide points + sex_offset x Body Sex: the male guides blend into the female
+                          ones; the scalp's rest position blends the same way (Hair_Scalp's "Rest" modifier), so at
+                          Body_Sex 1 the hair is exactly hers (female_base's)
+  Interpolate Hair Curves child strands on the scalp (CHILD_DENSITY; mask: the coverage of the sex, blended by Body
+                          Sex), each from its INTERP nearest guides of its own mesh island (no mixing across the parting)
+  Clump Hair Curves       strands drawn towards their guide
+  Frizz / Hair Curves Noise   stray strands, waves
+  Face clear              the few strands still entering the box in front of the eyes are left out
+  Surface deform          with the scalp (shape keys and armature), from its rest position: each strand turns and
+                          moves with the scalp frame at its root (the built-in Deform Curves on Surface moves from
+                          the original mesh, the male body in base_shared)
+  Shrinkwrap Hair Curves  nothing below the collider
+  Trim Hair Curves        cut to Hair Length (each strand x a random LEN_CUT_RAND..1); below 0.5 cm none
+  Set Hair Curve Profile  strand radius, tapering to the tip
+Material Hair_Strands: Principled Hair BSDF (Huang model, melanin); Cycles renders the strands.
+
+Parameters (custom properties on the body, shown by the CCGP Character extension under "Hair"; PROPS): HairLength
+(cm), HairDensity (viewport amount; renders always use every strand), HairClump, HairFrizz, HairWave, HairMelanin,
+HairRedness. They drive the groom modifier's inputs and the material.
+"""
+import os
+import sys
+
+import bpy
+import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common as C  # noqa: E402
+import hair as HR  # noqa: E402
+
+GUIDES = 240
+CHAIN = 48               # simulated points per guide
+ITERS = 300
+CONSTRAINT_PASSES = 4
+GRAVITY = 0.05           # cm per iteration
+DAMP = 0.9
+BEND = (0.97, 0.9)
+FRICTION = 0.4
+STRAIGHTEN = (3, 0.35)
+FTL_DAMP = 0.9
+GAP = (0.2, 1.3)         # cm above the hair shell: roots at the ears' top .. at the crown
+GAP_JIT = 0.12
+RISE = 3.0               # cm from the root to the full height
+ROOT_LIFT = 0.3
+GROW_BEND = 0.25         # the start shape: each step turned this much (tan) downwards
+ROOT_GAP = 0.05
+PART_X = 2.0
+BACK_SWEEP = 1.0
+DIR_JITTER = 5.0         # deg
+LEN_FRONT, LEN_SIDE, LEN_BACK = 34.0, 42.0, 48.0   # cm (female; male x his height ratio)
+LEN_RAND = (0.93, 1.06)
+FACE_CLEAR = 2.5         # cm outside the eyes' outer corners
+FACE_TOP = 2.5
+FACE_BACK = 2.0
+V_BACK = 0.12
+V_HALF = 9.0
+EAR_PAD = 1.12
+COVER = 0.5              # coverage: hair where above this
+CHILD_DENSITY = 50.0     # child strands per cm2 of scalp with hair
+INTERP = 4
+CLUMP = dict(factor=0.55, shape=0.35, tip_spread=0.0015)   # towards each strand's guide (m)
+FRIZZ = dict(factor=0.25, distance=0.004)
+NOISE = dict(distance=0.003, scale=25.0)
+COLLIDE_OFFSET = 0.0012  # m
+RADIUS = 0.00006         # m, strand radius at the root
+LEN_CUT_RAND = 0.88
+MELANIN, REDNESS, ROUGHNESS = 0.62, 0.35, 0.32
+# body custom property, groom input (or material input), default, min, max, description
+PROPS = (("HairLength", "Hair Length", 60.0, 0.0, 60.0, "Hair length in cm (0 = the buzz cut; 60 = the full style)"),
+         ("HairDensity", "Viewport Amount", 0.35, 0.0, 1.0,
+          "Share of the strands shown in the viewport (renders always use every strand)"),
+         ("HairClump", "Clump", CLUMP["factor"], 0.0, 1.0, "Strands drawn together into clumps"),
+         ("HairFrizz", "Frizz", FRIZZ["factor"], 0.0, 1.0, "Stray, frizzy strands"),
+         ("HairWave", "Waviness", 1.0, 0.0, 3.0, "Gentle waves along the strands"),
+         ("HairMelanin", "Melanin", MELANIN, 0.0, 1.0, "Hair colour: 0 blond .. 1 black"),
+         ("HairRedness", "Melanin Redness", REDNESS, 0.0, 1.0, "Hair colour: share of red pigment"))
+GROOM_INPUTS = ("Hair Length", "Viewport Amount", "Clump", "Frizz", "Waviness", "Body Sex")
+BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
+          ("base_shared", "base", ("male", "female")))
+COLL, HAIR, SCALP, COLLIDER, TREE, MAT = "CCGP_Hair", "Hair", "Hair_Scalp", "Hair_Collider", "CCGP_Groom", "Hair_Strands"
+ASSETS = ("Interpolate Hair Curves", "Clump Hair Curves", "Frizz Hair Curves", "Hair Curves Noise",
+          "Shrinkwrap Hair Curves", "Trim Hair Curves", "Set Hair Curve Profile")
+RNG = np.random.default_rng(7)
+
+
+def smoothstep(a, b, x):
+    t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def unit(v):
+    return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
+
+
+# ---------------------------------------------------------------- the bodies, the guides
+
+def load(sex):
+    """that sex's body (cm): positions, normals, the hair shell (faces, fan triangles with their loops, UVs), skin
+    collision surface (raised to the shell over the scalp), the ears as ellipsoids, eyes, head, hair coverage"""
+    bpy.ops.wm.open_mainfile(filepath=os.path.join(C.OUTPUT, f"{sex}_base.blend"))
+    me = bpy.data.objects[f"{sex}_base"].data
+    n = len(me.vertices)
+    P = np.zeros(n * 3)
+    me.vertices.foreach_get("co", P)
+    P = P.reshape(-1, 3) * 100
+    N = np.zeros(n * 3)
+    me.vertices.foreach_get("normal", N)
+    N = N.reshape(-1, 3)
+    att = {}
+    for a in ("hair", "ear", "eye"):
+        v = np.zeros(n, np.int32)
+        me.attributes[a].data.foreach_get("value", v)
+        att[a] = v
+    uv = np.zeros(len(me.loops) * 2)
+    me.uv_layers["UVMap"].data.foreach_get("uv", uv)
+    shell_faces, shell_loops, skin_faces, head = [], [], [], set()
+    for p in me.polygons:
+        vs = list(p.vertices)
+        if p.material_index == 5 and all(att["hair"][v] == 1 for v in vs):
+            shell_faces.append(vs)
+            shell_loops.append(list(p.loop_indices))
+        elif p.material_index in (0, 1):
+            if not all(att["ear"][v] for v in vs):
+                skin_faces.append(vs)
+            if p.material_index == 0:
+                head.update(vs)
+    shell = np.array(sorted({v for f in shell_faces for v in f}))
+    tris = np.array([(f[0], f[k], f[k + 1]) for f in shell_faces for k in range(1, len(f) - 1)])
+    tri_loops = np.array([(f[0], f[k], f[k + 1]) for f in shell_loops for k in range(1, len(f) - 1)])
+    tri_face = np.array([i for i, f in enumerate(shell_faces) for _ in range(1, len(f) - 1)])
+    shell_bvh = BVHTree.FromPolygons([Vector(p) for p in P], shell_faces)
+    skin_v = np.array(sorted({v for f in skin_faces for v in f}))
+    lift = np.zeros(n)
+    for v in skin_v:
+        hit = shell_bvh.ray_cast(Vector(P[v] - N[v] * 0.05), Vector(N[v]), 4.0)
+        if hit[0] is not None:
+            lift[v] = hit[3] - 0.05
+    nb = [[] for _ in range(n)]
+    for f in skin_faces:
+        for i, v in enumerate(f):
+            nb[v] += [f[i - 1], f[(i + 1) % len(f)]]
+    for _ in range(3):
+        lift[skin_v] = 0.5 * lift[skin_v] + 0.5 * np.array([lift[nb[v]].mean() for v in skin_v])
+    ears = []
+    E = np.nonzero(att["ear"])[0]
+    for sgn in (-1, 1):
+        Q = P[E[np.sign(P[E, 0]) == sgn]]
+        _, _, Rot = np.linalg.svd(Q - Q.mean(0), full_matrices=False)
+        proj = (Q - Q.mean(0)) @ Rot.T
+        c = Q.mean(0) + (0.5 * (proj.min(0) + proj.max(0))) @ Rot
+        r = EAR_PAD * 0.5 * (proj.max(0) - proj.min(0))
+        ears.append((c, Rot, r, float(r.max()) + 3.0))
+    cls, _ = HR.closeups(sex)
+    cov = np.zeros(n)
+    cov[shell] = HR.coverage(cls, P[shell], N[shell])
+    return dict(sex=sex, P=P, N=N, shell=shell, shell_faces=shell_faces, shell_loops=shell_loops, tris=tris,
+                tri_loops=tri_loops, tri_face=tri_face, uv=uv.reshape(-1, 2), skin_faces=skin_faces,
+                face_lift=np.array([lift[f].mean() for f in skin_faces]),
+                bvh=BVHTree.FromPolygons([Vector(p) for p in P], skin_faces), ears=ears, ear=E,
+                eye=np.nonzero(att["eye"])[0], head=np.array(sorted(head)), cov=cov)
+
+
+def surface(m, q):
+    """signed height (cm) of point q above the collision surface, and the surface normal there"""
+    loc, nrm, idx, _ = m["bvh"].find_nearest(Vector(q))
+    h = (q[0] - loc[0]) * nrm[0] + (q[1] - loc[1]) * nrm[1] + (q[2] - loc[2]) * nrm[2] - m["face_lift"][idx]
+    for c, Rot, r, reach in m["ears"]:
+        dq = np.asarray(q) - c
+        if float(dq @ dq) > reach * reach:
+            continue
+        x = Rot @ dq / r
+        f = float(np.linalg.norm(x)) + 1e-9
+        g = Rot.T @ (x / r) / f
+        gn = float(np.linalg.norm(g)) + 1e-9
+        he = (f - 1) / gn
+        if he < h:
+            h, nrm = he, Vector(g / gn)
+    return h, nrm
+
+
+def frame(m, cov=None):
+    """head landmarks (cm); the face zone from the hairline of coverage cov (per vertex; default this sex's)"""
+    S = m["P"][m["shell"]]
+    yf, yb, zt = S[:, 1].min(), S[:, 1].max(), S[:, 2].max()
+    crown = S[np.argmin(np.linalg.norm(S - (0, yf + 0.62 * (yb - yf), zt + 5), axis=1))]
+    E = m["P"][m["ear"]]
+    F = dict(yf=yf, yb=yb, crown=crown, ear_z=E[:, 2].max(), ear_y=E[:, 1].min(), top=zt)
+    Y = m["P"][m["eye"]]
+    H = m["P"][m["head"]]
+    F["eye_x"] = np.abs(Y[:, 0]).max()
+    cov = (m["cov"] if cov is None else cov)[m["shell"]]
+    front = S[(S[:, 1] < F["ear_y"] - FACE_BACK) & (cov > COVER) & (np.abs(S[:, 0]) < F["eye_x"] + 2.0)]
+    F["face_z0"] = max(Y[:, 2].max() + FACE_TOP, front[:, 2].min() - 0.5) if len(front) else Y[:, 2].max() + FACE_TOP
+    F["face_z1"] = H[H[:, 1] < F["ear_y"] - FACE_BACK][:, 2].min()
+    return F
+
+
+def keep_off_face(X, F, side):
+    """points (S, n, 3) in the face zone moved out to FACE_CLEAR cm outside the eyes' outer corners, on the strand's
+    side (S,) (+-1: its root's side of the parting; per point it would flip at the middle)"""
+    w = F["eye_x"] + FACE_CLEAR
+    sel = (X[..., 2] < F["face_z0"]) & (X[..., 2] > F["face_z1"]) & (X[..., 1] < F["ear_y"] - FACE_BACK) & \
+        (np.abs(X[..., 0]) < w)
+    X[..., 0] = np.where(sel, side[:, None] * w, X[..., 0])
+    return X
+
+
+def left_of_part(P, F):
+    """in front of the crown, on the character's left of the parting"""
+    ff = np.clip((F["crown"][1] - P[:, 1]) / (F["crown"][1] - F["yf"]), 0, 1)
+    return (P[:, 0] >= PART_X * ff) & (ff > 0)
+
+
+def comb_dir(P, n, F, left):
+    """comb direction at the roots (tangent): in front of the crown sideways away from the parting (left: the root's
+    shell face is left of it, as the scalp's islands are cut) and back; behind the crown away from it"""
+    c = F["crown"]
+    ff = np.clip((c[1] - P[:, 1]) / (c[1] - F["yf"]), 0, 1)
+    side = np.where(ff > 0, np.where(left, 1.0, -1.0), np.where(P[:, 0] >= 0, 1.0, -1.0))
+    v_front = np.stack([side, BACK_SWEEP * ff, np.zeros(len(P))], 1)
+    w = smoothstep(c[1] - 1.5, c[1] + 1.5, P[:, 1])[:, None]
+    v = v_front * (1 - w) + unit(P - c) * w
+    v = v - (v * n).sum(1, keepdims=True) * n
+    return unit(v)
+
+
+def sample_roots(M):
+    """GUIDES roots on the hair shell where either sex has hair (blue noise on the male): triangle, barycentric"""
+    m = M["male"]
+    P, T = m["P"], m["tris"]
+    cv = np.maximum(M["male"]["cov"], M["female"]["cov"])
+    A = 0.5 * np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)
+    K = 8000
+    t = RNG.choice(len(T), K, p=A / A.sum())
+    r1, r2 = np.sqrt(RNG.uniform(0, 1, K)), RNG.uniform(0, 1, K)
+    b = np.stack([1 - r1, r1 * (1 - r2), r1 * r2], 1)
+    ok = (cv[T[t]] * b).sum(1) > COVER
+    t, b = t[ok], b[ok]
+    X = (P[T[t]] * b[:, :, None]).sum(1)
+    r = 1.1 * np.sqrt(A.sum() * ok.mean() / GUIDES)
+    order = RNG.permutation(len(X))
+    while True:
+        keep = []
+        for i in order:
+            if not keep or np.min(np.linalg.norm(X[keep] - X[i], axis=1)) >= r:
+                keep.append(i)
+                if len(keep) == GUIDES:
+                    break
+        if len(keep) == GUIDES:
+            break
+        r *= 0.95
+    print("guides: %d roots, %.2f cm apart" % (GUIDES, r), flush=True)
+    return t[keep], b[keep]
+
+
+def simulate(m, F, R0, d0, length, gap, side):
+    """the guides (S, CHAIN, 3) cm draped from roots R0 in directions d0; side (S,) +-1: where they leave the face"""
+    S = len(R0)
+    seg = length / (CHAIN - 1)
+    s = seg[:, None] * np.arange(CHAIN)[None, :]
+    margin = gap[:, None] * np.clip(s / RISE, 0, 1) + ROOT_GAP
+    X = np.zeros((S, CHAIN, 3))
+    for k in range(S):
+        p, d = R0[k].copy(), d0[k].copy()
+        X[k, 0] = p
+        for i in range(1, CHAIN):
+            d = unit(d + GROW_BEND * np.array((0.0, 0.0, -1.0)))   # (never balanced upright)
+            q = p + d * seg[k]
+            h, nrm = surface(m, q)
+            if h < margin[k, i]:
+                q = q + np.array(nrm) * (margin[k, i] - h)
+            d = unit(q - p)
+            p = q
+            X[k, i] = p
+    X = keep_off_face(X, F, side)
+    X1 = R0 + d0 * seg[:, None]
+    Xp = X.copy()
+    inv = np.ones((S, CHAIN))
+    inv[:, :2] = 0
+    for it in range(ITERS):
+        V = (X - Xp) * DAMP
+        Xp = X.copy()
+        X = X + V
+        X[:, 2:, 2] -= GRAVITY
+        for _ in range(CONSTRAINT_PASSES):
+            for par in (0, 1):
+                i = np.arange(par, CHAIN - 1, 2)
+                dv = X[:, i + 1] - X[:, i]
+                L = np.linalg.norm(dv, axis=2, keepdims=True) + 1e-9
+                wa, wb = inv[:, i, None], inv[:, i + 1, None]
+                corr = (L - seg[:, None, None]) / L * dv / np.maximum(wa + wb, 1e-9)
+                X[:, i] += wa * corr
+                X[:, i + 1] -= wb * corr
+            for step, frac in ((2, BEND[0]), (4, BEND[1])):
+                i = np.arange(0, CHAIN - step)
+                dv = X[:, i + step] - X[:, i]
+                L = np.linalg.norm(dv, axis=2, keepdims=True) + 1e-9
+                wa, wb = inv[:, i, None], inv[:, i + step, None]
+                corr = 0.5 * np.minimum(L - frac * step * seg[:, None, None], 0.0) / L * dv / \
+                    np.maximum(wa + wb, 1e-9)
+                X[:, i] += wa * corr
+                X[:, i + step] -= wb * corr
+            X[:, 0], X[:, 1] = R0, X1
+        for k in range(S):
+            for i in range(2, CHAIN):
+                h, nrm = surface(m, X[k, i])
+                if h < margin[k, i]:
+                    X[k, i] += np.array(nrm) * (margin[k, i] - h)
+                    Xp[k, i] = X[k, i] - (1 - FRICTION) * (X[k, i] - Xp[k, i])
+        X = keep_off_face(X, F, side)
+        X[:, 0], X[:, 1] = R0, X1
+        for _ in range(STRAIGHTEN[0]):
+            X[:, 2:-1] += STRAIGHTEN[1] * (0.5 * (X[:, 1:-2] + X[:, 3:]) - X[:, 2:-1])
+            X[:, -1] += STRAIGHTEN[1] * (2 * X[:, -2] - X[:, -3] - X[:, -1])
+        Xb = X.copy()
+        for i in range(2, CHAIN):
+            X[:, i] = X[:, i - 1] + unit(X[:, i] - X[:, i - 1]) * seg[:, None]
+        Xp += FTL_DAMP * (X - Xb)
+        if it % 100 == 99:
+            print("  iteration %d: still moving %.3f cm" % (it, np.abs(V).max()), flush=True)
+    for _ in range(2):
+        X[:, 2:-1] = 0.5 * X[:, 2:-1] + 0.25 * (X[:, 1:-2] + X[:, 3:])
+    for k in range(S):
+        for i in range(2, CHAIN):
+            h, nrm = surface(m, X[k, i])
+            if h < margin[k, i]:
+                X[k, i] += np.array(nrm) * (margin[k, i] - h)
+    return X
+
+
+def guides(m, t, b, cov, face_left):
+    """this sex's draped guides (cm) from the shared roots; the face zone from the hairline of cov (both sexes'
+    hair: roots where only the other sex has hair comb aside too, they do not hang over the face)"""
+    rng = np.random.default_rng(11)                       # the same jitter / lengths for both sexes
+    F = frame(m, cov)
+    tri = m["tris"][t]
+    R = (m["P"][tri] * b[:, :, None]).sum(1)
+    Nr = unit((m["N"][tri] * b[:, :, None]).sum(1))
+    left = face_left[m["tri_face"][t]]
+    side = np.where(left, 1.0, np.where(R[:, 1] < F["crown"][1], -1.0, np.sign(R[:, 0] + 1e-9)))
+    d0 = comb_dir(R, Nr, F, left)
+    jit = np.radians(DIR_JITTER) * rng.normal(0, 1, len(R))
+    d0 = unit(d0 * np.cos(jit)[:, None] + np.cross(Nr, d0) * np.sin(jit)[:, None])
+    d0 = unit(d0 + ROOT_LIFT * Nr)
+    back = np.clip((R[:, 1] - F["ear_y"]) / max(F["yb"] - F["ear_y"], 1e-3), 0, 1)
+    front = smoothstep(F["ear_y"] + 1.0, F["ear_y"] - 2.0, R[:, 1])
+    L = (LEN_SIDE + (LEN_BACK - LEN_SIDE) * back) * (1 - front) + LEN_FRONT * front
+    L = L * (1 + V_BACK * back * np.clip(1 - np.abs(R[:, 0]) / V_HALF, 0, 1))
+    L = L * C.HEIGHT[m["sex"]] / C.HEIGHT["female"] * rng.uniform(*LEN_RAND, len(R))
+    gap = GAP[0] + (GAP[1] - GAP[0]) * smoothstep(F["ear_z"], F["top"], R[:, 2]) + GAP_JIT * rng.uniform(-1, 1, len(R))
+    cache = os.path.join(C.WORK, f"groom_guides_{m['sex']}.npy")
+    if os.environ.get("GROOM_REUSE") and os.path.exists(cache):
+        X = np.load(cache)
+        if X.shape == (len(R), CHAIN, 3) and np.allclose(X[:, 0], R + Nr * ROOT_GAP, atol=1e-3):
+            print("%s: the guides of the last run" % m["sex"], flush=True)
+            return X
+    print("%s: %d guides, %.0f-%.0f cm long" % (m["sex"], len(R), L.min(), L.max()), flush=True)
+    X = simulate(m, F, R + Nr * ROOT_GAP, d0, L, gap, side)
+    os.makedirs(C.WORK, exist_ok=True)
+    np.save(cache, X)
+    return X
+
+
+# ---------------------------------------------------------------- the groom in a .blend
+
+def remove_groom():
+    for name in (HAIR, SCALP, COLLIDER, HAIR + "_Probe"):
+        ob = bpy.data.objects.get(name)
+        if ob is not None:
+            data = ob.data
+            bpy.data.objects.remove(ob)
+            if data is not None and data.users == 0:
+                (bpy.data.hair_curves if ob_type_is_curves(data) else bpy.data.meshes).remove(data)
+    for coll, name in ((bpy.data.node_groups, TREE), (bpy.data.node_groups, TREE + "_Probe"),
+                       (bpy.data.node_groups, TREE + "_Rest"),
+                       (bpy.data.materials, MAT), (bpy.data.collections, COLL)):
+        if name in coll:
+            coll.remove(coll[name])
+
+
+def ob_type_is_curves(data):
+    return isinstance(data, bpy.types.Curves)
+
+
+def add_driver(owner, path, target, data_path, id_type="OBJECT"):
+    fc = owner.driver_add(path)
+    drv = fc.driver
+    drv.type = "AVERAGE"
+    while drv.variables:
+        drv.variables.remove(drv.variables[0])
+    var = drv.variables.new()
+    var.type = "SINGLE_PROP"
+    var.targets[0].id_type = id_type
+    var.targets[0].id = target
+    var.targets[0].data_path = data_path
+    return fc
+
+
+def follower(name, body, src, faces, coll, uv=None, attrs=None):
+    """a mesh of the body's vertices src (faces index into src), with the body's shape keys (driven by the body's)
+    and skin weights (armature modifier): it deforms as the body does"""
+    me_b = body.data
+    n = len(me_b.vertices)
+    P = np.zeros(n * 3)
+    me_b.vertices.foreach_get("co", P)
+    P = P.reshape(-1, 3)
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(p) for p in P[src]], [], faces)
+    if uv is not None:
+        me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.asarray(uv, np.float32).ravel())
+    for k, v in (attrs or {}).items():
+        v = np.asarray(v, np.float32)
+        if v.ndim == 2:
+            me.attributes.new(k, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", v.ravel())
+        else:
+            me.attributes.new(k, "FLOAT", "POINT").data.foreach_set("value", v)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    ob.parent = body.parent
+    ob.matrix_parent_inverse = body.matrix_parent_inverse.copy()
+    ob.matrix_basis = body.matrix_basis.copy()
+    # skin weights
+    groups = {g.index: ob.vertex_groups.new(name=g.name) for g in body.vertex_groups}
+    for i, v in enumerate(src):
+        for ge in me_b.vertices[int(v)].groups:
+            if ge.weight > 1e-5:
+                groups[ge.group].add([i], ge.weight, "REPLACE")
+    for mod in body.modifiers:
+        if mod.type == "ARMATURE":
+            am = ob.modifiers.new("Armature", "ARMATURE")
+            am.object = mod.object
+    # shape keys, driven by the body's
+    keys = body.data.shape_keys
+    ob.shape_key_add(name=keys.reference_key.name, from_mix=False)
+    co = np.zeros(n * 3)
+    for kb in keys.key_blocks:
+        if kb == keys.reference_key:
+            continue
+        kb.data.foreach_get("co", co)
+        nk = ob.shape_key_add(name=kb.name, from_mix=False)
+        nk.data.foreach_set("co", co.reshape(-1, 3)[src].ravel())
+        nk.slider_min, nk.slider_max = kb.slider_min, kb.slider_max
+        nk.value = 0.0
+    return ob
+
+
+def drive_keys(ob, body):
+    keys = body.data.shape_keys
+    for nk in ob.data.shape_keys.key_blocks[1:]:
+        add_driver(nk, "value", keys, 'key_blocks["%s"].value' % nk.name, id_type="KEY")
+
+
+def scalp_object(body, M, sexes, coll, face_left):
+    """the hair shell where either sex of this file has hair: the groom's surface; the front left of the parting its
+    own mesh island; per vertex density_m / density_f, and rest_m / rest_f: its rest position (rest_position, what
+    the strands are deformed from) is rest_m blended into rest_f by Body Sex (base_shared: the male body into the
+    female one, so at Body_Sex 1 her hair is exactly her own, not the male's turned with every scalp triangle)"""
+    m0 = M[sexes[0]]
+    cov_m = M["male"]["cov"] if "male" in sexes else M["female"]["cov"]
+    cov_f = M["female"]["cov"] if "female" in sexes else M["male"]["cov"]
+    cv = np.maximum(cov_m, cov_f)
+    src, faces, uvs, index = [], [], [], {}
+    for fi, (vs, ls) in enumerate(zip(m0["shell_faces"], m0["shell_loops"])):
+        if cv[vs].max() < 0.3:
+            continue
+        isl = bool(face_left[fi])
+        f = []
+        for v in vs:
+            if (v, isl) not in index:
+                index[(v, isl)] = len(src)
+                src.append(v)
+            f.append(index[(v, isl)])
+        faces.append(f)
+        uvs += [m0["uv"][li] for li in ls]
+    src = np.array(src)
+    basis = np.array([v.co for v in body.data.vertices])[src]
+    rest_f = M["female"]["P"][src] / 100 if len(sexes) == 2 else basis
+    ob = follower(SCALP, body, src, faces, coll, uv=uvs,
+                  attrs={"density_m": smoothstep(0.3, 0.7, cov_m[src]), "density_f": smoothstep(0.3, 0.7, cov_f[src]),
+                         "rest_m": basis, "rest_f": rest_f})
+    ob.add_rest_position_attribute = False
+    # nb: each vertex's neighbour furthest along +U, the tangent reference of the groom's deform (it turns with the
+    # surface, the same on the rest and the posed scalp, and smooth across it: the UVs run the same way everywhere)
+    vuv = np.zeros((len(src), 2))
+    cnt = np.zeros(len(src))
+    k = 0
+    for f in faces:
+        for v in f:
+            vuv[v] += uvs[k]
+            cnt[v] += 1
+            k += 1
+    vuv /= np.maximum(cnt, 1)[:, None]
+    best = np.full(len(src), -np.inf)
+    nb = np.arange(len(src))
+    for f in faces:
+        for i, v in enumerate(f):
+            for w in (f[i - 1], f[(i + 1) % len(f)]):
+                d = vuv[w] - vuv[v]
+                s = d[0] / (np.linalg.norm(d) + 1e-12)
+                if s > best[v]:
+                    best[v], nb[v] = s, w
+    ob.data.attributes.new("nb", "INT", "POINT").data.foreach_set("value", nb.astype(np.int32))
+    nt = bpy.data.node_groups.new(TREE + "_Rest", "GeometryNodeTree")
+    nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    sk = nt.interface.new_socket("Body Sex", in_out="INPUT", socket_type="NodeSocketFloat")
+    sk.min_value, sk.max_value = 0.0, 1.0
+    gi, go = nt.nodes.new("NodeGroupInput"), nt.nodes.new("NodeGroupOutput")
+    store = nt.nodes.new("GeometryNodeStoreNamedAttribute")
+    store.data_type, store.domain = "FLOAT_VECTOR", "POINT"
+    store.inputs["Name"].default_value = "rest_position"
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "VECTOR"
+    for sock, name in ((mix.inputs[4], "rest_m"), (mix.inputs[5], "rest_f")):
+        n = nt.nodes.new("GeometryNodeInputNamedAttribute")
+        n.data_type = "FLOAT_VECTOR"
+        n.inputs["Name"].default_value = name
+        nt.links.new(n.outputs["Attribute"], sock)
+    nt.links.new(gi.outputs["Body Sex"], mix.inputs["Factor"])
+    nt.links.new(gi.outputs[0], store.inputs[0])
+    nt.links.new(mix.outputs[1], store.inputs["Value"])
+    nt.links.new(store.outputs[0], go.inputs[0])
+    mod = ob.modifiers.new("Rest", "NODES")                    # (after the armature)
+    mod.node_group = nt
+    keys = body.data.shape_keys
+    if "Body_Sex" in keys.key_blocks:
+        add_driver(ob, 'modifiers["Rest"]["%s"]' % sk.identifier, keys, 'key_blocks["Body_Sex"].value', id_type="KEY")
+    ob.hide_render = True
+    print("scalp: %d faces, %d verts" % (len(faces), len(src)), flush=True)
+    return ob
+
+
+def collider_object(body, m0, coll):
+    faces = m0["skin_faces"] + m0["shell_faces"]
+    src = np.array(sorted({v for f in faces for v in f}))
+    idx = {int(v): i for i, v in enumerate(src)}
+    ob = follower(COLLIDER, body, src, [[idx[v] for v in f] for f in faces], coll)
+    ob.hide_render = True
+    return ob
+
+
+def curves_object(name, X, uvc, surf, body, coll, attrs=None):
+    """hair curves (all the same point count) X (S, n, 3) m, their surface UVs uvc (S, 2)"""
+    cu = bpy.data.hair_curves.new(name)
+    cu.add_curves([X.shape[1]] * len(X))
+    cu.position_data.foreach_set("vector", X.astype(np.float32).ravel())
+    a = cu.attributes.new("surface_uv_coordinate", "FLOAT2", "CURVE")
+    a.data.foreach_set("vector", np.asarray(uvc, np.float32).ravel())
+    for k, v in (attrs or {}).items():
+        cu.attributes.new(k, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", np.asarray(v, np.float32).ravel())
+    cu.surface = surf
+    cu.surface_uv_map = "UVMap"
+    ob = bpy.data.objects.new(name, cu)
+    coll.objects.link(ob)
+    ob.parent = body.parent
+    ob.matrix_parent_inverse = body.matrix_parent_inverse.copy()
+    ob.matrix_basis = body.matrix_basis.copy()
+    return ob
+
+
+def hair_material():
+    mat = bpy.data.materials.new(MAT)
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    h = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    h.name = "Hair BSDF"
+    h.model = "HUANG"
+    h.parametrization = "MELANIN"
+    h.inputs["Melanin"].default_value = MELANIN
+    h.inputs["Melanin Redness"].default_value = REDNESS
+    h.inputs["Roughness"].default_value = ROUGHNESS
+    h.inputs["Random Color"].default_value = 0.12
+    h.inputs["Random Roughness"].default_value = 0.15
+    nt.links.new(h.outputs[0], out.inputs["Surface"])
+    return mat
+
+
+def surface_deform(nt, scalp, named):
+    """Deform Curves on Surface, from the scalp's rest_position rather than its original mesh: each strand turns
+    and moves rigidly with the scalp frame (normal; tangent towards the +U neighbour nb) at its root's UV, from the
+    rest scalp to the evaluated one. (The built-in node moves the strands from the original mesh, the male body in
+    base_shared, whatever the Body_Sex blend of the rest position.) Returns the Set Position node doing it."""
+    new, link = nt.nodes.new, nt.links.new
+    info = new("GeometryNodeObjectInfo")
+    info.transform_space = "ORIGINAL"
+    info.inputs["Object"].default_value = scalp
+
+    def store(geo, name, value):
+        n = new("GeometryNodeStoreNamedAttribute")
+        n.data_type, n.domain = "FLOAT_VECTOR", "POINT"
+        n.inputs["Name"].default_value = name
+        link(geo, n.inputs["Geometry"])
+        link(value, n.inputs["Value"])
+        return n.outputs[0]
+
+    def to_nb(geo):
+        """the vector from each vertex to its +U neighbour on geo"""
+        s = new("GeometryNodeSampleIndex")
+        s.data_type, s.domain = "FLOAT_VECTOR", "POINT"
+        link(geo, s.inputs["Geometry"])
+        link(new("GeometryNodeInputPosition").outputs[0], s.inputs["Value"])
+        link(named("nb", "INT"), s.inputs["Index"])
+        d = new("ShaderNodeVectorMath")
+        d.operation = "SUBTRACT"
+        link(s.outputs[0], d.inputs[0])
+        link(new("GeometryNodeInputPosition").outputs[0], d.inputs[1])
+        return d.outputs[0]
+
+    g = info.outputs["Geometry"]
+    g = store(g, "p_cur", new("GeometryNodeInputPosition").outputs[0])
+    g = store(g, "n_cur", new("GeometryNodeInputNormal").outputs[0])
+    g = store(g, "t_cur", to_nb(g))
+    rest = new("GeometryNodeSetPosition")
+    link(g, rest.inputs["Geometry"])
+    link(named("rest_position", "FLOAT_VECTOR"), rest.inputs["Position"])
+    g = store(rest.outputs[0], "t_rest", to_nb(rest.outputs[0]))     # (now the positions are the rest ones)
+    g = store(g, "n_rest", new("GeometryNodeInputNormal").outputs[0])  # (per vertex, as n_cur: not per face corner)
+    uv = named("surface_uv_coordinate", "FLOAT_VECTOR")
+    valid = []
+
+    def sample(value):
+        s = new("GeometryNodeSampleUVSurface")
+        s.data_type = "FLOAT_VECTOR"
+        link(g, s.inputs["Mesh"])
+        link(value, s.inputs["Value"])
+        link(named("UVMap", "FLOAT_VECTOR"), s.inputs["UV Map"])
+        link(uv, s.inputs["Sample UV"])
+        valid.append(s.outputs["Is Valid"])
+        return s.outputs["Value"]
+
+    def frame(n, t):
+        r = new("FunctionNodeAxesToRotation")
+        r.primary_axis, r.secondary_axis = "Z", "X"
+        link(n, r.inputs["Primary Axis"])
+        link(t, r.inputs["Secondary Axis"])
+        return r.outputs[0]
+
+    p_rest = sample(new("GeometryNodeInputPosition").outputs[0])
+    r_rest = frame(sample(named("n_rest", "FLOAT_VECTOR")), sample(named("t_rest", "FLOAT_VECTOR")))
+    r_cur = frame(sample(named("n_cur", "FLOAT_VECTOR")), sample(named("t_cur", "FLOAT_VECTOR")))
+    rel = new("ShaderNodeVectorMath")
+    rel.operation = "SUBTRACT"
+    link(new("GeometryNodeInputPosition").outputs[0], rel.inputs[0])
+    link(p_rest, rel.inputs[1])
+    inv = new("FunctionNodeInvertRotation")
+    link(r_rest, inv.inputs[0])
+    back = new("FunctionNodeRotateVector")
+    link(rel.outputs[0], back.inputs["Vector"])
+    link(inv.outputs[0], back.inputs["Rotation"])
+    fwd = new("FunctionNodeRotateVector")
+    link(back.outputs[0], fwd.inputs["Vector"])
+    link(r_cur, fwd.inputs["Rotation"])
+    add = new("ShaderNodeVectorMath")
+    add.operation = "ADD"
+    link(fwd.outputs[0], add.inputs[0])
+    link(sample(named("p_cur", "FLOAT_VECTOR")), add.inputs[1])
+    out = new("GeometryNodeSetPosition")
+    link(add.outputs[0], out.inputs["Position"])
+    link(valid[0], out.inputs["Selection"])     # roots off the scalp's UVs stay put (as with the built-in node)
+    return out
+
+
+def face_zone(m):
+    """the box (m) in front of the eyes that no strand may enter: half width, front y limit, z range"""
+    Y = m["P"][m["eye"]] / 100
+    return np.array([np.abs(Y[:, 0]).max(), Y[:, 1].max() + 0.01, Y[:, 2].mean() - 0.12, Y[:, 2].mean() + 0.03])
+
+
+def groom_tree(scalp, collider, mat, density, zones):
+    f = os.path.join(bpy.utils.system_resource("DATAFILES"), "assets", "nodes", "procedural_hair_node_assets.blend")
+    with bpy.data.libraries.load(f) as (src, dst):
+        dst.node_groups = [g for g in ASSETS if g not in bpy.data.node_groups]
+    nt = bpy.data.node_groups.new(TREE, "GeometryNodeTree")
+    nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    for _, name, default, lo, hi, desc in PROPS:
+        if name in GROOM_INPUTS:
+            sk = nt.interface.new_socket(name, in_out="INPUT", socket_type="NodeSocketFloat")
+            sk.default_value, sk.min_value, sk.max_value, sk.description = default, lo, hi, desc
+    sk = nt.interface.new_socket("Body Sex", in_out="INPUT", socket_type="NodeSocketFloat")
+    sk.default_value, sk.min_value, sk.max_value = 0.0, 0.0, 1.0
+    sk.description = "0 male, 1 female (base_shared: driven by the Body_Sex shape key)"
+    gin, gout = nt.nodes.new("NodeGroupInput"), nt.nodes.new("NodeGroupOutput")
+
+    def group(name, **vals):
+        n = nt.nodes.new("GeometryNodeGroup")
+        n.node_tree = bpy.data.node_groups[name]
+        for k, v in vals.items():
+            sock = [s for s in n.inputs if s.name == k.replace("_", " ")]
+            if isinstance(v, bpy.types.Object):
+                sock = [s for s in sock if s.type == "OBJECT"]
+            sock[0].default_value = v
+        return n
+
+    def named(name, dtype):
+        n = nt.nodes.new("GeometryNodeInputNamedAttribute")
+        n.data_type = dtype
+        n.inputs["Name"].default_value = name
+        return n.outputs["Attribute"]
+
+    def math(op, a, b, kind="ShaderNodeMath"):
+        n = nt.nodes.new(kind)
+        n.operation = op
+        for i, v in enumerate((a, b)):
+            if isinstance(v, bpy.types.NodeSocket):
+                nt.links.new(v, n.inputs[i])
+            else:
+                n.inputs[i].default_value = v
+        return n.outputs[0]
+
+    sex = gin.outputs["Body Sex"]
+    # the male guides blend into the female ones (base_shared; elsewhere sex_offset does not exist: 0)
+    blend = nt.nodes.new("GeometryNodeSetPosition")
+    off = nt.nodes.new("ShaderNodeVectorMath")
+    off.operation = "SCALE"
+    nt.links.new(named("sex_offset", "FLOAT_VECTOR"), off.inputs[0])
+    nt.links.new(sex, off.inputs["Scale"])
+    nt.links.new(off.outputs[0], blend.inputs["Offset"])
+    interp = group("Interpolate Hair Curves", Surface=scalp, Surface_Rest_Position=True, Part_by_Mesh_Islands=True,
+                   Interpolation_Guides=INTERP, Density=density, Seed=3)
+    interp.inputs["Surface Input Type"].default_value = "Object"
+    nt.links.new(named("UVMap", "FLOAT_VECTOR"), interp.inputs["Surface UV Map"])
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "FLOAT"
+    nt.links.new(sex, mix.inputs["Factor"])
+    nt.links.new(named("density_m", "FLOAT"), mix.inputs["A"])
+    nt.links.new(named("density_f", "FLOAT"), mix.inputs["B"])
+    nt.links.new(mix.outputs["Result"], interp.inputs["Density Mask"])
+    nt.links.new(gin.outputs["Viewport Amount"], interp.inputs["Viewport Amount"])
+    clump = group("Clump Hair Curves", Shape=CLUMP["shape"], Tip_Spread=CLUMP["tip_spread"], Existing_Guide_Map=True,
+                  Seed=5)
+    nt.links.new(interp.outputs["Guide Index"], clump.inputs["Guide Index"])   # its own guide: not across the parting
+    nt.links.new(gin.outputs["Clump"], clump.inputs["Factor"])
+    frizz = group("Frizz Hair Curves", Distance=FRIZZ["distance"], Seed=9)
+    nt.links.new(gin.outputs["Frizz"], frizz.inputs["Factor"])
+    noise = group("Hair Curves Noise", Scale=NOISE["scale"], Seed=11)
+    nt.links.new(math("MULTIPLY", gin.outputs["Waviness"], NOISE["distance"]), noise.inputs["Distance"])
+    # strands that would still fall over the face (children between guides beside the parting: a few in
+    # thousands) are left out; in rest space, the zone blended by Body Sex
+    zone = []
+    for a, b in zip(*zones):
+        z = nt.nodes.new("ShaderNodeMix")
+        z.data_type = "FLOAT"
+        nt.links.new(sex, z.inputs["Factor"])
+        z.inputs["A"].default_value, z.inputs["B"].default_value = float(a), float(b)
+        zone.append(z.outputs["Result"])
+    xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(nt.nodes.new("GeometryNodeInputPosition").outputs[0], xyz.inputs[0])
+    inside = math("MULTIPLY", math("MULTIPLY", math("LESS_THAN", math("ABSOLUTE", xyz.outputs[0], 0.0), zone[0]),
+                                   math("LESS_THAN", xyz.outputs[1], zone[1])),
+                  math("MULTIPLY", math("GREATER_THAN", xyz.outputs[2], zone[2]),
+                       math("LESS_THAN", xyz.outputs[2], zone[3])))
+    per = nt.nodes.new("GeometryNodeFieldOnDomain")
+    per.domain, per.data_type = "CURVE", "FLOAT"
+    nt.links.new(inside, per.inputs[0])
+    clear = nt.nodes.new("GeometryNodeDeleteGeometry")
+    clear.domain = "CURVE"
+    nt.links.new(math("GREATER_THAN", per.outputs[0], 0.0), clear.inputs["Selection"])
+    deform = surface_deform(nt, scalp, named)
+    wrap = group("Shrinkwrap Hair Curves", Surface=collider, Offset_Distance=COLLIDE_OFFSET, Above_Surface=0.0,
+                 Smoothing_Steps=0)
+    wrap.inputs["Surface Input Type"].default_value = "Object"
+    trim = group("Trim Hair Curves", Replace_Length=True)
+    rnd = nt.nodes.new("FunctionNodeRandomValue")
+    rnd.inputs["Min"].default_value, rnd.inputs["Max"].default_value = LEN_CUT_RAND, 1.0
+    cut = math("MULTIPLY", math("DIVIDE", gin.outputs["Hair Length"], 100.0), rnd.outputs["Value"])
+    nt.links.new(math("MINIMUM", nt.nodes.new("GeometryNodeSplineLength").outputs["Length"], cut), trim.inputs["Length"])
+    gone = nt.nodes.new("GeometryNodeDeleteGeometry")
+    gone.domain = "CURVE"
+    nt.links.new(math("LESS_THAN", gin.outputs["Hair Length"], 0.5), gone.inputs["Selection"])
+    prof = group("Set Hair Curve Profile", Radius=RADIUS, Shape=0.3, Factor_Min=0.3)
+    setm = nt.nodes.new("GeometryNodeSetMaterial")
+    setm.inputs["Material"].default_value = mat
+    chain = [gin, blend, interp, clump, frizz, noise, clear, deform, wrap, trim, gone, prof, setm, gout]
+    for a, b in zip(chain, chain[1:]):
+        nt.links.new(a.outputs[0], b.inputs[0])
+    for i, n in enumerate(chain):
+        n.location = (240 * i, 0)
+    return nt
+
+
+def body_props(body, hair, mat):
+    """the body's hair properties, driving the groom's inputs and the material"""
+    mod = hair.modifiers["Groom"]
+    items = mod.node_group.interface.items_tree
+    bsdf = mat.node_tree.nodes["Hair BSDF"]
+    for prop, name, default, lo, hi, desc in PROPS:
+        body[prop] = default
+        body.id_properties_ui(prop).update(min=lo, max=hi, soft_min=lo, soft_max=hi, default=default,
+                                           step=100 if hi > 10 else 1, description=desc)
+        if name in GROOM_INPUTS:
+            add_driver(hair, 'modifiers["Groom"]["%s"]' % items[name].identifier, body, '["%s"]' % prop)
+        else:
+            add_driver(bsdf.inputs[name], "default_value", body, '["%s"]' % prop)
+    keys = body.data.shape_keys
+    if "Body_Sex" in keys.key_blocks:
+        add_driver(hair, 'modifiers["Groom"]["%s"]' % items["Body Sex"].identifier, keys,
+                   'key_blocks["Body_Sex"].value', id_type="KEY")
+
+
+def build(blend, obj_name, sexes, M, X, roots, face_left):
+    bpy.ops.wm.open_mainfile(filepath=os.path.join(C.OUTPUT, blend + ".blend"))
+    remove_groom()
+    body = bpy.data.objects[obj_name]
+    coll = bpy.data.collections.new(COLL)
+    bpy.context.scene.collection.children.link(coll)
+    m0 = M[sexes[0]]
+    t, b = roots
+    # the guides' surface UVs (the shell triangle's UVs, barycentric)
+    uvc = (m0["uv"][m0["tri_loops"][t]] * b[:, :, None]).sum(1)
+    scalp = scalp_object(body, M, sexes, coll, face_left)
+    collider = collider_object(body, m0, coll)
+    G = X[sexes[0]] / 100
+    # base_shared: the female guides as an offset (rest space blends into hers with Body Sex, see scalp_object)
+    attrs = {"sex_offset": X["female"] / 100 - G} if len(sexes) == 2 else None
+    drive_keys(scalp, body)
+    drive_keys(collider, body)
+    hair = curves_object(HAIR, G, uvc, scalp, body, coll, attrs)
+    area = sum(p.area for p in scalp.data.polygons)          # m2 (the density mask leaves out what has no hair)
+    mat = hair_material()
+    hair.modifiers.new("Groom", "NODES").node_group = groom_tree(scalp, collider, mat, CHILD_DENSITY * 1e4,
+                                                                 [face_zone(M[s if s in sexes else sexes[0]])
+                                                                  for s in ("male", "female")])
+    body_props(body, hair, mat)
+    for ob in (scalp, collider):
+        ob.hide_set(True)
+    bpy.context.view_layer.objects.active = body
+    bpy.ops.wm.save_mainfile()
+    print("%s: groom of %d guides (%.0f cm2 scalp, ~%d strands)" % (
+        blend, len(G), area * 1e4, CHILD_DENSITY * area * 1e4 * 0.85), flush=True)
+
+
+def main():
+    M = {sex: load(sex) for sex in ("male", "female")}
+    assert len(M["male"]["P"]) == len(M["female"]["P"]) and (M["male"]["tris"] == M["female"]["tris"]).all()
+    roots = sample_roots(M)
+    cov = np.maximum(M["male"]["cov"], M["female"]["cov"])
+    # per shell face: left of the parting (face centre, on the male): the scalp's islands and the comb side
+    m = M["male"]
+    face_left = left_of_part(np.array([m["P"][f].mean(0) for f in m["shell_faces"]]), frame(m, cov))
+    X = {sex: guides(M[sex], *roots, cov, face_left) for sex in M}
+    for blend, obj, sexes in BLENDS:
+        build(blend, obj, sexes, M, X, roots, face_left)
+
+
+if __name__ == "__main__":
+    main()

@@ -69,14 +69,14 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 1800 "$B" -b --factory-startup -P scripts/build_params.py 2>&1 | grep -E "Body_|untangle|saved|Error|Traceback"
     echo "== expression wrinkle maps (normal maps + masks in the head UVs, weighted by the expression morph targets)"
     timeout 900 "$B" -b --factory-startup -P scripts/build_wrinkles.py 2>&1 | grep -E "landmarks|^map |saved|Error|Traceback"
-    echo "== hair cards (long hair draped over the head, ears and shoulders; HairCard material slot, hair cap)"
-    timeout 1800 "$B" -b --factory-startup -P scripts/build_hair_cards.py 2>&1 | grep -E "roots|cards,|faces|Error|Traceback"
   else
     echo "== rig skipped: ue5/SKM_Manny_Simple.FBX not found"
   fi
-  echo "== skin, eye, brow, lash, hair, hair card and mouth textures (photo projection, procedural) + materials"
+  echo "== skin, eye, brow, lash, hair and mouth textures (photo projection, procedural) + materials"
   timeout 1800 "$B" -b --factory-startup -P scripts/build_textures.py 2>&1 | grep -E "seen by a photo|gains|Error|Traceback"
   timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
+  echo "== long hair (Hair Curves groom: guides draped on both bodies, strands by Geometry Nodes)"
+  timeout 2400 "$B" -b --factory-startup -P scripts/build_hair_groom.py 2>&1 | grep -E "guides|groom of|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"

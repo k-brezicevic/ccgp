@@ -11,11 +11,6 @@ cards, build_brows.py) and the Lash material (the lash cards, build_lashes.py; t
 build_hair.py): the same with the hair map (<sex>_Hair_BaseColor.png, alpha = the hairline). The Mouth material (the
 mouth bag, teeth and tongue, build_mouth.py): the mouth map (<sex>_Mouth_BaseColor.png), no skin tone, wet (glossy),
 a little subsurface scattering.
-The HairCard material (the hair cards and the cap, build_hair_cards.py; two-sided): the card strand atlas
-(<sex>_HairCard_BaseColor.png), dithered alpha, which also hides what the HairLength object property cuts (cm; a
-card shows up to s < HairLength x its own 0.85..1.0, ragged per strand group; 0 = no cards: the shell's buzz cut) and the
-cards where that sex has no hair (per-card data in the CardData / CardCover UV maps). The same in UE (Custom
-Primitive Data 3).
 The Head material also blends in the expression wrinkle maps (build_wrinkles.py), each region weighted by its
 expression shape keys (drivers), when output/textures/wrinkles.json exists.
 
@@ -49,12 +44,6 @@ BROW_ROUGHNESS = 0.55        # brow cards (slot "Brow", build_brows.py)
 HAIR_ROUGHNESS = 0.6         # scalp hair shell (slot "Hair", build_hair.py)
 MOUTH_ROUGHNESS = 0.3        # mouth interior (slot "Mouth", build_mouth.py): wet
 MOUTH_SUBSURFACE = 0.15
-HAIR_PROPS = {"HairLength": (60.0, 0.0, 60.0, "Hair length in cm (0 = the buzz cut of the photos; 60 = the full style)")}
-CARD_ROUGHNESS = 0.5         # hair cards (slot "HairCard", build_hair_cards.py)
-CARD_SPECULAR = 0.35
-CARD_ANISO = 0.7
-CARD_LEN_VAR = (0.85, 0.15, 13.7)  # a card's cut factor: a + b frac(random x c)
-CARD_RAGGED = (0.15, 96.0, 17.0)   # per strand group (u x 96): the cut shortened by up to 15%
 
 
 def tone_group():
@@ -296,93 +285,11 @@ def hair_material(mat, ob, sexes, set_name, two_sided, roughness=None):
     mat.use_backface_culling = not two_sided
 
 
-def math(nt, op, a, b=None, loc=(0, 0), c=None):
-    """a Math node: inputs are sockets or numbers"""
-    m = nt.nodes.new("ShaderNodeMath"); m.operation = op; m.location = loc
-    for i, x in enumerate((a, b, c)):
-        if x is None:
-            continue
-        if isinstance(x, (int, float)):
-            m.inputs[i].default_value = x
-        else:
-            nt.links.new(x, m.inputs[i])
-    return m
-
-
-def prop_driver(socket, ob, prop):
-    fc = socket.driver_add("default_value")
-    v = fc.driver.variables.new()
-    v.name = "p"
-    v.targets[0].id_type = "OBJECT"
-    v.targets[0].id = ob
-    v.targets[0].data_path = '["%s"]' % prop
-    fc.driver.expression = "p"
-
-
-def hair_card_material(mat, ob, sexes):
-    """hair cards and cap: the strand atlas, its alpha x visibility: s < HairLength x cut factor x ragged cut, and
-    the sex's coverage > 0.5 (base_shared: blended by Body_Sex)"""
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    L = nt.links.new
-    out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
-    col, alpha = sex_texture(nt, ob, "HairCard", sexes, "BaseColor", 400, alpha=True)
-    uv = nt.nodes.new("ShaderNodeUVMap"); uv.uv_map = "UVMap"; uv.location = (-1800, -100)
-    us = nt.nodes.new("ShaderNodeSeparateXYZ"); us.location = (-1600, -100)
-    L(uv.outputs["UV"], us.inputs[0])
-    dm = nt.nodes.new("ShaderNodeUVMap"); dm.uv_map = "CardData"; dm.location = (-1800, -300)
-    ds = nt.nodes.new("ShaderNodeSeparateXYZ"); ds.location = (-1600, -300)
-    L(dm.outputs["UV"], ds.inputs[0])
-    s, rnd = ds.outputs["X"], ds.outputs["Y"]
-    a, b, c = CARD_LEN_VAR
-    lf = math(nt, "MULTIPLY_ADD", math(nt, "FRACT", math(nt, "MULTIPLY", rnd, c, (-1400, -400)).outputs[0], None,
-                                       (-1250, -400)).outputs[0], b, (-1100, -400), c=a)
-    amt, cols_u, mul = CARD_RAGGED
-    w = math(nt, "MULTIPLY_ADD", rnd, mul, (-1400, -150),
-             c=math(nt, "FLOOR", math(nt, "MULTIPLY", us.outputs["X"], cols_u, (-1400, -50)).outputs[0], None,
-                    (-1250, -50)).outputs[0])
-    noise = nt.nodes.new("ShaderNodeTexWhiteNoise"); noise.noise_dimensions = "1D"; noise.location = (-1100, -150)
-    L(w.outputs[0], noise.inputs["W"])
-    rag = math(nt, "MULTIPLY_ADD", noise.outputs["Value"], -amt, (-900, -150), c=1.0)
-    cut = math(nt, "MULTIPLY", math(nt, "MULTIPLY", rag.outputs[0], lf.outputs[0], (-750, -250)).outputs[0], 0.0,
-               (-600, -250))
-    prop_driver(cut.inputs[1], ob, "HairLength")
-    vis = math(nt, "LESS_THAN", s, cut.outputs[0], (-450, -250))
-    cm = nt.nodes.new("ShaderNodeUVMap"); cm.uv_map = "CardCover"; cm.location = (-1800, -600)
-    cs = nt.nodes.new("ShaderNodeSeparateXYZ"); cs.location = (-1600, -600)
-    L(cm.outputs["UV"], cs.inputs[0])
-    if len(sexes) == 1:
-        cov = cs.outputs["X" if sexes[0] == "male" else "Y"]
-    else:
-        mx = nt.nodes.new("ShaderNodeMix"); mx.data_type = "FLOAT"; mx.location = (-1400, -600)
-        L(cs.outputs["X"], mx.inputs[2]); L(cs.outputs["Y"], mx.inputs[3])
-        body_sex_driver(mx.inputs[0], ob)
-        cov = mx.outputs[0]
-    on = math(nt, "GREATER_THAN", cov, 0.5, (-450, -600))
-    v = math(nt, "MULTIPLY", vis.outputs[0], on.outputs[0], (-250, -400))
-    v = math(nt, "MULTIPLY", v.outputs[0], alpha, (0, -200))
-    L(col, bsdf.inputs["Base Color"])
-    L(v.outputs[0], bsdf.inputs["Alpha"])
-    bsdf.inputs["Roughness"].default_value = CARD_ROUGHNESS
-    bsdf.inputs["Specular IOR Level"].default_value = CARD_SPECULAR
-    # the highlight stretched across the strands (they run along v; the tangent is along u)
-    tg = nt.nodes.new("ShaderNodeTangent"); tg.direction_type = "UV_MAP"; tg.uv_map = "UVMap"; tg.location = (300, -500)
-    L(tg.outputs[0], bsdf.inputs["Tangent"])
-    bsdf.inputs["Anisotropic"].default_value = CARD_ANISO
-    bsdf.inputs["Anisotropic Rotation"].default_value = 0.25
-    L(bsdf.outputs[0], out.inputs[0])
-    mat.surface_render_method = "DITHERED"
-    mat.use_backface_culling = False
-    mat.diffuse_color = (0.08, 0.05, 0.035, 1.0)
-
-
 def build(blend, obj_name, sexes):
     path = os.path.join(C.OUTPUT, blend + ".blend")
     bpy.ops.wm.open_mainfile(filepath=path)
     ob = bpy.data.objects[obj_name]
-    for p, (default, lo, hi, desc) in list(PROPS.items()) + list(HAIR_PROPS.items()):
+    for p, (default, lo, hi, desc) in PROPS.items():
         if p not in ob.keys():
             ob[p] = default
         ui = ob.id_properties_ui(p)
@@ -407,10 +314,6 @@ def build(blend, obj_name, sexes):
     mat = ob.material_slots[6].material
     assert mat and mat.name.startswith("Mouth"), "slot 6 is %s" % (mat and mat.name)
     mouth_material(mat, ob, sexes)
-    if len(ob.material_slots) > 7:
-        mat = ob.material_slots[7].material
-        assert mat and mat.name.startswith("HairCard"), "slot 7 is %s" % (mat and mat.name)
-        hair_card_material(mat, ob, sexes)
     bpy.ops.wm.save_mainfile()
     print("materials: %s (%s)" % (blend, ", ".join(sexes)), flush=True)
 

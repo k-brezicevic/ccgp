@@ -17,9 +17,8 @@ Each shell vertex takes the weights of the skin vertex under it. In base_shared 
 with that skin vertex (joint-compensated) to the female shell.
 
 The same vertices are added in all three files (one topology). Hair geometry is marked by the point attribute "hair"
-(1); a rerun removes it first, and the hair cards (build_hair_cards.py: "hair" = 2) with it: rerun that afterwards.
-build_eyes.py removes the hair as well: run this after it (and after build_brows.py, build_lashes.py). The FBX files
-are re-exported.
+(1); a rerun removes it first. build_eyes.py removes the hair as well: run this after it (and after build_brows.py,
+build_lashes.py). The FBX files are re-exported.
 """
 import os
 import sys

@@ -7,7 +7,7 @@ ranges and defaults come from the parameter file:
   2. else the copy bundled with the extension (params.json, put there by scripts/build_extension.sh)
 Shape keys that the file does not list are still shown, grouped by their name prefix ("Face_Jaw" -> "Face").
 The skin material's controls (object custom properties Melanin, Haemoglobin, Roughness) are shown under "Skin", the
-hair cards' length (HairLength) under "Hair".
+hair groom's (HairLength, HairDensity, HairClump, HairFrizz, HairWave, HairMelanin, HairRedness) under "Hair".
 
 Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
 tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
@@ -20,7 +20,10 @@ from bpy.app.handlers import persistent
 
 PARAMS_REL = os.path.join("params", "ccgp_params.json")
 SKIN_PROPS = ("Melanin", "Haemoglobin", "Roughness")   # object custom properties (scripts/build_materials.py)
-HAIR_PROPS = ("HairLength",)                           # (scripts/build_hair_cards.py, build_materials.py)
+# object custom properties (scripts/build_hair_groom.py) and their labels
+HAIR_PROPS = (("HairLength", "Length (cm)"), ("HairDensity", "Viewport Density"), ("HairClump", "Clumps"),
+              ("HairFrizz", "Frizz"), ("HairWave", "Waves"), ("HairMelanin", "Colour: Melanin"),
+              ("HairRedness", "Colour: Redness"))
 CATEGORY = "CCGP"
 _cache = {"path": None, "mtime": None, "data": {"groups": []}}
 
@@ -149,28 +152,28 @@ def draw_param(layout, kb, p):
 
 
 def draw_props(layout, ob, props, label):
-    """a group of object custom properties; False if the object has none of them"""
-    have = [p for p in props if ob is not None and p in ob.keys()]
+    """a group of object custom properties ((name, label) pairs); False if the object has none of them"""
+    have = [(p, t) for p, t in props if ob is not None and p in ob.keys()]
     if not have:
         return False
     header, body = layout.panel(f"ccgp_{label.lower()}", default_closed=False)
     header.label(text=label)
     if body is not None:
         col = body.column(align=True)
-        for p in have:
-            col.prop(ob, f'["{p}"]', text=p, slider=True)
+        for p, t in have:
+            col.prop(ob, f'["{p}"]', text=t, slider=True)
     return True
 
 
 def draw_skin(layout, ob):
     """the skin and hair object properties; False if the object has none"""
-    skin = draw_props(layout, ob, SKIN_PROPS, "Skin")
+    skin = draw_props(layout, ob, [(p, p) for p in SKIN_PROPS], "Skin")
     hair = draw_props(layout, ob, HAIR_PROPS, "Hair")
     return skin or hair
 
 
 def is_ccgp(ob):
-    return ob is not None and ob.type == "MESH" and any(p in ob.keys() for p in SKIN_PROPS + HAIR_PROPS)
+    return ob is not None and ob.type == "MESH" and         any(p in ob.keys() for p in SKIN_PROPS + tuple(p for p, _ in HAIR_PROPS))
 
 
 def show_panel():
@@ -226,6 +229,7 @@ class CCGP_PT_character(bpy.types.Panel):
         if data.get("error"):
             layout.label(text="Parameter file error:", icon="ERROR")
             layout.label(text=data["error"][:60])
+        draw_skin(layout, ob)                 # first: hair and skin, always in view
         shown = {sk.reference_key.name}
         for g in data.get("groups", []):
             header, body = layout.panel(f"ccgp_group_{g.get('id')}", default_closed=False)
@@ -252,7 +256,6 @@ class CCGP_PT_character(bpy.types.Panel):
                 continue
             for kb in kbs:
                 draw_param(body, kb, {"label": kb.name.partition("_")[2] or kb.name})
-        draw_skin(layout, ob)
         row = layout.row(align=True)
         op = row.operator(CCGP_OT_reset_params.bl_idname, text="Reset All", icon="LOOP_BACK")
         op.key, op.group = "", ""

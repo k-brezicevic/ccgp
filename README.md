@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 26,937 / 47,562 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons without the hair cards (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the hair cards: 9,656 verts, 13,632 tris, and their cap: 1,131 verts, 2,130 tris; the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
-| `output/female_base.blend` / `.fbx` | 26,937 / 47,562 | the male topology refitted to her shape (same vertex order); her own expression morph targets and hair cards |
-| `output/base_shared.blend` / `.fbx` | 26,937 / 47,562 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
+| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
+| `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
+| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -61,38 +61,25 @@ and over the shell's outer two rings. One UV island (angle-based unwrap, the sam
 vertex takes the weights of the skin vertex under it, and in `base_shared` `Body_Sex` moves it with that vertex to the
 female shell (where only one sex has hair, the other's texture is transparent).
 
-Long hair (`scripts/build_hair_cards.py`): hair cards, textured alpha-tested ribbons, in the eighth material slot
-`HairCard`: long layered hair to the shoulder blades, a parting 2 cm left of the middle, falling beside the face,
-over the ears and onto the shoulders and the back.
-- Cards: 142 in three stacked layers (60 rooted all over the hair region, 46 above the ears' top, 36 on the top of the
-  head, so the outer hair sweeps down from the parting over the inner layers' roots; the outer layers shorter, as
-  layered hair). Each card is 3 x 16 quads, 4.6 / 4.2 / 3.8 cm wide (narrower at the root, tapering to the tip), its
-  cross-section bowed (the sides nearer the head: a rounded clump), its segments placed by length and curvature
-  (dense where it turns over the skull and the shoulders: no visible angles).
-- Draping: each card's centre line is simulated as a strand (48 points, position-based dynamics): the root and its
-  direction pinned (combed away from the parting, behind the crown away from the crown, a little lifted), gravity,
-  a straightening (bending) force, exact length (follow the leader), and collision with the skin (head, neck,
-  body, arms; the ears as their convex hulls) raised to the cap over the scalp: every point stays its layer's height
-  above it (0.25 / 0.75 / 1.25 cm +-0.12, reached over 3 cm from the root), with friction where it touches, so hair
-  rests on the shoulders and the back. In front of the ears, from above the eyes to the chin, the hair keeps 0.8 cm
-  plus half a card outside the eyes' outer corners. The cards' sides are pushed out of the surface as well.
-- Length per root: 34 cm in front of the ears, 42 cm at the sides, 48 cm at the back (12% longer in the middle: a
-  soft V), x 0.93..1.06 at random, x 1 / 0.93 / 0.85 per layer (female; the male x his height ratio).
-- Cap: a copy of the hair shell 0.8 mm above it, textured with the atlas's dense roots, so no skin shows between the
-  cards or at the parting.
-- Texture: `<sex>_HairCard_BaseColor.png` (`build_textures.py`), a 2048 x 2048 strand atlas of four strips (two
-  dense, a medium and a wispy one): clumps of about 1,500 strands from the root (bottom) to a pointed tip, in
-  sub-clumps of 45 strands sharing a place, a brightness and a gentle drift; opaque in the clump's body, strands
-  fading in near the root (soft card starts) and out at the tips; colour = the scalp hair's median from the photos,
-  roots darker, ends lighter. `v` = the distance from the root / the card's length.
-- `HairLength` (cm, 0-60; object property in Blender, Custom Primitive Data 3 in UE; default 60 = the full style):
-  a card shows up to s < `HairLength` x its own 0.85..1.0, ragged per strand group; 0 hides the cards and the cap
-  (the shell's buzz cut).
-Per-card data in two extra UV maps (`CardData`: cm from the root, random; `CardCover`: male, female hair coverage at
-the root, per vertex on the cap): where a sex has no hair, its cards are hidden. Male and female cards are draped on
-their own bodies from the same roots (one topology). Skin weights blend from the root's (the head) to the nearest skin
-vertex's between 12 and 28 cm from the root (neck, shoulders, back), and the shape keys move each vertex the same way;
-in `base_shared` `Body_Sex` moves the cards to the female's draped cards.
+Long hair (`scripts/build_hair_groom.py`): a native Blender **Hair Curves** groom (real strands, rendered by Cycles)
+in all three files, collection `CCGP_Hair`; long hair to the shoulder blades, a parting 2 cm left of the middle,
+falling beside the face and onto the shoulders and the back. Not in the FBX (FBX has no hair curves).
+- Guides: 240 curves rooted on the hair shell where either sex has hair (the same roots on both bodies), draped on
+  each body by a strand simulation (gravity, exact length, straightening, friction, collision with the skin and the
+  shell, the ears as ellipsoids, the face kept clear from the hairline down). Lengths 34 cm in front of the ears,
+  42 at the sides, 48 at the back (female; the male x his height ratio).
+- Strands (Geometry Nodes, Blender's procedural hair node assets): Interpolate Hair Curves (about 26,000 / 30,000
+  strands, female / male, where the photos show hair; the scalp cut at the parting so strands never mix the two
+  combing directions), Clump, Frizz, Hair Curves Noise, a surface deform (each strand rigid with the scalp, from its rest position), Shrinkwrap (out of the skin),
+  Trim (the length), Set Hair Curve Profile (tapering strands).
+- Follows the body: the groom's surface `Hair_Scalp` and its collider `Hair_Collider` carry the body's shape keys
+  (driven by the body's) and skin weights, so the hair follows the parameters, the expressions and the pose. In
+  `base_shared`, `Body_Sex` blends the male hair into the female hair (at 1 exactly `female_base`'s).
+- Material `Hair_Strands`: Principled Hair BSDF (Huang model), colour by melanin.
+- Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairLength` (cm, 0-60; 0 = the buzz
+  cut), `HairDensity` (share of the strands in the viewport; renders use all), `HairClump`, `HairFrizz`, `HairWave`,
+  `HairMelanin`, `HairRedness`.
+- `GROOM_REUSE=1` reuses the last simulated guides (`work/groom_guides_<sex>.npy`) to rebuild only the groom.
 
 Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix
 rim, and out to the head at the front, above the lobe) is subdivided twice, flat (1,240 new vertices), and given relief
@@ -312,10 +299,7 @@ brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity 
 `Roughness` 0.55) -> `MI_CCGP_Brow` / `MI_CCGP_Female_Brow`; the lashes the same way, two-sided: `M_CCGP_Lash` ->
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
 `MI_CCGP_Female_Hair`. The mouth interior: `T_CCGP_<Sex>_Mouth_BaseColor` -> `M_CCGP_Mouth` (`Roughness` 0.3) ->
-`MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. The hair cards and their cap: `T_CCGP_<Sex>_HairCard_BaseColor` ->
-`M_CCGP_HairCard` (two-sided, Masked, dithered; `Roughness` 0.5, `Specular` 0.35; a Custom node hides what
-`HairLength`, Custom Primitive Data 3, cuts and the cards where the sex has no hair, from UV channels 1-2) ->
-`MI_CCGP_HairCard` / `MI_CCGP_Female_HairCard`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
+`MI_CCGP_Mouth` / `MI_CCGP_Female_Mouth`. Both meshes are imported with their morph targets (`SKM_CCGP_Base`:
 `Body_Sex`, the body parameters, the expressions and `CCGP_tongueLift`; `SKM_CCGP_Female`: the expressions and
 `CCGP_tongueLift`).
 
@@ -338,10 +322,10 @@ LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 
 
 | LOD | triangles | below screen size | notes |
 |---|---|---|---|
-| 0 | 47,562 | 1.0 | the FBX |
-| 1 | 23,780 | 0.5 | |
-| 2 | 11,889 | 0.25 | mouth interior, lashes and hair cards hidden (the shell's buzz cut stays) |
-| 3 | 5,944 | 0.125 | mouth interior, lashes and hair cards hidden |
+| 0 | 31,800 | 1.0 | the FBX |
+| 1 | 15,900 | 0.5 | |
+| 2 | 7,950 | 0.25 | mouth interior and lashes hidden |
+| 3 | 3,970 | 0.125 | mouth interior and lashes hidden |
 
 All morph targets (the body parameters and the expressions) are carried over to every LOD; the imported normals and up to 8
 bone influences are kept; vertices are welded only within 0.01 mm (the default 1 mm would close the lips' 0.2 mm gap
@@ -371,14 +355,14 @@ crosses itself on 79 (male) / 82 (female) of the 463 frames without the guard an
 female frames a quarter of the way into and out of the blink (4 faces at the lids).
 
 `-run=CCGPCharacter [-Blueprint=/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter] [-BodySex=1.0] [-BodyHeight=0]
-[-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0] [-HairLength=60]` sets up a character blueprint for it:
+[-BodyHeavy=0] [-BodyThin=0] [-BodyMuscle=0] [-Melanin=0] [-Haemoglobin=0]` sets up a character blueprint for it:
 - Mesh = `SKM_CCGP_Base`.
 - Instance-editable variables (category CCGP): `BodySex` (0–1), `BodyHeight` (-1..1), `BodyHeavy`, `BodyThin` and
-  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5), `HairLength` (cm, 0–60), and `Expressions` (expression name -> value,
+  `BodyMuscle` (0–1), `Melanin` (-1..4) and `Haemoglobin` (-0.5..0.5), and `Expressions` (expression name -> value,
   empty by default: e.g. `mouthSmileLeft` 1 and `browInnerUp` 0.5 for a posed face, wrinkles included, in the editor).
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
   `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
-  1 `Melanin`, 2 `Haemoglobin`, 3 `HairLength`).
+  1 `Melanin`, 2 `Haemoglobin`).
 
 ## Pipeline
 
@@ -392,7 +376,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> hair cards -> skin -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> skin -> long hair -> renders
 ```
 
 | script | what it does |
@@ -421,10 +405,10 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_params.py` | body parameters on `base_shared`: `Body_Height` (joints and joint-compensated morph, `output/ccgp_joint_offsets.json` for UE), `Body_Heavy`, `Body_Thin`, `Body_Muscle` (after the expressions, before the textures; `PARAMS_PREVIEW=<name>`: renders only, `PARAMS_FOCUS=<z>,<size>` for close-ups) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |
-| `build_hair_cards.py` | long hair: hair cards draped over the head, ears and shoulders (strand simulation with collision), their cap, `HairCard` material slot, per-card data in UV maps (after the parameters and wrinkles, before the textures; rerun after `build_hair.py`, which removes them) |
 | `build_wrinkles.py` | expression wrinkle normal maps and masks in the head's UV layout -> `output/textures/Wrinkle_*`, `wrinkles.json` (curve weights per mask channel), placed by the face's landmarks (after the parameters, before the materials; `WRINKLE_DEBUG=1`: preview of the maps) |
-| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair, hair card and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash, hair and hair card textures only; `-- mouth`: the mouth map only) |
-| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair, hair card and mouth materials on the three outputs |
+| `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
+| `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair and mouth materials on the three outputs |
+| `build_hair_groom.py` | long hair: a Hair Curves groom (guides draped on both bodies, strands by Geometry Nodes) following the body's shape keys and rig; hair parameters on the body (after the materials) |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 | `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |
@@ -469,7 +453,10 @@ grouped by name prefix (`Face_Jaw` -> "Face").
 bash scripts/build_extension.sh        # -> dist/ccgp_character-<version>.zip
 ```
 
-The panel also has a "Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties).
+The panel starts with a "Hair" section (the long hair's length, density, clumps, frizz, waves and colour) and a
+"Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties). Whenever a .blend file is
+opened, every 3D view shows its sidebar on the "CCGP" tab with the CCGP mesh active, so the parameters are always in
+view.
 
 Install: Blender > Edit > Preferences > Get Extensions > drop-down (top right) > Install from Disk, pick the zip (or
 drag the zip into Blender). With a .blend inside this repo open, the panel reads `params/ccgp_params.json` directly,

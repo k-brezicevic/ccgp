@@ -44,10 +44,7 @@
 #include "Materials/Material.h"
 #include "MaterialShared.h"
 #include "RHIShaderPlatform.h"
-#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
-#include "Materials/MaterialExpressionTextureCoordinate.h"
-#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
@@ -510,90 +507,6 @@ UMaterial* HairMaterial(const FString& Name, const TCHAR* Prefix, bool bTwoSided
 	return Finish(M, bOk);
 }
 
-/** UV channel Index (TexCoord node) */
-UMaterialExpressionTextureCoordinate* TexCoord(UMaterial* M, int32 Index, int32 Y)
-{
-	UMaterialExpressionTextureCoordinate* T = NewExpression<UMaterialExpressionTextureCoordinate>(M, -900, Y);
-	T->CoordinateIndex = Index;
-	return T;
-}
-
-/** a Custom node's inputs, named */
-void CustomInputs(UMaterialExpressionCustom* C, std::initializer_list<const TCHAR*> Names)
-{
-	C->Inputs.Reset();
-	for (const TCHAR* N : Names)
-	{
-		C->Inputs.AddDefaulted_GetRef().InputName = N;
-	}
-}
-
-/**
- * M_CCGP_HairCard (the hair cards and the hair cap, scripts/build_hair_cards.py; two-sided, Masked, dithered): the
- * strand atlases HairCard_Male / HairCard_Female (UV channel 0), lerped by BodySex. The opacity also hides what
- * HairLength (Custom Primitive Data 3, cm; set by the character blueprint) cuts, from the per-card data in UV channels
- * 1 (s = cm from the root, random) and 2 (male, female hair coverage):
- *   s < HairLength x (0.85 + 0.15 frac(random x 13.7)) x (1 - 0.15 hash(strand group)); 0 = no cards and no cap
- *   and the sex's coverage > 0.5. As the Blender material (the ragged cut's hash differs).
- */
-UMaterial* HairCardMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
-{
-	UMaterial* M = NewMaterial(TEXT("M_CCGP_HairCard"), MSM_DefaultLit);
-	if (!M)
-	{
-		return nullptr;
-	}
-	M->TwoSided = true;
-	M->BlendMode = BLEND_Masked;
-	M->OpacityMaskClipValue = 0.4f;
-	M->DitherOpacityMask = true;
-	UMaterialExpressionCustom* Card = NewExpression<UMaterialExpressionCustom>(M, -500, 0);
-	Card->Description = TEXT("Hair Card");
-	Card->OutputType = CMOT_Float4;
-	Card->Code = TEXT(
-		"float4 c = lerp(Texture2DSample(TexM, TexMSampler, UV0), Texture2DSample(TexF, TexFSampler, UV0), BodySex);\n"
-		"float s = UV1.x, r = UV1.y;\n"
-		"float lf = 0.85 + 0.15 * frac(r * 13.7);\n"
-		"float h = frac(sin((floor(UV0.x * 96.0) + r * 17.0) * 12.9898) * 43758.5453);\n"
-		"float vis = step(s, Length * lf * (1.0 - 0.15 * h) - 0.0001) * step(0.5, lerp(UV2.x, UV2.y, BodySex));\n"
-		"return float4(c.rgb, c.a * vis);");
-	CustomInputs(Card, {TEXT("TexM"), TEXT("TexF"), TEXT("UV0"), TEXT("UV1"), TEXT("UV2"), TEXT("BodySex"), TEXT("Length")});
-	bool bOk = true;
-	UTexture2D* Defaults[2] = {DefaultMale, DefaultFemale};
-	const TCHAR* TexIn[2] = {TEXT("TexM"), TEXT("TexF")};
-	for (int32 i = 0; i < 2; ++i)
-	{
-		UMaterialExpressionTextureObjectParameter* T = NewExpression<UMaterialExpressionTextureObjectParameter>(M, -1200, -400 + 300 * i);
-		T->ParameterName = FName(FString::Printf(TEXT("HairCard_%s"), i ? TEXT("Female") : TEXT("Male")));
-		T->Group = TEXT("CCGP");
-		T->Texture = Defaults[i];
-		T->SamplerType = SAMPLERTYPE_Color;
-		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(T, TEXT(""), Card, TexIn[i]);
-	}
-	const TCHAR* UVIn[3] = {TEXT("UV0"), TEXT("UV1"), TEXT("UV2")};
-	for (int32 i = 0; i < 3; ++i)
-	{
-		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(TexCoord(M, i, 200 + 100 * i), TEXT(""), Card, UVIn[i]);
-	}
-	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(Scalar(M, TEXT("BodySex"), 0.f, 0, 600), TEXT(""), Card, TEXT("BodySex")) &&
-		UMaterialEditingLibrary::ConnectMaterialExpressions(Scalar(M, TEXT("HairLength"), 60.f, 3, 700), TEXT(""), Card, TEXT("Length"));
-	UMaterialExpressionComponentMask* RGB = NewExpression<UMaterialExpressionComponentMask>(M, -250, -100);
-	RGB->R = RGB->G = RGB->B = true;
-	RGB->A = false;
-	UMaterialExpressionComponentMask* A = NewExpression<UMaterialExpressionComponentMask>(M, -250, 100);
-	A->R = A->G = A->B = false;
-	A->A = true;
-	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.5f, -1, 900);
-	UMaterialExpressionScalarParameter* Specular = Scalar(M, TEXT("Specular"), 0.35f, -1, 1000);
-	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(Card, TEXT(""), RGB, TEXT("")) &&
-		UMaterialEditingLibrary::ConnectMaterialExpressions(Card, TEXT(""), A, TEXT("")) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(RGB, TEXT(""), MP_BaseColor) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(A, TEXT(""), MP_OpacityMask) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness) &&
-		UMaterialEditingLibrary::ConnectMaterialProperty(Specular, TEXT(""), MP_Specular);
-	return Finish(M, bOk);
-}
-
 /**
  * M_CCGP_Mouth (the mouth bag, teeth and tongue, scripts/build_mouth.py): lerp(Mouth_Male, Mouth_Female, BodySex), no
  * skin tone; wet (low Roughness), as the Blender material.
@@ -719,8 +632,7 @@ void RemoveUnusedSlots(USkeletalMesh* Mesh)
 /** slot "Head..." -> Head, "Body..." -> Body, "Eye..." -> Eye, "Brow..." -> Brow, "Lash..." -> Lash, "Hair..." -> Hair,
  * "Mouth..." -> Mouth */
 void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInterface* Body, UMaterialInterface* Eye,
-	UMaterialInterface* Brow, UMaterialInterface* Lash, UMaterialInterface* Hair, UMaterialInterface* Mouth,
-	UMaterialInterface* HairCard)
+	UMaterialInterface* Brow, UMaterialInterface* Lash, UMaterialInterface* Hair, UMaterialInterface* Mouth)
 {
 	RemoveUnusedSlots(Mesh);
 	Mesh->Modify();
@@ -746,10 +658,6 @@ void AssignMaterials(USkeletalMesh* Mesh, UMaterialInterface* Head, UMaterialInt
 		else if (S.StartsWith(TEXT("Lash")))
 		{
 			Slot.MaterialInterface = Lash;
-		}
-		else if (S.StartsWith(TEXT("HairCard")))
-		{
-			Slot.MaterialInterface = HairCard;
 		}
 		else if (S.StartsWith(TEXT("Hair")))
 		{
@@ -800,9 +708,8 @@ void MakeLODs(USkeletalMesh* Mesh)
 		R.MaxBonesPerVertex = 8;
 		FLODUtilities::SimplifySkeletalMeshLOD(Context, L, Platform);
 	}
-	// from HideFromLOD on, the mouth interior, the lash cards and the hair cards (with their cap) are hidden: the
-	// reduced cheeks cut inwards by more than the bag's 1.5 mm clearance (it would show through), and the cards break
-	// up; the shell's buzz cut stays, the rest is a few pixels there
+	// from HideFromLOD on, the mouth interior and the lash cards are hidden: the reduced cheeks cut inwards by more
+	// than the bag's 1.5 mm clearance (it would show through), and the cards break up; both are a few pixels there
 	FSkeletalMeshModel* Model = Mesh->GetImportedModel();
 	for (int32 L = HideFromLOD; L < Model->LODModels.Num(); ++L)
 	{
@@ -810,7 +717,7 @@ void MakeLODs(USkeletalMesh* Mesh)
 		{
 			const FString Slot = Mesh->GetMaterials().IsValidIndex(S.MaterialIndex)
 				? Mesh->GetMaterials()[S.MaterialIndex].MaterialSlotName.ToString() : FString();
-			if (Slot.StartsWith(TEXT("Mouth")) || Slot.StartsWith(TEXT("Lash")) || Slot.StartsWith(TEXT("HairCard")))
+			if (Slot.StartsWith(TEXT("Mouth")) || Slot.StartsWith(TEXT("Lash")))
 			{
 				S.bDisabled = true;
 				if (FSkelMeshSourceSectionUserData* U = Model->LODModels[L].UserSectionsData.Find(S.OriginalDataSectionIndex))
@@ -1458,9 +1365,9 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	// only) on SKM_CCGP_Female
 	TArray<UPackage*> Packages;
 	TMap<FString, UTexture2D*> Tex;
-	const int32 NumSets = 8;
+	const int32 NumSets = 7;
 	const TCHAR* Sets[NumSets] = {TEXT("Head"), TEXT("Body"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair"),
-		TEXT("Mouth"), TEXT("HairCard")};
+		TEXT("Mouth")};
 	for (const TCHAR* Sex : {TEXT("Male"), TEXT("Female")})
 	{
 		for (const TCHAR* Set : Sets)
@@ -1486,8 +1393,7 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	UMaterial* LashM = HairMaterial(TEXT("M_CCGP_Lash"), TEXT("Lash"), true, 0.55f, Tex[TEXT("MaleLash")], Tex[TEXT("FemaleLash")]);
 	UMaterial* HairM = HairMaterial(TEXT("M_CCGP_Hair"), TEXT("Hair"), false, 0.6f, Tex[TEXT("MaleHair")], Tex[TEXT("FemaleHair")]);
 	UMaterial* MouthM = MouthMaterial(Tex[TEXT("MaleMouth")], Tex[TEXT("FemaleMouth")]);
-	UMaterial* CardM = HairCardMaterial(Tex[TEXT("MaleHairCard")], Tex[TEXT("FemaleHairCard")]);
-	if (!Skin || !EyeM || !BrowM || !LashM || !HairM || !MouthM || !CardM)
+	if (!Skin || !EyeM || !BrowM || !LashM || !HairM || !MouthM)
 	{
 		return 1;
 	}
@@ -1497,10 +1403,9 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	Packages.Add(LashM->GetPackage());
 	Packages.Add(HairM->GetPackage());
 	Packages.Add(MouthM->GetPackage());
-	Packages.Add(CardM->GetPackage());
-	UMaterial* Parents[NumSets] = {Skin, Skin, EyeM, BrowM, LashM, HairM, MouthM, CardM};
+	UMaterial* Parents[NumSets] = {Skin, Skin, EyeM, BrowM, LashM, HairM, MouthM};
 	const TCHAR* Prefixes[NumSets] = {TEXT("BaseColor"), TEXT("BaseColor"), TEXT("Eye"), TEXT("Brow"), TEXT("Lash"), TEXT("Hair"),
-		TEXT("Mouth"), TEXT("HairCard")};
+		TEXT("Mouth")};
 	UMaterialInstanceConstant* MI[2 * NumSets];
 	for (int32 k = 0; k < NumSets; ++k)
 	{
@@ -1517,9 +1422,9 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		{
 			UMaterialEditingLibrary::SetMaterialInstanceStaticSwitchParameterValue(I, TEXT("Wrinkles"), k == 0 && Wrinkles.Num() > 0);
 		}
-		if ((k == 0 && Wrinkles.Num()) || k == 7)
+		if (k == 0 && Wrinkles.Num())
 		{
-			// the Custom node HLSL: the Wrinkles-on permutation, the hair cards
+			// the Wrinkles-on permutation (the generated Custom node HLSL)
 			const TArray<FString> Errors = ShaderErrors(MI[k]);
 			for (const FString& E : Errors)
 			{
@@ -1531,7 +1436,7 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 			}
 			if (FApp::CanEverRender())
 			{
-				UE_LOG(LogCCGP, Display, TEXT("%s: shaders compiled"), *MI[k]->GetName());
+				UE_LOG(LogCCGP, Display, TEXT("%s: Wrinkles shaders compiled"), *MI[k]->GetName());
 			}
 		}
 	}
@@ -1539,9 +1444,9 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	{
 		Packages.Add(I->GetPackage());
 	}
-	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4], MI[5], MI[6], MI[7]);
-	AssignMaterials(Female, MI[8], MI[9], MI[10], MI[11], MI[12], MI[13], MI[14], MI[15]);
-	UE_LOG(LogCCGP, Display, TEXT("skin: 16 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, M_CCGP_Hair, M_CCGP_Mouth, M_CCGP_HairCard, MI_CCGP_Head/Body/Eye/Brow/Lash/Hair/Mouth/HairCard (Base), MI_CCGP_Female_* (Female)"));
+	AssignMaterials(Base, MI[0], MI[1], MI[2], MI[3], MI[4], MI[5], MI[6]);
+	AssignMaterials(Female, MI[7], MI[8], MI[9], MI[10], MI[11], MI[12], MI[13]);
+	UE_LOG(LogCCGP, Display, TEXT("skin: 14 textures, M_CCGP_Skin, M_CCGP_Eye, M_CCGP_Brow, M_CCGP_Lash, M_CCGP_Hair, M_CCGP_Mouth, MI_CCGP_Head/Body/Eye/Brow/Lash/Hair/Mouth (Base), MI_CCGP_Female_* (Female)"));
 	FString DumpDir, DumpMorphs;
 	FParse::Value(*Params, TEXT("DumpLODs="), DumpDir);
 	FParse::Value(*Params, TEXT("DumpMorphs="), DumpMorphs, false);
