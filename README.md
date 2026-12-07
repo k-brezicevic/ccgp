@@ -87,11 +87,18 @@ Not in the FBX (FBX has no hair curves).
 - Follows the body: the groom's surface `Hair_Scalp` and its collider `Hair_Collider` carry the body's shape keys
   (driven by the body's) and skin weights, so the hair follows the parameters, the expressions and the pose. In
   `base_shared`, `Body_Sex` blends the male hair into the female hair (at 1 exactly `female_base`'s).
-- Material `Hair_Strands`: Principled Hair BSDF (Huang model), colour by melanin.
+- Material `Hair_Strands`: Principled Hair BSDF (Chiang model), coloured directly, so Cycles and EEVEE (the
+  viewport's Material Preview, which ignores melanin) agree: the colour of a preset, or Custom: of melanin and
+  redness (as Cycles computes it). Colour locks: random 6 mm patches at the roots (the groom's `lock` attribute)
+  in the lock colour; each strand a little darker or lighter; lighter tips. Material only: it does not carry over
+  to a UE5 groom.
 - Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairStyle` (a menu, above), `HairLength` (cm,
   0-60, trims the style; 0 = the buzz cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
   0.1 is as fast as the old groom), `HairClump`, `HairFrizz`, `HairWave`,
-  `HairMelanin`, `HairRedness`.
+  `HairColor` (a menu: Custom, Black, Dark brown, Brown, Light brown, Dark blond, Blond, Platinum blond, Auburn,
+  Red, Strawberry blond, White, and dyed Pink, Blue, Purple), `HairMelanin` and `HairRedness` (Custom only),
+  `HairLockColor` (a menu, the same presets), `HairLocks` (share of the hair in locks of that colour: highlights,
+  streaks, grey), `HairTips` (lighter tips).
 - `GROOM_REUSE=1` reuses the last simulated guides (`work/groom_guides_<sex>[_<style>].npy`) to rebuild only the groom.
 
 Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix

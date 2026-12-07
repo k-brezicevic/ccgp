@@ -43,8 +43,9 @@ Material Hair_Strands: Principled Hair BSDF (Huang model, melanin); Cycles rende
 
 Parameters (custom properties on the body, shown by the CCGP Character extension under "Hair"; PROPS): HairStyle
 (a menu), HairLength
-(cm), HairDensity (viewport amount; renders always use every strand), HairClump, HairFrizz, HairWave, HairMelanin,
-HairRedness. They drive the groom modifier's inputs and the material.
+(cm), HairDensity (viewport amount; renders always use every strand), HairClump, HairFrizz, HairWave, HairColor
+(a menu), HairMelanin, HairRedness (Custom colour), HairLockColor (a menu), HairLocks, HairTips. They drive the
+groom modifier's inputs and the material's Value nodes.
 """
 import os
 import sys
@@ -114,6 +115,19 @@ RADIUS = 0.00004         # m, strand radius at the root (0.08 mm across, real ha
 TIP = 0.1                # the radius at the tip, x RADIUS
 LEN_CUT_RAND = 0.88
 MELANIN, REDNESS, ROUGHNESS = 0.62, 0.35, 0.32
+# colour presets (the HairColor / HairLockColor menus): black and the browns as (melanin, redness); the blonds, reds
+# and dyed ones as sRGB (their direct colour: melanin alone renders the light and red ones ashy or brown)
+COLORS = (("Black", (0.95, 0.10)), ("Dark brown", (0.82, 0.25)), ("Brown", (MELANIN, REDNESS)),
+          ("Light brown", (0.48, 0.40)), ("Dark blond", ("srgb", (0.66, 0.43, 0.18))),
+          ("Blond", ("srgb", (0.84, 0.62, 0.34))), ("Platinum blond", ("srgb", (0.95, 0.84, 0.58))),
+          ("Auburn", ("srgb", (0.40, 0.13, 0.06))), ("Red", ("srgb", (0.62, 0.22, 0.07))),
+          ("Strawberry blond", ("srgb", (0.86, 0.50, 0.36))), ("White", ("srgb", (0.92, 0.90, 0.86))),
+          ("Pink (dyed)", ("srgb", (0.95, 0.22, 0.38))), ("Blue (dyed)", ("srgb", (0.12, 0.30, 0.82))),
+          ("Purple (dyed)", ("srgb", (0.55, 0.20, 0.80))))
+LOCK_SIZE = 0.006        # m, the colour locks' size at the roots (Voronoi cells)
+STRAND_VAR = 0.15        # each strand's colour, darker or lighter (the exponent on the colour, +-)
+TIP_LIGHT = 0.65         # Lighter Tips 1: the tips' colour ^ (1 - this) (less pigment)
+EUMELANIN, PHEOMELANIN = (0.506, 0.841, 1.653), (0.343, 0.733, 1.924)   # Cycles' absorption per unit pigment
 # body custom property, groom input (or material input), default, min, max, description
 PROPS = (("HairStyle", "Style", 0, 0, len(STYLES) - 1, "Hair style"),
          ("HairLength", "Hair Length", 60.0, 0.0, 60.0,
@@ -123,8 +137,16 @@ PROPS = (("HairStyle", "Style", 0, 0, len(STYLES) - 1, "Hair style"),
          ("HairClump", "Clump", CLUMP["factor"], 0.0, 1.0, "Strands drawn together into clumps"),
          ("HairFrizz", "Frizz", FRIZZ["factor"], 0.0, 1.0, "Stray, frizzy strands"),
          ("HairWave", "Waviness", 1.0, 0.0, 3.0, "Gentle waves along the strands"),
-         ("HairMelanin", "Melanin", MELANIN, 0.0, 1.0, "Hair colour: 0 blond .. 1 black"),
-         ("HairRedness", "Melanin Redness", REDNESS, 0.0, 1.0, "Hair colour: share of red pigment"))
+         ("HairColor", "Hair Color", 0, 0, len(COLORS), "Hair colour: a preset, or Custom (Melanin and Redness)"),
+         ("HairMelanin", "Melanin", MELANIN, 0.0, 1.0, "Custom hair colour: 0 blond .. 1 black"),
+         ("HairRedness", "Melanin Redness", REDNESS, 0.0, 1.0, "Custom hair colour: share of red pigment"),
+         ("HairLockColor", "Lock Color", 5, 0, len(COLORS) - 1, "The colour of the locks"),
+         ("HairLocks", "Locks", 0.0, 0.0, 1.0,
+          "Share of the hair in locks of the lock colour (highlights, streaks, grey)"),
+         ("HairTips", "Lighter Tips", 0.0, 0.0, 1.0, "Tips lighter towards the ends (sun-bleached, ombre)"))
+MENUS = {"HairStyle": [st["name"] for st in STYLES],
+         "HairColor": ["Custom (Melanin, Redness)"] + [c[0] for c in COLORS],
+         "HairLockColor": [c[0] for c in COLORS]}
 GROOM_INPUTS = ("Style", "Hair Length", "Viewport Amount", "Clump", "Frizz", "Waviness", "Body Sex")
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
@@ -631,23 +653,135 @@ def curves_object(name, X, uvc, surf, body, coll, attrs=None):
     return ob
 
 
+def melanin_rgb(melanin, redness):
+    """the direct colour (linear RGB) Cycles' melanin parametrization comes to (its absorption, through its
+    colour-to-absorption mapping at ROUGHNESS, inverted)"""
+    q = -np.log(max(1.0 - melanin, 1e-4))
+    sigma = q * (1 - redness) * np.array(EUMELANIN) + q * redness * np.array(PHEOMELANIN)
+    return np.exp(-roughness_fac() * np.sqrt(sigma))
+
+
+def srgb_to_linear(c):
+    c = np.asarray(c, float)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def roughness_fac(x=ROUGHNESS):
+    return (((((0.245 * x) + 5.574) * x - 10.73) * x + 2.532) * x - 0.215) * x + 5.969
+
+
 def hair_material():
+    """Principled Hair BSDF (Chiang), coloured directly (EEVEE, the viewport's Material Preview, ignores melanin):
+    the colour of the HairColor preset or, Custom, of Melanin / Redness (as Cycles computes it); in locks (the
+    groom's lock attribute: a random value per LOCK_SIZE cell at the root) under Locks the Lock Color; each strand
+    a little darker or lighter, the tips lighter with Lighter Tips. Value nodes named as PROPS' inputs (driven)."""
     mat = bpy.data.materials.new(MAT)
     if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    h = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    new, link = nt.nodes.new, nt.links.new
+    out = new("ShaderNodeOutputMaterial")
+    h = new("ShaderNodeBsdfHairPrincipled")
     h.name = "Hair BSDF"
-    h.model = "HUANG"
-    h.parametrization = "MELANIN"
-    h.inputs["Melanin"].default_value = MELANIN
-    h.inputs["Melanin Redness"].default_value = REDNESS
+    h.model = "CHIANG"                          # (the direct colour mapping is Chiang's: Huang turns blond olive)
+    h.parametrization = "COLOR"
     h.inputs["Roughness"].default_value = ROUGHNESS
-    h.inputs["Random Color"].default_value = 0.12
+    h.inputs["Radial Roughness"].default_value = ROUGHNESS
     h.inputs["Random Roughness"].default_value = 0.15
-    nt.links.new(h.outputs[0], out.inputs["Surface"])
+    link(h.outputs[0], out.inputs["Surface"])
+    val = {}
+    for _, name, default, *_ in PROPS:
+        if name not in GROOM_INPUTS:
+            n = new("ShaderNodeValue")
+            n.name = n.label = name
+            n.outputs[0].default_value = default
+            val[name] = n.outputs[0]
+
+    def math(op, a, b=None, kind="ShaderNodeMath"):
+        n = new(kind)
+        n.operation = op
+        for i, v in enumerate((a, b)):
+            if v is None:
+                continue
+            if isinstance(v, bpy.types.NodeSocket):
+                link(v, n.inputs[i])
+            else:
+                n.inputs[i].default_value = v
+        return n.outputs[0]
+
+    def vmath(op, a, b=None, c=None):
+        n = new("ShaderNodeVectorMath")
+        n.operation = op
+        for i, v in enumerate((a, b, c)):
+            if v is None:
+                continue
+            if isinstance(v, bpy.types.NodeSocket):
+                link(v, n.inputs[i])
+            elif op == "SCALE" and i == 3:
+                n.inputs["Scale"].default_value = v
+            else:
+                n.inputs[i].default_value = v
+        return n.outputs[0]
+
+    def ramp(index):
+        """the preset colour at index (constant ramp: element i at i / len(COLORS))"""
+        r = new("ShaderNodeValToRGB")
+        cr = r.color_ramp
+        cr.interpolation = "CONSTANT"
+        while len(cr.elements) < len(COLORS):
+            cr.elements.new(0.5)
+        for i, (_, c) in enumerate(COLORS):
+            rgb = srgb_to_linear(c[1]) if c[0] == "srgb" else melanin_rgb(*c)
+            cr.elements[i].position = i / len(COLORS)
+            cr.elements[i].color = (*[float(x) for x in rgb], 1.0)
+        link(math("DIVIDE", math("ADD", index, 0.5), len(COLORS)), r.inputs["Fac"])
+        return r.outputs["Color"]
+
+    # Custom: Cycles' melanin to absorption, to the direct colour exp(-f sqrt(sigma)) = (e^-f)^sqrt(sigma)
+    q = math("MULTIPLY", math("LOGARITHM", math("MAXIMUM", math("SUBTRACT", 1.0, val["Melanin"]), 1e-4),
+                              2.718281828), -1.0)
+    eu = math("MULTIPLY", q, math("SUBTRACT", 1.0, val["Melanin Redness"]))
+    ph = math("MULTIPLY", q, val["Melanin Redness"])
+    sig_e = new("ShaderNodeVectorMath")
+    sig_e.operation = "SCALE"
+    sig_e.inputs[0].default_value = EUMELANIN
+    link(eu, sig_e.inputs["Scale"])
+    sig = new("ShaderNodeVectorMath")
+    sig.operation = "MULTIPLY_ADD"
+    link(ph, sig.inputs[0])                     # (float to vector: (ph, ph, ph))
+    sig.inputs[1].default_value = PHEOMELANIN
+    link(sig_e.outputs[0], sig.inputs[2])
+    e = float(np.exp(-roughness_fac()))
+    custom = vmath("POWER", (e, e, e), vmath("POWER", sig.outputs[0], (0.5, 0.5, 0.5)))
+    base = new("ShaderNodeMix")
+    base.data_type = "RGBA"
+    link(math("LESS_THAN", val["Hair Color"], 0.5), base.inputs["Factor"])
+    link(ramp(math("SUBTRACT", val["Hair Color"], 1.0)), base.inputs[6])
+    link(custom, base.inputs[7])
+    # the locks
+    lock = new("ShaderNodeAttribute")
+    lock.attribute_type, lock.attribute_name = "GEOMETRY", "lock"
+    col = new("ShaderNodeMix")
+    col.data_type = "RGBA"
+    link(math("LESS_THAN", lock.outputs["Fac"], val["Locks"]), col.inputs["Factor"])
+    link(base.outputs[2], col.inputs[6])
+    link(ramp(val["Lock Color"]), col.inputs[7])
+    # each strand darker or lighter; the tips lighter: colour ^ p (less or more pigment)
+    info = new("ShaderNodeHairInfo")
+    var = math("ADD", 1.0, math("MULTIPLY", math("SUBTRACT", info.outputs["Random"], 0.5), 2 * STRAND_VAR))
+    tip = new("ShaderNodeMapRange")
+    tip.interpolation_type = "SMOOTHSTEP"
+    link(info.outputs["Intercept"], tip.inputs["Value"])
+    tip.inputs["From Min"].default_value, tip.inputs["From Max"].default_value = 0.3, 1.0
+    p = math("MULTIPLY", var, math("SUBTRACT", 1.0, math("MULTIPLY", math("MULTIPLY", tip.outputs["Result"],
+                                                                           val["Lighter Tips"]), TIP_LIGHT)))
+    pv = new("ShaderNodeCombineXYZ")
+    for i in range(3):
+        link(p, pv.inputs[i])
+    link(vmath("POWER", col.outputs[2], pv.outputs[0]), h.inputs["Color"])
+    for i, n in enumerate(nt.nodes):
+        n.location = (220 * (i % 8), -200 * (i // 8))
     return mat
 
 
@@ -825,6 +959,21 @@ def groom_tree(scalp, collider, mat, density, zones):
     nt.links.new(named("density_f", "FLOAT"), mix.inputs["B"])
     nt.links.new(mix.outputs["Result"], interp.inputs["Density Mask"])
     nt.links.new(gin.outputs["Viewport Amount"], interp.inputs["Viewport Amount"])
+    # lock: per strand, a random value per LOCK_SIZE Voronoi cell at its root (the material's colour locks)
+    poc = nt.nodes.new("GeometryNodePointsOfCurve")
+    root = nt.nodes.new("GeometryNodeFieldAtIndex")
+    root.domain, root.data_type = "POINT", "FLOAT_VECTOR"
+    nt.links.new(poc.outputs["Point Index"], root.inputs["Index"])
+    nt.links.new(nt.nodes.new("GeometryNodeInputPosition").outputs[0], root.inputs["Value"])
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.inputs["Scale"].default_value = 1.0 / LOCK_SIZE
+    nt.links.new(root.outputs[0], vor.inputs["Vector"])
+    lxyz = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(vor.outputs["Color"], lxyz.inputs[0])
+    lock = nt.nodes.new("GeometryNodeStoreNamedAttribute")
+    lock.data_type, lock.domain = "FLOAT", "CURVE"
+    lock.inputs["Name"].default_value = "lock"
+    nt.links.new(lxyz.outputs[0], lock.inputs["Value"])
     clump = group("Clump Hair Curves", Shape=CLUMP["shape"], Tip_Spread=CLUMP["tip_spread"], Existing_Guide_Map=True,
                   Seed=5)
     nt.links.new(interp.outputs["Guide Index"], clump.inputs["Guide Index"])   # its own guide: not across the parting
@@ -878,7 +1027,7 @@ def groom_tree(scalp, collider, mat, density, zones):
     prof = group("Set Hair Curve Profile", Radius=RADIUS, Shape=0.3, Factor_Min=TIP)
     setm = nt.nodes.new("GeometryNodeSetMaterial")
     setm.inputs["Material"].default_value = mat
-    chain = [gin, blend, interp, clump, fine, jitter, frizz, noise, clear, deform, wrap, trim, gone, prof, setm, gout]
+    chain = [gin, blend, interp, lock, clump, fine, jitter, frizz, noise, clear, deform, wrap, trim, gone, prof, setm, gout]
     for a, b in zip(chain, chain[1:]):
         nt.links.new(a.outputs[0], b.inputs[0])
     for i, n in enumerate(chain):
@@ -890,18 +1039,17 @@ def body_props(body, hair, mat):
     """the body's hair properties, driving the groom's inputs and the material"""
     mod = hair.modifiers["Groom"]
     items = mod.node_group.interface.items_tree
-    bsdf = mat.node_tree.nodes["Hair BSDF"]
     for prop, name, default, lo, hi, desc in PROPS:
         body[prop] = default
         body.id_properties_ui(prop).update(min=lo, max=hi, soft_min=lo, soft_max=hi, default=default,
                                            step=100 if hi > 10 else 1, description=desc)
-        if prop == "HairStyle":                                # a menu
-            body.id_properties_ui(prop).update(items=[(st["key"].upper(), st["name"], "", i)
-                                                      for i, st in enumerate(STYLES)])
+        if prop in MENUS:                                      # a menu
+            body.id_properties_ui(prop).update(items=[(n.upper().replace(" ", "_"), n, "", i)
+                                                      for i, n in enumerate(MENUS[prop])])
         if name in GROOM_INPUTS:
             add_driver(hair, 'modifiers["Groom"]["%s"]' % items[name].identifier, body, '["%s"]' % prop)
         else:
-            add_driver(bsdf.inputs[name], "default_value", body, '["%s"]' % prop)
+            add_driver(mat.node_tree.nodes[name].outputs[0], "default_value", body, '["%s"]' % prop)
     keys = body.data.shape_keys
     if "Body_Sex" in keys.key_blocks:
         add_driver(hair, 'modifiers["Groom"]["%s"]' % items["Body Sex"].identifier, keys,
