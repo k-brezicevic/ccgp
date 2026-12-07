@@ -10,7 +10,9 @@
 #include "Engine/SkeletalMesh.h"
 #include "FileHelpers.h"
 #include "GameFramework/Character.h"
+#include "Animation/MeshDeformer.h"
 #include "GroomComponent.h"
+#include "GeometryCollection/ManagedArrayCollection.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
@@ -202,6 +204,7 @@ bool InsertSetHair(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* SetHair, int3
 	{
 		Names.Add(V.Name);
 	}
+	Names.Add(TEXT("BodySex"));   // the hair follows it (the mesh's Body_Sex deformer)
 	bool bOk = true;
 	for (int32 i = 0; i < Names.Num(); ++i)
 	{
@@ -360,6 +363,15 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		HairNode->SetParent(MeshComp);
 		UGroomComponent* HairTemplate = CastChecked<UGroomComponent>(HairNode->ComponentTemplate);
 		const FCCGPHairMesh* Entry = HairSet->Meshes.FindByPredicate([Base](const FCCGPHairMesh& E) { return E.Mesh == Base; });
+		// Body Sex: the deformer, and its offsets on every groom (the dataflow rest collection, saved with the groom)
+		int32 WithOffsets = 0;
+		for (const UGroomAsset* G : Entry ? Entry->Grooms : TArray<TObjectPtr<UGroomAsset>>())
+		{
+			const FManagedArrayCollection* Coll = G ? G->GetDataflowSettings().GetRestCollection() : nullptr;
+			WithOffsets += Coll && Coll->HasAttribute(TEXT("SexOffset"), TEXT("StrandsPoints")) ? 1 : 0;
+		}
+		UE_LOG(LogCCGPCharacter, Display, TEXT("hair: %d grooms for SKM_CCGP_Base, %d with Body Sex offsets, deformer %s"),
+			Entry ? Entry->Grooms.Num() : 0, WithOffsets, *(Entry ? GetNameSafe(Entry->SexDeformer) : FString(TEXT("none"))));
 		if (Entry && Entry->Grooms.Num() && Entry->Bindings.Num())
 		{
 			HairTemplate->Modify();
@@ -455,9 +467,9 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	BeginPlay->SetEnabledState(ENodeEnabledState::Enabled, false);
-	// CCGP Set Hair: in the Construction Script only (it runs in game too)
+	// CCGP Set Hair: also on BeginPlay (the deformer's BodySex is reset when the groom's resources are made again)
 	if (!AddCalls(Construction, Entry, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr)
-		|| !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr, nullptr))
+		|| !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr))
 	{
 		return 1;
 	}

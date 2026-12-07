@@ -6,6 +6,6 @@ public class CCGPTools : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "HairStrandsCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "HairStrandsCore", "OptimusCore", "ComputeFramework" });
 	}
 }

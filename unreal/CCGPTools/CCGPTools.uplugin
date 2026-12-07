@@ -9,7 +9,8 @@
 	"CanContainContent": false,
 	"Plugins": [
 		{ "Name": "HairStrands", "Enabled": true },
-		{ "Name": "AlembicHairImporter", "Enabled": true }
+		{ "Name": "AlembicHairImporter", "Enabled": true },
+		{ "Name": "DeformerGraph", "Enabled": true }
 	],
 	"Modules": [
 		{ "Name": "CCGPTools", "Type": "Runtime", "LoadingPhase": "Default" },

@@ -9,6 +9,7 @@ class UGroomAsset;
 class UGroomBindingAsset;
 class UGroomComponent;
 class UMaterialInstanceDynamic;
+class UMeshDeformer;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 
@@ -78,6 +79,11 @@ struct FCCGPHairMesh
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
 	TArray<TObjectPtr<UGroomBindingAsset>> Bindings;
+
+	/** The grooms' deformer for the mesh's Body_Sex (DG_CCGP_HairSex: the male hair blends into the female hair, as
+	 *  in Blender; the grooms carry the offsets); none: the grooms only follow the mesh */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TObjectPtr<UMeshDeformer> SexDeformer;
 };
 
 /** The CCGP grooms (DA_CCGP_Hair, made by CCGPSetup): per skeletal mesh, a groom and binding per style */
@@ -120,8 +126,9 @@ public:
 	/** Sets Hair (a groom component attached to the character's mesh) to HairStyle's groom and binding for the mesh it
 	 *  is attached to (from HairSet; unchanged if already set) and its material's colour parameters (a dynamic
 	 *  material instance is made if needed): HairColor, or with Custom HairMelanin / HairRedness (0-1), locks of
-	 *  HairLockColor on HairLocks (0-1) of the hair, HairTips (0-1) lighter tips */
+	 *  HairLockColor on HairLocks (0-1) of the hair, HairTips (0-1) lighter tips. On a mesh with a Body_Sex deformer
+	 *  (SKM_CCGP_Base) the hair follows BodySex (0 male - 1 female hair, as the mesh's Body_Sex morph target) */
 	UFUNCTION(BlueprintCallable, Category = "CCGP", meta = (DisplayName = "CCGP Set Hair"))
 	static void SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, ECCGPHairColor HairColor,
-		float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips);
+		float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips, float BodySex);
 };

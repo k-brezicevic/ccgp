@@ -4,6 +4,7 @@
 #include "GroomAsset.h"
 #include "GroomBindingAsset.h"
 #include "GroomComponent.h"
+#include "OptimusDeformerInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CCGPFunctionLibrary)
@@ -57,7 +58,7 @@ void UCCGPFunctionLibrary::SetExpressions(USkeletalMeshComponent* Mesh, const TM
 }
 
 void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, ECCGPHairColor HairColor,
-	float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips)
+	float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips, float BodySex)
 {
 	if (!Hair)
 	{
@@ -71,6 +72,22 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 		&& (Hair->GroomAsset != Entry->Grooms[Style] || Hair->BindingAsset != Entry->Bindings[Style]))
 	{
 		Hair->SetGroomAsset(Entry->Grooms[Style], Entry->Bindings[Style]);
+	}
+	// Body Sex: the mesh's deformer (after the groom: setting it makes a new deformer instance), its BodySex variable
+	UMeshDeformer* Deformer = Entry ? Entry->SexDeformer.Get() : nullptr;
+	if (Deformer && Hair->MeshDeformer != Deformer)
+	{
+		Hair->SetMeshDeformer(Deformer);
+	}
+	else if (!Deformer && Hair->MeshDeformer)
+	{
+		Hair->MeshDeformer = nullptr;
+		Hair->MeshDeformerInstance = nullptr;
+		Hair->MarkRenderStateDirty();
+	}
+	if (UOptimusDeformerInstance* Instance = Cast<UOptimusDeformerInstance>(Hair->MeshDeformerInstance))
+	{
+		Instance->SetFloatVariable(TEXT("BodySex"), FMath::Clamp(BodySex, 0.f, 1.f));
 	}
 	if (Hair->GetNumMaterials() == 0)
 	{
