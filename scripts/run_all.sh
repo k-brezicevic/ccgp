@@ -77,6 +77,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   timeout 600 "$B" -b --factory-startup -P scripts/build_materials.py 2>&1 | grep -E "^materials:|Error|Traceback"
   echo "== long hair (Hair Curves groom: guides draped on both bodies, strands by Geometry Nodes)"
   timeout 2400 "$B" -b --factory-startup -P scripts/build_hair_groom.py 2>&1 | grep -E "guides|groom of|Error|Traceback"
+  echo "== hair grooms for UE5 (Alembic, output/grooms)"
+  timeout 1200 "$B" -b --factory-startup -P scripts/export_grooms.py 2>&1 | grep -E "\.abc|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"

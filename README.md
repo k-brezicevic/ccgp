@@ -90,8 +90,10 @@ Not in the FBX (FBX has no hair curves).
 - Material `Hair_Strands`: Principled Hair BSDF (Chiang model), coloured directly, so Cycles and EEVEE (the
   viewport's Material Preview, which ignores melanin) agree: the colour of a preset, or Custom: of melanin and
   redness (as Cycles computes it). Colour locks: random 6 mm patches at the roots (the groom's `lock` attribute)
-  in the lock colour; each strand a little darker or lighter; lighter tips. Material only: it does not carry over
-  to a UE5 groom.
+  in the lock colour; each strand a little darker or lighter; lighter tips. Material only: the UE5 grooms get the
+  same colours from their own material (`M_CCGP_HairStrands`, see Hair in UE5).
+- UE5: `scripts/export_grooms.py` writes the styles as Alembic grooms, which `CCGPSetup` imports and binds to the
+  meshes (see Hair in UE5).
 - Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairStyle` (a menu, above), `HairLength` (cm,
   0-60, trims the style; 0 = the buzz cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
   0.1 is as fast as the old groom), `HairClump`, `HairFrizz`, `HairWave`,
@@ -383,6 +385,37 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
   `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
   1 `Melanin`, 2 `Haemoglobin`).
+- With the grooms imported (`DA_CCGP_Hair`, below; `-NoHair`: skipped): a `Hair` groom component attached to Mesh,
+  variables (category CCGP|Hair) `HairStyle` and `HairColor` (menus, as in Blender), `HairMelanin` and `HairRedness`
+  (Custom only), `HairLockColor` (a menu), `HairLocks` and `HairTips` (0–1), and `HairSet` (`DA_CCGP_Hair`); in the
+  Construction Script, CCGP Set Hair (Hair, ...) sets the groom and its binding for the style and the mesh, and the
+  colour parameters on a dynamic instance of the hair material.
+
+### Hair in UE5
+
+```
+blender -b --factory-startup -P scripts/export_grooms.py
+```
+
+writes `output/grooms/<Base|Female>_<style>.abc` (after `build_hair_groom.py`; tens of MB each, not in git): every
+strand of each style at its full length, in the rest pose, resampled to a point per cm. `Base` is `base_shared` at
+`Body_Sex` 0 (the male hair), `Female` is `female_base`. Blender's Alembic export writes positions and widths only, so
+`output/grooms/hair_colors.json` carries the colour presets and the material's constants. `CCGPSetup` then (when
+`output/grooms` exists; `-NoGrooms`: skipped):
+- imports each file -> `/Game/CCGP/Hair/GA_CCGP_<Base|Female>_<style>` (Alembic Y up, metres: rotation (90, 0, 0),
+  scale (100, -100, 100); `-GroomConversion=rx,ry,rz,sx,sy,sz` overrides) and logs how far the roots are from the
+  mesh (median about 0.3 cm, at most 0.7 cm: the strands start just above the hair shell);
+- binds each to its mesh -> `GB_CCGP_<Base|Female>_<style>` (`SKM_CCGP_Base` / `SKM_CCGP_Female`), so the roots
+  follow the skinning and the morph targets;
+- builds `M_CCGP_HairStrands` (Hair shading model): the Blender material's colours, from the scalar parameters
+  `HairColor` (0 Custom, 1.. the presets), `Melanin`, `Redness`, `LockColor`, `Locks`, `Tips`, `LockScale` (locks:
+  patches of the root UV, which approximate Blender's 6 mm patches) and `Roughness`;
+- writes `DA_CCGP_Hair` (per mesh, the grooms and bindings in the styles' order) for CCGP Set Hair.
+
+The plugin enables UE's `HairStrands` and `AlembicHairImporter` plugins. Limits: the grooms are fixed shapes (the
+Blender parameters Length, Clump, Frizz and Wave are baked at their defaults, full length); on `SKM_CCGP_Base` the
+hair is the male groom, and `BodySex` moves only its roots; for the female hair use `SKM_CCGP_Female` with the
+`Female` grooms. Light colours look a little different in UE than in Cycles (different hair shading).
 
 ## Pipeline
 
@@ -429,6 +462,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_textures.py` | skin colour textures projected from the photos, eye, brow, lash, hair and mouth textures -> `output/textures` (`TEX_PREVIEW=1`: comparison renders; `-- hair`: brow, lash and hair textures only; `-- mouth`: the mouth map only) |
 | `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair and mouth materials on the three outputs |
 | `build_hair_groom.py` | long hair: a Hair Curves groom (guides draped on both bodies, strands by Geometry Nodes) following the body's shape keys and rig; hair parameters on the body (after the materials) |
+| `export_grooms.py` | the hair styles as Alembic grooms for UE5 -> `output/grooms` (after `build_hair_groom.py`; see Hair in UE5) |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 | `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |

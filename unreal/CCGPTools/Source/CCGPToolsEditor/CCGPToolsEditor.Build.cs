@@ -6,6 +6,6 @@ public class CCGPToolsEditor : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "AnimGraph", "CCGPTools" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "BlueprintGraph", "AnimGraphRuntime", "AssetTools", "MaterialEditor", "SkeletalMeshUtilitiesCommon", "TargetPlatform", "Json", "RHI" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "BlueprintGraph", "AnimGraphRuntime", "AssetTools", "MaterialEditor", "SkeletalMeshUtilitiesCommon", "TargetPlatform", "Json", "RHI", "HairStrandsCore" });
 	}
 }

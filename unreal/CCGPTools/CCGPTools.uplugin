@@ -3,10 +3,14 @@
 	"Version": 1,
 	"VersionName": "1.0",
 	"FriendlyName": "CCGP Tools",
-	"Description": "CCGP character: the Body_Sex anim node (joints follow the morph target) and the CCGPSetup import commandlet.",
+	"Description": "CCGP character: the Body_Sex anim node (joints follow the morph target) and the CCGPSetup import commandlet (meshes, materials, hair grooms).",
 	"Category": "CCGP",
 	"EnabledByDefault": true,
 	"CanContainContent": false,
+	"Plugins": [
+		{ "Name": "HairStrands", "Enabled": true },
+		{ "Name": "AlembicHairImporter", "Enabled": true }
+	],
 	"Modules": [
 		{ "Name": "CCGPTools", "Type": "Runtime", "LoadingPhase": "Default" },
 		{ "Name": "CCGPToolsEditor", "Type": "Editor", "LoadingPhase": "Default" }

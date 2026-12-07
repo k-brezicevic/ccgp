@@ -14,3 +14,5 @@ ue5/
 # UE plugin build products
 unreal/**/Binaries/
 unreal/**/Intermediate/
+# Alembic hair grooms (scripts/export_grooms.py): large, regenerable
+output/grooms/

@@ -1,11 +1,95 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "CCGPFunctionLibrary.generated.h"
 
+class UGroomAsset;
+class UGroomBindingAsset;
+class UGroomComponent;
 class UMaterialInstanceDynamic;
+class USkeletalMesh;
 class USkeletalMeshComponent;
+
+/** The hair styles: the grooms' order (scripts/build_hair_groom.py STYLES, output/grooms/hair_colors.json) */
+UENUM(BlueprintType)
+enum class ECCGPHairStyle : uint8
+{
+	LongParted UMETA(DisplayName = "Long, side parting"),
+	LongSweptBack UMETA(DisplayName = "Long, swept back"),
+	Short UMETA(DisplayName = "Short"),
+	CrewCut UMETA(DisplayName = "Crew cut"),
+};
+
+/** The hair colours: Custom (Melanin, Redness), then the presets (build_hair_groom.py COLORS: M_CCGP_HairStrands'
+ *  HairColor parameter, 0 = Custom) */
+UENUM(BlueprintType)
+enum class ECCGPHairColor : uint8
+{
+	Custom UMETA(DisplayName = "Custom (Melanin, Redness)"),
+	Black,
+	DarkBrown UMETA(DisplayName = "Dark brown"),
+	Brown,
+	LightBrown UMETA(DisplayName = "Light brown"),
+	DarkBlond UMETA(DisplayName = "Dark blond"),
+	Blond,
+	PlatinumBlond UMETA(DisplayName = "Platinum blond"),
+	Auburn,
+	Red,
+	StrawberryBlond UMETA(DisplayName = "Strawberry blond"),
+	White,
+	Pink UMETA(DisplayName = "Pink (dyed)"),
+	Blue UMETA(DisplayName = "Blue (dyed)"),
+	Purple UMETA(DisplayName = "Purple (dyed)"),
+};
+
+/** The lock colours: the presets (ECCGPHairColor without Custom; M_CCGP_HairStrands' LockColor parameter) */
+UENUM(BlueprintType)
+enum class ECCGPLockColor : uint8
+{
+	Black,
+	DarkBrown UMETA(DisplayName = "Dark brown"),
+	Brown,
+	LightBrown UMETA(DisplayName = "Light brown"),
+	DarkBlond UMETA(DisplayName = "Dark blond"),
+	Blond,
+	PlatinumBlond UMETA(DisplayName = "Platinum blond"),
+	Auburn,
+	Red,
+	StrawberryBlond UMETA(DisplayName = "Strawberry blond"),
+	White,
+	Pink UMETA(DisplayName = "Pink (dyed)"),
+	Blue UMETA(DisplayName = "Blue (dyed)"),
+	Purple UMETA(DisplayName = "Purple (dyed)"),
+};
+
+/** One mesh's grooms and their bindings to it, in ECCGPHairStyle's order */
+USTRUCT(BlueprintType)
+struct FCCGPHairMesh
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TObjectPtr<USkeletalMesh> Mesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<TObjectPtr<UGroomAsset>> Grooms;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<TObjectPtr<UGroomBindingAsset>> Bindings;
+};
+
+/** The CCGP grooms (DA_CCGP_Hair, made by CCGPSetup): per skeletal mesh, a groom and binding per style */
+UCLASS(BlueprintType)
+class CCGPTOOLS_API UCCGPHairSet : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<FCCGPHairMesh> Meshes;
+};
 
 /**
  * Blueprint helpers for the CCGP character meshes.
@@ -32,4 +116,12 @@ public:
 	/** The Head slot's material as a dynamic material instance (made if it is not one yet); null without a Head slot */
 	UFUNCTION(BlueprintCallable, Category = "CCGP", meta = (DisplayName = "CCGP Head Material"))
 	static UMaterialInstanceDynamic* HeadMaterial(USkeletalMeshComponent* Mesh);
+
+	/** Sets Hair (a groom component attached to the character's mesh) to HairStyle's groom and binding for the mesh it
+	 *  is attached to (from HairSet; unchanged if already set) and its material's colour parameters (a dynamic
+	 *  material instance is made if needed): HairColor, or with Custom HairMelanin / HairRedness (0-1), locks of
+	 *  HairLockColor on HairLocks (0-1) of the hair, HairTips (0-1) lighter tips */
+	UFUNCTION(BlueprintCallable, Category = "CCGP", meta = (DisplayName = "CCGP Set Hair"))
+	static void SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, ECCGPHairColor HairColor,
+		float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips);
 };

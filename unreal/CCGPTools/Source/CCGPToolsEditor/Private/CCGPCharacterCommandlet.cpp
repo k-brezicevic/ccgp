@@ -5,9 +5,12 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "Engine/SkeletalMesh.h"
 #include "FileHelpers.h"
 #include "GameFramework/Character.h"
+#include "GroomComponent.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
@@ -45,9 +48,37 @@ TArray<FVarSpec> Vars = {
  *  the head's wrinkle maps) */
 const FName ExpressionsVar(TEXT("Expressions"));
 
+/** the hair: the Hair groom component (attached to Mesh) and the variables CCGP Set Hair takes (its pins' names);
+ *  Enum: a menu (else a number, Min-Max) */
+const FName HairComp(TEXT("Hair"));
+const FName HairSetVar(TEXT("HairSet"));
+const TCHAR* HairSetPath = TEXT("/Game/CCGP/Hair/DA_CCGP_Hair.DA_CCGP_Hair");
+struct FHairVar
+{
+	FName Name;
+	UEnum* Enum;
+	float Min, Max;
+	FString Default;
+	const TCHAR* Tooltip;
+};
+TArray<FHairVar> HairVars()
+{
+	return {
+		{TEXT("HairStyle"), StaticEnum<ECCGPHairStyle>(), 0.f, 0.f, TEXT("LongParted"), TEXT("Hair style (the groom; DA_CCGP_Hair has one per style for SKM_CCGP_Base and SKM_CCGP_Female)")},
+		{TEXT("HairColor"), StaticEnum<ECCGPHairColor>(), 0.f, 0.f, TEXT("Custom"), TEXT("Hair colour: a preset, or Custom (Hair Melanin, Hair Redness)")},
+		{TEXT("HairMelanin"), nullptr, 0.f, 1.f, TEXT("0.62"), TEXT("Custom hair colour: pigment, 0 white / blond to 1 black")},
+		{TEXT("HairRedness"), nullptr, 0.f, 1.f, TEXT("0.35"), TEXT("Custom hair colour: the share of red pigment (pheomelanin)")},
+		{TEXT("HairLockColor"), StaticEnum<ECCGPLockColor>(), 0.f, 0.f, TEXT("Blond"), TEXT("The colour of the locks")},
+		{TEXT("HairLocks"), nullptr, 0.f, 1.f, TEXT("0.0"), TEXT("How much of the hair is in Hair Lock Color locks")},
+		{TEXT("HairTips"), nullptr, 0.f, 1.f, TEXT("0.0"), TEXT("Lighter tips")},
+	};
+}
+
 bool IsOurVar(FName Name)
 {
-	return Name == TEXT("Mesh") || Name == ExpressionsVar || Vars.ContainsByPredicate([Name](const FVarSpec& V) { return V.Name == Name; });
+	return Name == TEXT("Mesh") || Name == ExpressionsVar || Name == HairComp || Name == HairSetVar
+		|| Vars.ContainsByPredicate([Name](const FVarSpec& V) { return V.Name == Name; })
+		|| HairVars().ContainsByPredicate([Name](const FHairVar& V) { return V.Name == Name; });
 }
 
 bool Link(const UEdGraphSchema* Schema, UEdGraphPin* A, UEdGraphPin* B)
@@ -156,9 +187,49 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 	return bOk;
 }
 
+/** Hair -> CCGP Set Hair(HairSet, HairStyle, HairColor, ...), spliced into the exec chain after Then */
+bool InsertSetHair(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* SetHair, int32 X, int32 Y)
+{
+	const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+	FGraphNodeCreator<UK2Node_CallFunction> CallCreator(*Graph);
+	UK2Node_CallFunction* Call = CallCreator.CreateNode();
+	Call->SetFromFunction(SetHair);
+	Call->NodePosX = X + 300;
+	Call->NodePosY = Y;
+	CallCreator.Finalize();
+	TArray<FName> Names = {HairComp, HairSetVar};
+	for (const FHairVar& V : HairVars())
+	{
+		Names.Add(V.Name);
+	}
+	bool bOk = true;
+	for (int32 i = 0; i < Names.Num(); ++i)
+	{
+		FGraphNodeCreator<UK2Node_VariableGet> VarCreator(*Graph);
+		UK2Node_VariableGet* Get = VarCreator.CreateNode();
+		Get->VariableReference.SetSelfMember(Names[i]);
+		Get->NodePosX = X;
+		Get->NodePosY = Y + 120 + 80 * i;
+		VarCreator.Finalize();
+		bOk &= Link(Schema, Get->FindPin(Names[i]), Call->FindPin(Names[i]));
+	}
+	TArray<UEdGraphPin*> After = Then ? Then->LinkedTo : TArray<UEdGraphPin*>();
+	if (Then)
+	{
+		Then->BreakAllPinLinks();
+	}
+	bOk &= Link(Schema, Then, Call->GetExecPin());
+	for (UEdGraphPin* T : After)
+	{
+		bOk &= Link(Schema, Call->GetThenPin(), T);
+	}
+	Then = Call->GetThenPin();
+	return bOk;
+}
+
 /** after Start: Mesh -> Set Morph Target(<morph>, <var>) for each morph variable -> CCGP Set Expressions(Expressions)
  *  -> Set Custom Primitive Data Float(i, <var i>) for each material variable */
-bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData, UFunction* SetExpr)
+bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData, UFunction* SetExpr, UFunction* SetHair)
 {
 	UEdGraphPin* Then = Start->FindPin(UEdGraphSchema_K2::PN_Then);
 	int32 X = Start->NodePosX - 300;
@@ -180,6 +251,11 @@ bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFuncti
 			X += 600;
 			bOk &= InsertCall(Graph, Then, SetData, TEXT("DataIndex"), FString::FromInt(V.DataIndex), V.Name, X, Start->NodePosY);
 		}
+	}
+	if (SetHair)
+	{
+		X += 600;
+		bOk &= InsertSetHair(Graph, Then, SetHair, X, Start->NodePosY);
 	}
 	return bOk;
 }
@@ -265,6 +341,80 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 			TEXT("Expression morph targets (ARKit names, e.g. mouthSmileLeft, browInnerUp) -> value 0-1; also weights the head's wrinkle maps"));
 	}
 
+	// the hair (CCGPSetup's grooms, DA_CCGP_Hair; -NoHair: none): a Hair groom component attached to Mesh, its
+	// variables (HairSet, HairStyle, HairColor, ...), CCGP Set Hair in the Construction Script
+	UCCGPHairSet* HairSet = FParse::Param(*Params, TEXT("NoHair")) ? nullptr : LoadObject<UCCGPHairSet>(nullptr, HairSetPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!HairSet)
+	{
+		UE_LOG(LogCCGPCharacter, Display, TEXT("no hair (%s missing: CCGPSetup with output/grooms, scripts/export_grooms.py)"), HairSetPath);
+	}
+	else
+	{
+		USimpleConstructionScript* SCS = BP->SimpleConstructionScript;
+		USCS_Node* HairNode = SCS->FindSCSNode(HairComp);
+		if (!HairNode)
+		{
+			HairNode = SCS->CreateNode(UGroomComponent::StaticClass(), HairComp);
+			SCS->AddNode(HairNode);
+		}
+		HairNode->SetParent(MeshComp);
+		UGroomComponent* HairTemplate = CastChecked<UGroomComponent>(HairNode->ComponentTemplate);
+		const FCCGPHairMesh* Entry = HairSet->Meshes.FindByPredicate([Base](const FCCGPHairMesh& E) { return E.Mesh == Base; });
+		if (Entry && Entry->Grooms.Num() && Entry->Bindings.Num())
+		{
+			HairTemplate->Modify();
+			HairTemplate->GroomAsset = Entry->Grooms[0];
+			HairTemplate->BindingAsset = Entry->Bindings[0];
+		}
+		auto AddVar = [BP](FName Name, const FEdGraphPinType& Type, const FString& Default, const TCHAR* Tooltip)
+		{
+			if (FBlueprintEditorUtils::FindNewVariableIndex(BP, Name) == INDEX_NONE)
+			{
+				FBlueprintEditorUtils::AddMemberVariable(BP, Name, Type);
+			}
+			const int32 VarIndex = FBlueprintEditorUtils::FindNewVariableIndex(BP, Name);
+			BP->NewVariables[VarIndex].VarType = Type;
+			BP->NewVariables[VarIndex].DefaultValue = Default;
+			BP->NewVariables[VarIndex].Category = FText::FromString(TEXT("CCGP|Hair"));
+			FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(BP, Name, false);
+			FBlueprintEditorUtils::SetBlueprintVariableMetaData(BP, Name, nullptr, TEXT("tooltip"), Tooltip);
+		};
+		{
+			FEdGraphPinType Type;
+			Type.PinCategory = UEdGraphSchema_K2::PC_Object;
+			Type.PinSubCategoryObject = UCCGPHairSet::StaticClass();
+			AddVar(HairSetVar, Type, HairSet->GetPathName(), TEXT("The grooms per mesh and style (DA_CCGP_Hair)"));
+		}
+		for (const FHairVar& V : HairVars())
+		{
+			FEdGraphPinType Type;
+			if (V.Enum)
+			{
+				Type.PinCategory = UEdGraphSchema_K2::PC_Byte;
+				Type.PinSubCategoryObject = V.Enum;
+			}
+			else
+			{
+				Type.PinCategory = UEdGraphSchema_K2::PC_Real;
+				Type.PinSubCategory = UEdGraphSchema_K2::PC_Double;
+			}
+			AddVar(V.Name, Type, V.Default, V.Tooltip);
+			if (!V.Enum)
+			{
+				for (const TCHAR* Key : {TEXT("UIMin"), TEXT("ClampMin")})
+				{
+					FBlueprintEditorUtils::SetBlueprintVariableMetaData(BP, V.Name, nullptr, Key, FString::SanitizeFloat(V.Min));
+				}
+				for (const TCHAR* Key : {TEXT("UIMax"), TEXT("ClampMax")})
+				{
+					FBlueprintEditorUtils::SetBlueprintVariableMetaData(BP, V.Name, nullptr, Key, FString::SanitizeFloat(V.Max));
+				}
+			}
+		}
+		// the Hair component's variable on the skeleton class, for its get nodes
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+	}
+
 	// Construction Script (editor preview) and Event BeginPlay (in game; the engine flags Set Morph Target as
 	// unsafe during construction): Mesh -> Set Morph Target(Body_Sex, BodySex), (Body_Height, BodyHeight), ... -> CCGP
 	// Set Expressions(Expressions) -> Set
@@ -272,6 +422,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	UFunction* SetMorph = USkeletalMeshComponent::StaticClass()->FindFunctionByName(TEXT("SetMorphTarget"));
 	UFunction* SetData = UPrimitiveComponent::StaticClass()->FindFunctionByName(TEXT("SetCustomPrimitiveDataFloat"));
 	UFunction* SetExpr = UCCGPFunctionLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UCCGPFunctionLibrary, SetExpressions));
+	UFunction* SetHair = UCCGPFunctionLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UCCGPFunctionLibrary, SetHair));
 	UEdGraph* Construction = FBlueprintEditorUtils::FindUserConstructionScript(BP);
 	UEdGraph* EventGraph = FBlueprintEditorUtils::FindEventGraph(BP);
 	if (!Construction || !EventGraph)
@@ -289,9 +440,9 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	}
 	for (UEdGraph* G : BP->UbergraphPages)
 	{
-		RemoveOldCalls(G, {SetMorph, SetData, SetExpr});
+		RemoveOldCalls(G, {SetMorph, SetData, SetExpr, SetHair});
 	}
-	RemoveOldCalls(Construction, {SetMorph, SetData, SetExpr});
+	RemoveOldCalls(Construction, {SetMorph, SetData, SetExpr, SetHair});
 	UK2Node_Event* BeginPlay = FBlueprintEditorUtils::FindOverrideForFunction(BP, AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 	if (!BeginPlay)
 	{
@@ -304,7 +455,9 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	BeginPlay->SetEnabledState(ENodeEnabledState::Enabled, false);
-	if (!AddCalls(Construction, Entry, SetMorph, SetData, SetExpr) || !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr))
+	// CCGP Set Hair: in the Construction Script only (it runs in game too)
+	if (!AddCalls(Construction, Entry, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr)
+		|| !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr, nullptr))
 	{
 		return 1;
 	}
@@ -328,7 +481,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		Parts.Add(FString::Printf(TEXT("%s = %.2f"), *V.Name.ToString(), V.Default));
 	}
-	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin); %s %s"),
-		*Path, *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
+	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin)%s; %s %s"),
+		*Path, HairSet ? TEXT(", CCGP Set Hair (Hair: HairStyle, HairColor, ...)") : TEXT(""), *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
 	return bSaved ? 0 : 1;
 }

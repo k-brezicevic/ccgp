@@ -58,6 +58,16 @@
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "SkinnedAssetCompiler.h"
+#include "AssetCompilingManager.h"
+#include "GroomAsset.h"
+#include "GroomAssetRendering.h"
+#include "GroomBindingAsset.h"
+#include "GroomBindingCompiler.h"
+#include "GroomImportOptions.h"
+#include "HairAttributes.h"
+#include "HairDescription.h"
+#include "HairStrandsCore.h"
+#include "Materials/MaterialExpressionHairAttributes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CCGPSetupCommandlet)
 
@@ -66,6 +76,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogCCGP, Log, All);
 namespace
 {
 const TCHAR* DestPath = TEXT("/Game/CCGP");
+const TCHAR* HairPath = TEXT("/Game/CCGP/Hair");
 const TCHAR* SkeletonPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
 
 template <class T>
@@ -1324,6 +1335,345 @@ void RunBodyTest(USkeletalMesh* Mesh)
 	World->DestroyWorld(false);
 	GEngine->DestroyWorldContext(World);
 }
+
+/** output/grooms/hair_colors.json (scripts/export_grooms.py): the styles, the meshes, the colour presets and constants of
+ *  the Blender hair material (build_hair_groom.py) */
+struct FHairColors
+{
+	TArray<FString> Styles, StyleNames, Meshes;
+	TArray<FString> PresetNames;
+	TArray<FVector3f> Presets;
+	FVector3f Eumelanin, Pheomelanin;
+	float AbsorptionBase = 0.f, StrandVar = 0.f, TipLight = 0.f, TipScale = 1.f, Roughness = 0.3f;
+	TMap<FString, float> Defaults;
+};
+
+bool LoadHairColors(const FString& File, FHairColors& Out)
+{
+	FString Text;
+	TSharedPtr<FJsonObject> J;
+	if (!FFileHelper::LoadFileToString(Text, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), J) || !J)
+	{
+		return false;
+	}
+	auto Vec = [](const TArray<TSharedPtr<FJsonValue>>& A)
+	{
+		return FVector3f(A[0]->AsNumber(), A[1]->AsNumber(), A[2]->AsNumber());
+	};
+	for (const TSharedPtr<FJsonValue>& V : J->GetArrayField(TEXT("styles")))
+	{
+		Out.Styles.Add(V->AsObject()->GetStringField(TEXT("key")));
+		Out.StyleNames.Add(V->AsObject()->GetStringField(TEXT("name")));
+	}
+	for (const TSharedPtr<FJsonValue>& V : J->GetArrayField(TEXT("meshes")))
+	{
+		Out.Meshes.Add(V->AsString());
+	}
+	for (const TSharedPtr<FJsonValue>& V : J->GetArrayField(TEXT("presets")))
+	{
+		Out.PresetNames.Add(V->AsObject()->GetStringField(TEXT("name")));
+		Out.Presets.Add(Vec(V->AsObject()->GetArrayField(TEXT("rgb"))));
+	}
+	Out.Eumelanin = Vec(J->GetArrayField(TEXT("eumelanin")));
+	Out.Pheomelanin = Vec(J->GetArrayField(TEXT("pheomelanin")));
+	Out.AbsorptionBase = J->GetNumberField(TEXT("absorption_base"));
+	Out.StrandVar = J->GetNumberField(TEXT("strand_var"));
+	Out.TipLight = J->GetNumberField(TEXT("tip_light"));
+	J->TryGetNumberField(TEXT("tip_scale"), Out.TipScale);
+	Out.Roughness = J->GetNumberField(TEXT("roughness"));
+	for (const TPair<FString, TSharedPtr<FJsonValue>>& D : J->GetObjectField(TEXT("defaults"))->Values)
+	{
+		Out.Defaults.Add(D.Key, D.Value->AsNumber());
+	}
+	return Out.Styles.Num() > 0 && Out.Presets.Num() > 0;
+}
+
+/**
+ * M_CCGP_HairStrands, the grooms' material (Hair shading, hair strands usage): the colours of the Blender hair material
+ * (build_hair_groom.py) from the Hair Attributes: HairColor 0 = Custom (Melanin, Redness: the absorption Cycles takes,
+ * as a colour), else preset HairColor - 1; in locks (random per LockScale cell of the root's UV, under Locks) preset
+ * LockColor; each strand a little darker or lighter (Seed); the tips lighter with Tips (U: along the strand). The
+ * colour is a hair colour, as in Blender's direct colouring. All scalar parameters: per character, Set Scalar Parameter
+ * Value on Materials on the groom component.
+ */
+UMaterial* HairStrandsMaterial(const FHairColors& HC)
+{
+	UMaterial* M = NewMaterial(TEXT("M_CCGP_HairStrands"), MSM_Hair);
+	if (!M)
+	{
+		return nullptr;
+	}
+	M->SetUsageByFlag(MATUSAGE_HairStrands, true);
+	bool bOk = true;
+	UMaterialExpressionCustom* Col = NewExpression<UMaterialExpressionCustom>(M, -400, 0);
+	Col->Description = TEXT("Hair Colour");
+	Col->OutputType = CMOT_Float3;
+	Col->Inputs.Reset();
+	FString Table;
+	for (int32 i = 0; i < HC.Presets.Num(); ++i)
+	{
+		Table += FString::Printf(TEXT("%sfloat3(%g, %g, %g)"), i ? TEXT(", ") : TEXT(""), HC.Presets[i].X, HC.Presets[i].Y, HC.Presets[i].Z);
+	}
+	const int32 N = HC.Presets.Num();
+	Col->Code = FString::Printf(TEXT(
+		"const float3 P[%d] = {%s};\n"
+		"float q = -log(max(1 - Melanin, 1e-4));\n"
+		"float3 sig = q * ((1 - Redness) * float3(%g, %g, %g) + Redness * float3(%g, %g, %g));\n"
+		"float3 custom = pow(float3(%g, %g, %g), sqrt(sig));\n"
+		"int hc = (int)round(HairColor);\n"
+		"float3 base = hc <= 0 ? custom : P[clamp(hc - 1, 0, %d)];\n"
+		"float3 lockc = P[clamp((int)round(LockColor), 0, %d)];\n"
+		"float2 cell = floor(RootUV * LockScale);\n"
+		"float h = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);\n"
+		"float3 c = h < Locks ? lockc : base;\n"
+		"float p = (1 + (Seed - 0.5) * %g) * (1 - smoothstep(0.3, 1, U) * Tips * %g);\n"
+		"return pow(max(c, 1e-6), p);"),
+		N, *Table, HC.Eumelanin.X, HC.Eumelanin.Y, HC.Eumelanin.Z, HC.Pheomelanin.X, HC.Pheomelanin.Y, HC.Pheomelanin.Z,
+		HC.AbsorptionBase, HC.AbsorptionBase, HC.AbsorptionBase, N - 1, N - 1, 2 * HC.StrandVar, HC.TipLight);
+	UMaterialExpressionHairAttributes* Attr = NewExpression<UMaterialExpressionHairAttributes>(M, -900, 800);
+	const TPair<const TCHAR*, float> Params[] = {
+		{TEXT("HairColor"), HC.Defaults.FindRef(TEXT("Hair Color"))}, {TEXT("Melanin"), HC.Defaults.FindRef(TEXT("Melanin"))},
+		{TEXT("Redness"), HC.Defaults.FindRef(TEXT("Melanin Redness"))}, {TEXT("LockColor"), HC.Defaults.FindRef(TEXT("Lock Color"))},
+		{TEXT("Locks"), HC.Defaults.FindRef(TEXT("Locks"))}, {TEXT("Tips"), HC.Defaults.FindRef(TEXT("Lighter Tips"))},
+		{TEXT("LockScale"), 60.f}};
+	int32 Y = 0;
+	for (const TPair<const TCHAR*, float>& P : Params)
+	{
+		UMaterialExpressionScalarParameter* E = Scalar(M, P.Key, P.Value, -1, Y);
+		Y += 100;
+		Col->Inputs.AddDefaulted_GetRef().InputName = P.Key;
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(E, TEXT(""), Col, P.Key);
+	}
+	const TPair<const TCHAR*, const TCHAR*> AttrInputs[] = {{TEXT("Seed"), TEXT("Seed")}, {TEXT("U"), TEXT("U")}, {TEXT("RootUV"), TEXT("Root UV")}};
+	for (const TPair<const TCHAR*, const TCHAR*>& A : AttrInputs)
+	{
+		Col->Inputs.AddDefaulted_GetRef().InputName = A.Key;
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(Attr, A.Value, Col, A.Key);
+	}
+	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), HC.Roughness, -1, Y + 100);
+	bOk = bOk && UMaterialEditingLibrary::ConnectMaterialProperty(Col, TEXT(""), MP_BaseColor) &&
+		UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, TEXT(""), MP_Roughness);
+	return Finish(M, bOk);
+}
+
+/** an Alembic groom (scripts/export_grooms.py: metres, Y up) -> <HairPath>/<Name> (replaced in place), converted to UE's
+ *  axes and centimetres by Rotation / Scale */
+UGroomAsset* ImportGroom(const FString& File, const FString& Name, const FVector& Rotation, const FVector& Scale)
+{
+	UAssetImportTask* Task = NewObject<UAssetImportTask>();
+	Task->Filename = File;
+	Task->DestinationPath = HairPath;
+	Task->DestinationName = Name;
+	Task->bReplaceExisting = true;
+	Task->bAutomated = true;
+	Task->bSave = false;
+	UGroomImportOptions* Options = NewObject<UGroomImportOptions>();
+	Options->ConversionSettings.Rotation = Rotation;
+	Options->ConversionSettings.Scale = Scale;
+	Task->Options = Options;
+	FAssetToolsModule::GetModule().Get().ImportAssetTasks({Task});
+	FAssetCompilingManager::Get().FinishAllCompilation();
+	UGroomAsset* G = LoadObject<UGroomAsset>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *Name, *Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!G)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("groom import failed: %s"), *File);
+	}
+	return G;
+}
+
+/** the groom against the mesh it is for: bounds, and how far the strand roots are from the mesh's vertices (a few cm:
+ *  the roots sit on the hair shell; tens of cm: wrong axes). Returns the median root distance (cm). */
+float CheckGroom(UGroomAsset* G, USkeletalMesh* Mesh)
+{
+	const FHairDescription D = G->GetHairDescription();
+	TVertexAttributesConstRef<FVector3f> Pos = D.VertexAttributes().GetAttributesRef<FVector3f>(HairAttribute::Vertex::Position);
+	TStrandAttributesConstRef<int> Count = D.StrandAttributes().GetAttributesRef<int>(HairAttribute::Strand::VertexCount);
+	if (!Pos.IsValid() || !Count.IsValid())
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: no positions"), *G->GetName());
+		return -1.f;
+	}
+	FBox3f Box(ForceInit);
+	for (int32 i = 0; i < D.GetNumVertices(); ++i)
+	{
+		Box += Pos[FVertexID(i)];
+	}
+	TArray<FVector3f> MeshPos;
+	FBox3f MeshBox(ForceInit);
+	for (const FSkelMeshSection& S : Mesh->GetImportedModel()->LODModels[0].Sections)
+	{
+		for (const FSoftSkinVertex& V : S.SoftVertices)
+		{
+			MeshPos.Add(V.Position);
+			MeshBox += V.Position;
+		}
+	}
+	TArray<float> Dist;
+	int32 First = 0;
+	const int32 Step = FMath::Max(1, D.GetNumStrands() / 400);
+	for (int32 s = 0; s < D.GetNumStrands(); ++s)
+	{
+		if (s % Step == 0)
+		{
+			const FVector3f R = Pos[FVertexID(First)];
+			float Best = MAX_flt;
+			for (const FVector3f& V : MeshPos)
+			{
+				Best = FMath::Min(Best, FVector3f::DistSquared(R, V));
+			}
+			Dist.Add(FMath::Sqrt(Best));
+		}
+		First += Count[FStrandID(s)];
+	}
+	// widths: per point, or (Blender's Alembic) one per strand, tapered by the groom's TipScale
+	TVertexAttributesConstRef<float> W = D.VertexAttributes().GetAttributesRef<float>(HairAttribute::Vertex::Width);
+	TStrandAttributesConstRef<float> SW = D.StrandAttributes().GetAttributesRef<float>(HairAttribute::Strand::Width);
+	float WMax = 0.f;
+	for (int32 i = 0; W.IsValid() && i < D.GetNumVertices(); ++i)
+	{
+		WMax = FMath::Max(WMax, W[FVertexID(i)]);
+	}
+	for (int32 i = 0; SW.IsValid() && i < D.GetNumStrands(); ++i)
+	{
+		WMax = FMath::Max(WMax, SW[FStrandID(i)]);
+	}
+	UE_LOG(LogCCGP, Display, TEXT("%s: widths %s, the widest %.4f mm"), *G->GetName(),
+		W.IsValid() ? TEXT("per point") : SW.IsValid() ? TEXT("per strand") : TEXT("MISSING"), WMax * 10.f);
+	Dist.Sort();
+	const float Median = Dist.Num() ? Dist[Dist.Num() / 2] : -1.f;
+	UE_LOG(LogCCGP, Display, TEXT("%s: %d strands, %d points; bounds %s - %s (mesh %s - %s); roots to the mesh: median %.2f cm, 95%% %.2f cm, max %.2f cm"),
+		*G->GetName(), D.GetNumStrands(), D.GetNumVertices(), *Box.Min.ToString(), *Box.Max.ToString(), *MeshBox.Min.ToString(),
+		*MeshBox.Max.ToString(), Median, Dist.Num() ? Dist[Dist.Num() * 95 / 100] : -1.f, Dist.Num() ? Dist.Last() : -1.f);
+	return Median;
+}
+
+/** the grooms: output/grooms/<Mesh>_<style>.abc -> GA_CCGP_<Mesh>_<style> with M_CCGP_HairStrands, bound to the mesh
+ *  (GB_CCGP_<Mesh>_<style>); Out: per mesh the grooms and bindings in the styles' order */
+bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes, const FVector& Rotation, const FVector& Scale,
+	TArray<UPackage*>& Packages, TMap<FString, TArray<UGroomAsset*>>& OutGrooms, TMap<FString, TArray<UGroomBindingAsset*>>& OutBindings)
+{
+	FHairColors HC;
+	if (!LoadHairColors(Dir / TEXT("hair_colors.json"), HC))
+	{
+		UE_LOG(LogCCGP, Error, TEXT("missing or unreadable %s (run scripts/export_grooms.py)"), *(Dir / TEXT("hair_colors.json")));
+		return false;
+	}
+	// the runtime's menus (CCGPFunctionLibrary.h) must match the files' styles and presets, in order
+	auto Matches = [](const UEnum* E, const TArray<FString>& Names, int32 First)
+	{
+		bool bOk = E->NumEnums() - 1 == First + Names.Num();
+		for (int32 i = 0; bOk && i < Names.Num(); ++i)
+		{
+			bOk = E->GetDisplayNameTextByIndex(First + i).ToString() == Names[i];
+		}
+		if (!bOk)
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s does not match hair_colors.json (%s): update CCGPFunctionLibrary.h"), *E->GetName(), *FString::Join(Names, TEXT(", ")));
+		}
+		return bOk;
+	};
+	if (!Matches(StaticEnum<ECCGPHairStyle>(), HC.StyleNames, 0) || !Matches(StaticEnum<ECCGPHairColor>(), HC.PresetNames, 1)
+		|| !Matches(StaticEnum<ECCGPLockColor>(), HC.PresetNames, 0))
+	{
+		return false;
+	}
+	UMaterial* Mat = HairStrandsMaterial(HC);
+	if (!Mat)
+	{
+		return false;
+	}
+	Packages.Add(Mat->GetPackage());
+	for (const FString& MeshKey : HC.Meshes)
+	{
+		USkeletalMesh* Mesh = Meshes.FindRef(MeshKey);
+		if (!Mesh)
+		{
+			continue;
+		}
+		for (const FString& Style : HC.Styles)
+		{
+			const FString File = Dir / FString::Printf(TEXT("%s_%s.abc"), *MeshKey, *Style);
+			if (!FPaths::FileExists(File))
+			{
+				UE_LOG(LogCCGP, Error, TEXT("missing %s (run scripts/export_grooms.py)"), *File);
+				return false;
+			}
+			const FString Name = FString::Printf(TEXT("GA_CCGP_%s_%s"), *MeshKey, *Style);
+			UGroomAsset* G = ImportGroom(File, Name, Rotation, Scale);
+			if (!G)
+			{
+				return false;
+			}
+			G->Modify();
+			TArray<FHairGroupsMaterial> Mats;
+			FHairGroupsMaterial& HM = Mats.AddDefaulted_GetRef();
+			HM.Material = Mat;
+			HM.SlotName = TEXT("Hair");
+			G->SetHairGroupsMaterials(Mats);
+			TArray<FHairGroupsRendering> Rendering = G->GetHairGroupsRendering();
+			for (FHairGroupsRendering& R : Rendering)
+			{
+				R.MaterialSlotName = TEXT("Hair");
+				// the file has one width per strand (the root's): tapered to the tip as in Blender
+				R.GeometrySettings.HairRootScale = 1.f;
+				R.GeometrySettings.HairTipScale = HC.TipScale;
+			}
+			G->SetHairGroupsRendering(Rendering);
+			G->PostEditChange();
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			CheckGroom(G, Mesh);
+			const FString BName = FString::Printf(TEXT("GB_CCGP_%s_%s"), *MeshKey, *Style);
+			UGroomBindingAsset* B = LoadObject<UGroomBindingAsset>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *BName, *BName), nullptr, LOAD_NoWarn | LOAD_Quiet);
+			if (!B)
+			{
+				B = FHairStrandsCore::CreateGroomBindingAsset(EGroomBindingMeshType::SkeletalMesh, FString(HairPath) / BName, nullptr, G, nullptr, Mesh, 100, 0);
+			}
+			if (!B)
+			{
+				UE_LOG(LogCCGP, Error, TEXT("could not create %s"), *BName);
+				return false;
+			}
+			B->Modify();
+			B->SetGroom(G);
+			B->SetSourceSkeletalMesh(nullptr);
+			B->SetTargetSkeletalMesh(Mesh);
+			B->Build();
+			FGroomBindingCompilingManager::Get().FinishCompilation({B});
+			UE_LOG(LogCCGP, Display, TEXT("%s: %s -> %s %s"), *B->GetName(), *G->GetName(), *Mesh->GetName(), B->IsValid() ? TEXT("built") : TEXT("INVALID"));
+			if (!B->IsValid())
+			{
+				return false;
+			}
+			Packages.Append({G->GetPackage(), B->GetPackage()});
+			OutGrooms.FindOrAdd(MeshKey).Add(G);
+			OutBindings.FindOrAdd(MeshKey).Add(B);
+		}
+	}
+	// DA_CCGP_Hair: per mesh its grooms and bindings (CCGP Set Hair; the character blueprint, CCGPCharacter)
+	const FString SetName = TEXT("DA_CCGP_Hair");
+	UCCGPHairSet* Set = LoadObject<UCCGPHairSet>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *SetName, *SetName), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Set)
+	{
+		Set = NewObject<UCCGPHairSet>(CreatePackage(*(FString(HairPath) / SetName)), *SetName, RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(Set);
+	}
+	Set->Modify();
+	Set->Meshes.Reset();
+	for (const FString& MeshKey : HC.Meshes)
+	{
+		if (OutGrooms.Contains(MeshKey))
+		{
+			FCCGPHairMesh& E = Set->Meshes.AddDefaulted_GetRef();
+			E.Mesh = Meshes.FindRef(MeshKey);
+			E.Grooms = TArray<TObjectPtr<UGroomAsset>>(OutGrooms[MeshKey]);
+			E.Bindings = TArray<TObjectPtr<UGroomBindingAsset>>(OutBindings[MeshKey]);
+		}
+	}
+	Set->MarkPackageDirty();
+	Packages.Add(Set->GetPackage());
+	UE_LOG(LogCCGP, Display, TEXT("%s: %d meshes x %d styles"), *SetName, Set->Meshes.Num(), HC.Styles.Num());
+	return true;
+}
 }
 
 UCCGPSetupCommandlet::UCCGPSetupCommandlet()
@@ -1533,6 +1883,30 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	if (FParse::Param(*Params, TEXT("BodyTest")))
 	{
 		RunBodyTest(Base);
+	}
+	// the hair grooms (output/grooms: scripts/export_grooms.py), when there (-NoGrooms: skipped). Their axes:
+	// -GroomConversion=rx,ry,rz,sx,sy,sz (the import's rotation, degrees, and scale; default Alembic Y up, metres)
+	const FString GroomDir = OutputDir / TEXT("grooms");
+	if (FPaths::DirectoryExists(GroomDir) && !FParse::Param(*Params, TEXT("NoGrooms")))
+	{
+		FVector GRot(90.0, 0.0, 0.0), GScale(100.0, -100.0, 100.0);
+		FString Conv;
+		if (FParse::Value(*Params, TEXT("GroomConversion="), Conv))
+		{
+			TArray<FString> C;
+			Conv.ParseIntoArray(C, TEXT(","));
+			if (C.Num() == 6)
+			{
+				GRot = FVector(FCString::Atod(*C[0]), FCString::Atod(*C[1]), FCString::Atod(*C[2]));
+				GScale = FVector(FCString::Atod(*C[3]), FCString::Atod(*C[4]), FCString::Atod(*C[5]));
+			}
+		}
+		TMap<FString, TArray<UGroomAsset*>> Grooms;
+		TMap<FString, TArray<UGroomBindingAsset*>> Bindings;
+		if (!SetupGrooms(GroomDir, {{TEXT("Base"), Base}, {TEXT("Female"), Female}}, GRot, GScale, Packages, Grooms, Bindings))
+		{
+			return 1;
+		}
 	}
 	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, false);
 	UE_LOG(LogCCGP, Display, TEXT("%s %d packages"), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"), Packages.Num());
