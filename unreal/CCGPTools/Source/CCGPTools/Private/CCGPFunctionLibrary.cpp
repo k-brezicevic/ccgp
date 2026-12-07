@@ -1,8 +1,10 @@
 #include "CCGPFunctionLibrary.h"
 
+#include "Animation/MeshDeformerInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GroomAsset.h"
 #include "GroomBindingAsset.h"
+#include "CCGPGroomComponent.h"
 #include "GroomComponent.h"
 #include "OptimusDeformerInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -57,7 +59,7 @@ void UCCGPFunctionLibrary::SetExpressions(USkeletalMeshComponent* Mesh, const TM
 	}
 }
 
-void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, ECCGPHairColor HairColor,
+void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, float HairLength, ECCGPHairColor HairColor,
 	float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips, float BodySex)
 {
 	if (!Hair)
@@ -73,8 +75,8 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 	{
 		Hair->SetGroomAsset(Entry->Grooms[Style], Entry->Bindings[Style]);
 	}
-	// Body Sex: the mesh's deformer (after the groom: setting it makes a new deformer instance), its BodySex variable
-	UMeshDeformer* Deformer = Entry ? Entry->SexDeformer.Get() : nullptr;
+	// the mesh's deformer if any (CCGPSetup -HairDeformer; after the groom: setting it makes a new deformer instance)
+	UMeshDeformer* Deformer = Entry ? Entry->Deformer.Get() : nullptr;
 	if (Deformer && Hair->MeshDeformer != Deformer)
 	{
 		Hair->SetMeshDeformer(Deformer);
@@ -85,9 +87,21 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 		Hair->MeshDeformerInstance = nullptr;
 		Hair->MarkRenderStateDirty();
 	}
-	if (UOptimusDeformerInstance* Instance = Cast<UOptimusDeformerInstance>(Hair->MeshDeformerInstance))
+	// Hair Length (the length scale: HairLength / 60) and the deformer's BodySex: a CCGP groom component keeps them
+	// and applies them again when UE resets them; a plain one gets them now only
+	if (UCCGPGroomComponent* CCGPHair = Cast<UCCGPGroomComponent>(Hair))
 	{
-		Instance->SetFloatVariable(TEXT("BodySex"), FMath::Clamp(BodySex, 0.f, 1.f));
+		CCGPHair->SetHairValues(HairLength, BodySex);
+	}
+	else
+	{
+		Hair->SetHairLengthScaleEnable(true);
+		Hair->SetHairLengthScale(FMath::Clamp(HairLength / 60.f, 0.f, 1.f));
+		if (UOptimusDeformerInstance* Instance = Cast<UOptimusDeformerInstance>(
+			Hair->MeshDeformerInstance ? Hair->MeshDeformerInstance->GetInstanceForSourceDeformer() : nullptr))
+		{
+			Instance->SetFloatVariable(TEXT("BodySex"), FMath::Clamp(BodySex, 0.f, 1.f));
+		}
 	}
 	if (Hair->GetNumMaterials() == 0)
 	{

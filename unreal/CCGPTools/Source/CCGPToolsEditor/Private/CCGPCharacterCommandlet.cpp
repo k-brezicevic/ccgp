@@ -11,6 +11,7 @@
 #include "FileHelpers.h"
 #include "GameFramework/Character.h"
 #include "Animation/MeshDeformer.h"
+#include "CCGPGroomComponent.h"
 #include "GroomComponent.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "K2Node_CallFunction.h"
@@ -67,6 +68,7 @@ TArray<FHairVar> HairVars()
 {
 	return {
 		{TEXT("HairStyle"), StaticEnum<ECCGPHairStyle>(), 0.f, 0.f, TEXT("LongParted"), TEXT("Hair style (the groom; DA_CCGP_Hair has one per style for SKM_CCGP_Base and SKM_CCGP_Female)")},
+		{TEXT("HairLength"), nullptr, 0.f, 60.f, TEXT("60.0"), TEXT("Hair length, cm, 0-60: each strand is cut to this / 60 of its length (the groom's Hair Length Scale; 60: the style as imported)")},
 		{TEXT("HairColor"), StaticEnum<ECCGPHairColor>(), 0.f, 0.f, TEXT("Custom"), TEXT("Hair colour: a preset, or Custom (Hair Melanin, Hair Redness)")},
 		{TEXT("HairMelanin"), nullptr, 0.f, 1.f, TEXT("0.62"), TEXT("Custom hair colour: pigment, 0 white / blond to 1 black")},
 		{TEXT("HairRedness"), nullptr, 0.f, 1.f, TEXT("0.35"), TEXT("Custom hair colour: the share of red pigment (pheomelanin)")},
@@ -355,12 +357,33 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		USimpleConstructionScript* SCS = BP->SimpleConstructionScript;
 		USCS_Node* HairNode = SCS->FindSCSNode(HairComp);
+		// a CCGP groom component (it keeps Hair Length and the deformer's Body Sex): an older plain one gets a new
+		// template of that class, under the same node and name (as USimpleConstructionScript::CreateNode names it)
+		if (HairNode && HairNode->ComponentClass != UCCGPGroomComponent::StaticClass())
+		{
+			UE_LOG(LogCCGPCharacter, Display, TEXT("Hair: replacing the %s with a CCGPGroomComponent"), *GetNameSafe(HairNode->ComponentClass));
+			UActorComponent* Old = HairNode->ComponentTemplate;
+			const FString TemplateName = HairComp.ToString() + USimpleConstructionScript::ComponentTemplateNameSuffix;
+			UActorComponent* New = NewObject<UActorComponent>(GetTransientPackage(), UCCGPGroomComponent::StaticClass(), NAME_None,
+				RF_ArchetypeObject | RF_Transactional | RF_Public);
+			if (Old)
+			{
+				Old->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
+			}
+			New->Rename(*TemplateName, BP->GeneratedClass, REN_DoNotDirty | REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
+			HairNode->Modify();
+			HairNode->ComponentClass = UCCGPGroomComponent::StaticClass();
+			HairNode->ComponentTemplate = New;
+			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+		}
 		if (!HairNode)
 		{
-			HairNode = SCS->CreateNode(UGroomComponent::StaticClass(), HairComp);
+			HairNode = SCS->CreateNode(UCCGPGroomComponent::StaticClass(), HairComp);
 			SCS->AddNode(HairNode);
 		}
 		HairNode->SetParent(MeshComp);
+		UE_LOG(LogCCGPCharacter, Display, TEXT("Hair attached to %s (native %d), mesh component %s"), *HairNode->ParentComponentOrVariableName.ToString(),
+			HairNode->bIsParentComponentNative, *MeshComp->GetName());
 		UGroomComponent* HairTemplate = CastChecked<UGroomComponent>(HairNode->ComponentTemplate);
 		const FCCGPHairMesh* Entry = HairSet->Meshes.FindByPredicate([Base](const FCCGPHairMesh& E) { return E.Mesh == Base; });
 		// Body Sex: the deformer, and its offsets on every groom (the dataflow rest collection, saved with the groom)
@@ -371,7 +394,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 			WithOffsets += Coll && Coll->HasAttribute(TEXT("SexOffset"), TEXT("StrandsPoints")) ? 1 : 0;
 		}
 		UE_LOG(LogCCGPCharacter, Display, TEXT("hair: %d grooms for SKM_CCGP_Base, %d with Body Sex offsets, deformer %s"),
-			Entry ? Entry->Grooms.Num() : 0, WithOffsets, *(Entry ? GetNameSafe(Entry->SexDeformer) : FString(TEXT("none"))));
+			Entry ? Entry->Grooms.Num() : 0, WithOffsets, *(Entry ? GetNameSafe(Entry->Deformer) : FString(TEXT("none"))));
 		if (Entry && Entry->Grooms.Num() && Entry->Bindings.Num())
 		{
 			HairTemplate->Modify();

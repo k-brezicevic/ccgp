@@ -88,6 +88,8 @@ namespace
 {
 const TCHAR* DestPath = TEXT("/Game/CCGP");
 const TCHAR* HairPath = TEXT("/Game/CCGP/Hair");
+/** -HairDeformer: build the hair deformers and put them in DA_CCGP_Hair (experimental, see SetupGrooms) */
+bool GHairDeformer = false;
 const TCHAR* SkeletonPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
 
 template <class T>
@@ -1355,7 +1357,7 @@ struct FHairColors
 	TArray<FString> PresetNames;
 	TArray<FVector3f> Presets;
 	FVector3f Eumelanin, Pheomelanin;
-	float AbsorptionBase = 0.f, StrandVar = 0.f, TipLight = 0.f, TipScale = 1.f, Roughness = 0.3f;
+	float AbsorptionBase = 0.f, StrandVar = 0.f, TipLight = 0.f, TipScale = 1.f, LenCutRand = 0.88f, Roughness = 0.3f;
 	TMap<FString, float> Defaults;
 };
 
@@ -1391,6 +1393,7 @@ bool LoadHairColors(const FString& File, FHairColors& Out)
 	Out.StrandVar = J->GetNumberField(TEXT("strand_var"));
 	Out.TipLight = J->GetNumberField(TEXT("tip_light"));
 	J->TryGetNumberField(TEXT("tip_scale"), Out.TipScale);
+	J->TryGetNumberField(TEXT("len_cut_rand"), Out.LenCutRand);
 	Out.Roughness = J->GetNumberField(TEXT("roughness"));
 	for (const TPair<FString, TSharedPtr<FJsonValue>>& D : J->GetObjectField(TEXT("defaults"))->Values)
 	{
@@ -1558,65 +1561,108 @@ float CheckGroom(UGroomAsset* G, USkeletalMesh* Mesh)
 	return Median;
 }
 
-/** <Mesh>_<style>_sex.bin (scripts/export_grooms.py) -> the groom's SexOffset attribute (its dataflow rest collection,
- *  group StrandsPoints, per point of the file: xyz the offset to the female hair in cm, UE space; w its visibility,
- *  see the file), read by DG_CCGP_HairSex. False if the file does not match the groom. */
-bool ApplySexOffsets(const FString& File, UGroomAsset* G, const FVector& Rotation, const FVector& Scale)
+/** the groom's deformer attributes (its dataflow rest collection, read by DG_CCGP_HairSex / DG_CCGP_HairTrim):
+ *  - CurveLengths (group StrandsCurves, per strand): x its length, y its length as the female hair (Body Sex 1), z its
+ *    cut factor (Hair Length x z: random in LenCutRand..1, as Blender's Trim), cm;
+ *  - with SexFile (<Mesh>_<style>_sex.bin, scripts/export_grooms.py): SexOffset (group StrandsPoints, per point: xyz
+ *    the offset to the female hair, cm, UE space; w its visibility, see the file).
+ *  False if the file does not match the groom. */
+bool ApplyHairAttributes(UGroomAsset* G, const FString& SexFile, const FVector& Rotation, const FVector& Scale, float LenCutRand)
 {
-	TArray<uint8> Bytes;
-	if (!FFileHelper::LoadFileToArray(Bytes, *File) || Bytes.Num() < 16 + 36 || FMemory::Memcmp(Bytes.GetData(), "CCGPSEX1", 8) != 0)
-	{
-		UE_LOG(LogCCGP, Error, TEXT("%s: not a CCGP sex offsets file"), *File);
-		return false;
-	}
-	uint32 NumCurves = 0, PerCurve = 0;
-	FMemory::Memcpy(&NumCurves, Bytes.GetData() + 8, 4);
-	FMemory::Memcpy(&PerCurve, Bytes.GetData() + 12, 4);
-	const float* Check = reinterpret_cast<const float*>(Bytes.GetData() + 16);
-	const float* Values = Check + 9;
-	const int64 NumPoints = int64(NumCurves) * PerCurve;
 	const FHairDescription D = G->GetHairDescription();
-	if (Bytes.Num() != 16 + 36 + NumPoints * 16 || D.GetNumStrands() != int32(NumCurves) || D.GetNumVertices() != NumPoints)
-	{
-		UE_LOG(LogCCGP, Error, TEXT("%s: %u curves x %u points, the groom %d strands, %d points"), *File, NumCurves, PerCurve,
-			D.GetNumStrands(), D.GetNumVertices());
-		return false;
-	}
-	// the import's conversion (AlembicHairTranslator: scale, then rotation), checked on three roots
-	const FMatrix Conv = FScaleMatrix::Make(Scale) * FRotationMatrix::Make(FQuat::MakeFromEuler(Rotation));
 	TVertexAttributesConstRef<FVector3f> Pos = D.VertexAttributes().GetAttributesRef<FVector3f>(HairAttribute::Vertex::Position);
-	const int64 Roots[3] = {0, int64(NumCurves / 2) * PerCurve, int64(NumCurves - 1) * PerCurve};
-	float Worst = 0.f;
-	for (int32 k = 0; k < 3; ++k)
+	TStrandAttributesConstRef<int32> Count = D.StrandAttributes().GetAttributesRef<int32>(HairAttribute::Strand::VertexCount);
+	const int32 NumCurves = D.GetNumStrands();
+	const int32 NumPoints = D.GetNumVertices();
+	TArray<FVector3f> Offsets;
+	TArray<float> Visible;
+	if (!SexFile.IsEmpty())
 	{
-		const FVector P = Conv.TransformPosition(FVector(Check[3 * k], Check[3 * k + 1], Check[3 * k + 2]));
-		Worst = FMath::Max(Worst, float(FVector::Dist(P, FVector(Pos[FVertexID(int32(Roots[k]))]))));
-	}
-	if (Worst > 0.05f)
-	{
-		UE_LOG(LogCCGP, Error, TEXT("%s: the points do not match the groom's (%.3f cm off)"), *File, Worst);
-		return false;
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *SexFile) || Bytes.Num() < 16 + 36 || FMemory::Memcmp(Bytes.GetData(), "CCGPSEX1", 8) != 0)
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s: not a CCGP sex offsets file"), *SexFile);
+			return false;
+		}
+		uint32 FileCurves = 0, PerCurve = 0;
+		FMemory::Memcpy(&FileCurves, Bytes.GetData() + 8, 4);
+		FMemory::Memcpy(&PerCurve, Bytes.GetData() + 12, 4);
+		const float* Check = reinterpret_cast<const float*>(Bytes.GetData() + 16);
+		const float* Values = Check + 9;
+		const int64 FilePoints = int64(FileCurves) * PerCurve;
+		if (Bytes.Num() != 16 + 36 + FilePoints * 16 || NumCurves != int32(FileCurves) || NumPoints != FilePoints)
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s: %u curves x %u points, the groom %d strands, %d points"), *SexFile, FileCurves, PerCurve,
+				NumCurves, NumPoints);
+			return false;
+		}
+		// the import's conversion (AlembicHairTranslator: scale, then rotation), checked on three roots
+		const FMatrix Conv = FScaleMatrix::Make(Scale) * FRotationMatrix::Make(FQuat::MakeFromEuler(Rotation));
+		const int64 Roots[3] = {0, int64(FileCurves / 2) * PerCurve, int64(FileCurves - 1) * PerCurve};
+		float Worst = 0.f;
+		for (int32 k = 0; k < 3; ++k)
+		{
+			const FVector P = Conv.TransformPosition(FVector(Check[3 * k], Check[3 * k + 1], Check[3 * k + 2]));
+			Worst = FMath::Max(Worst, float(FVector::Dist(P, FVector(Pos[FVertexID(int32(Roots[k]))]))));
+		}
+		if (Worst > 0.05f)
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s: the points do not match the groom's (%.3f cm off)"), *SexFile, Worst);
+			return false;
+		}
+		Offsets.SetNumUninitialized(NumPoints);
+		Visible.SetNumUninitialized(NumPoints);
+		for (int32 i = 0; i < NumPoints; ++i)
+		{
+			const float* V = Values + 4 * int64(i);
+			Offsets[i] = FVector3f(FVector(Conv.TransformVector(FVector(V[0], V[1], V[2]))));
+			Visible[i] = V[3];
+		}
 	}
 	FManagedArrayCollection* Coll = new FManagedArrayCollection();
-	const FName Group(TEXT("StrandsPoints"));
-	Coll->AddGroup(Group);
-	Coll->AddElements(int32(NumPoints), Group);
-	TManagedArray<FVector4f>& A = Coll->AddAttribute<FVector4f>(TEXT("SexOffset"), Group);
-	float MaxOff = 0.f;
-	int32 Fade = 0;
-	for (int64 i = 0; i < NumPoints; ++i)
+	const FName Curves(TEXT("StrandsCurves")), Points(TEXT("StrandsPoints"));
+	Coll->AddGroup(Curves);
+	Coll->AddElements(NumCurves, Curves);
+	TManagedArray<FVector4f>& Len = Coll->AddAttribute<FVector4f>(TEXT("CurveLengths"), Curves);
+	FRandomStream Rand(17);
+	float MaxLen = 0.f, MaxOff = 0.f;
+	int32 First = 0, Fade = 0;
+	for (int32 c = 0; c < NumCurves; ++c)
 	{
-		const float* V = Values + 4 * i;
-		const FVector O = Conv.TransformVector(FVector(V[0], V[1], V[2]));
-		A[int32(i)] = FVector4f(FVector3f(O), V[3]);
-		MaxOff = FMath::Max(MaxOff, float(O.Size()));
-		Fade += (i % PerCurve == 0 && V[3] != 0.f) ? 1 : 0;
+		const int32 N = Count[FStrandID(c)];
+		float L = 0.f, Lf = 0.f;
+		for (int32 k = First + 1; k < First + N; ++k)
+		{
+			const FVector3f A = Pos[FVertexID(k - 1)], B = Pos[FVertexID(k)];
+			L += FVector3f::Dist(A, B);
+			Lf += Offsets.Num() ? FVector3f::Dist(A + Offsets[k - 1], B + Offsets[k]) : FVector3f::Dist(A, B);
+		}
+		Len[c] = FVector4f(L, Lf, Rand.FRandRange(LenCutRand, 1.f), 0.f);
+		MaxLen = FMath::Max3(MaxLen, L, Lf);
+		Fade += Visible.Num() && Visible[First] != 0.f ? 1 : 0;
+		First += N;
+	}
+	if (First != NumPoints)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: its strands' point counts do not add up (%d of %d)"), *G->GetName(), First, NumPoints);
+		return false;
+	}
+	if (Offsets.Num())
+	{
+		Coll->AddGroup(Points);
+		Coll->AddElements(NumPoints, Points);
+		TManagedArray<FVector4f>& A = Coll->AddAttribute<FVector4f>(TEXT("SexOffset"), Points);
+		for (int32 i = 0; i < NumPoints; ++i)
+		{
+			A[i] = FVector4f(Offsets[i], Visible[i]);
+			MaxOff = FMath::Max(MaxOff, Offsets[i].Size());
+		}
 	}
 	G->Modify();
 	G->GetDataflowSettings().SetRestCollection(Coll);
 	G->MarkPackageDirty();
-	UE_LOG(LogCCGP, Display, TEXT("%s: Body Sex offsets for %u strands x %u points (the largest %.1f cm; %d strands fade in or out), roots within %.3f cm"),
-		*G->GetName(), NumCurves, PerCurve, MaxOff, Fade, Worst);
+	UE_LOG(LogCCGP, Display, TEXT("%s: strand lengths up to %.1f cm%s"), *G->GetName(), MaxLen, Offsets.Num()
+		? *FString::Printf(TEXT("; Body Sex offsets for every point (the largest %.1f cm; %d strands fade in or out)"), MaxOff, Fade) : TEXT(""));
 	return true;
 }
 
@@ -1628,37 +1674,70 @@ UObject* DataInterfaceOf(UOptimusNode* Node)
 
 UOptimusNodePin* PinNamed(UOptimusNode* Node, FName Name)
 {
-	for (UOptimusNodePin* P : Node->GetPinsByDirection(EOptimusNodePinDirection::Input, true))
+	for (EOptimusNodePinDirection Dir : {EOptimusNodePinDirection::Input, EOptimusNodePinDirection::Output})
 	{
-		if (P->GetFName() == Name)
+		for (UOptimusNodePin* P : Node->GetPinsByDirection(Dir, true))
 		{
-			return P;
-		}
-	}
-	for (UOptimusNodePin* P : Node->GetPinsByDirection(EOptimusNodePinDirection::Output, true))
-	{
-		if (P->GetFName() == Name)
-		{
-			return P;
+			if (P->GetFName() == Name)
+			{
+				return P;
+			}
 		}
 	}
 	return nullptr;
 }
 
-/** /Game/CCGP/Hair/DG_CCGP_HairSex: UE's strands binding deformer (DG_StrandsBinding: each strand turned with its root
- *  triangle) with, before that, the point + BodySex (variable, 0-1) x its SexOffset (the groom's attribute,
- *  ApplySexOffsets) in rest space, as Blender's groom blends the male hair into the female hair; strands not shown at
- *  this Body Sex collapse onto their root */
-UOptimusDeformer* BuildSexDeformer(TArray<UPackage*>& Packages)
+/** a Groom Attribute node (Name, a float4 per Domain element: ControlPoint / Curve) fed by the groom source; its value pin */
+UOptimusNodePin* AddAttributeNode(UOptimusNodeGraph* Graph, UOptimusNodePin* GroomSource, const TCHAR* Name, const TCHAR* Domain, const FVector2D& At)
 {
-	UOptimusDeformer* Src = LoadObject<UOptimusDeformer>(nullptr, TEXT("/HairStrands/Deformers/DG_StrandsBinding.DG_StrandsBinding"));
 	UClass* AttrClass = FindObject<UClass>(nullptr, TEXT("/Script/HairStrandsDeformer.OptimusGroomAttributeReadDataInterface"));
-	if (!Src || !AttrClass)
+	UOptimusNode* Attr = AttrClass ? Graph->AddDataInterfaceNode(AttrClass, At) : nullptr;
+	UObject* DI = Attr ? DataInterfaceOf(Attr) : nullptr;
+	auto SetEnum = [DI](const TCHAR* Prop, const TCHAR* Value)
 	{
-		UE_LOG(LogCCGP, Error, TEXT("no DG_StrandsBinding / Groom Attribute data interface (HairStrands, DeformerGraph plugins)"));
+		const FEnumProperty* EP = FindFProperty<FEnumProperty>(DI->GetClass(), Prop);
+		const int64 V = EP ? EP->GetEnum()->GetValueByNameString(Value) : INDEX_NONE;
+		if (V != INDEX_NONE)
+		{
+			EP->GetUnderlyingProperty()->SetIntPropertyValue(EP->ContainerPtrToValuePtr<void>(DI), V);
+		}
+		return V != INDEX_NONE;
+	};
+	const FNameProperty* NameProp = DI ? FindFProperty<FNameProperty>(DI->GetClass(), TEXT("GroomAttributeName")) : nullptr;
+	if (!NameProp || !SetEnum(TEXT("GroomAttributeGroup"), Domain) || !SetEnum(TEXT("GroomAttributeType"), TEXT("Vector4")))
+	{
+		UE_LOG(LogCCGP, Error, TEXT("could not add a Groom Attribute node (%s)"), Name);
 		return nullptr;
 	}
-	const FString Name = TEXT("DG_CCGP_HairSex");
+	NameProp->SetPropertyValue_InContainer(DI, FName(Name));
+	Attr->RecreatePinsFromPinDefinitions();
+	UOptimusNodePin* Value = PinNamed(Attr, TEXT("ValueTypedData"));
+	UOptimusNodePin* Groom = PinNamed(Attr, GroomSource->GetFName());
+	if (!Value || !Groom || !Graph->AddLink(GroomSource, Groom))
+	{
+		UE_LOG(LogCCGP, Error, TEXT("Groom Attribute node %s: its pins missing / not linked"), Name);
+		return nullptr;
+	}
+	return Value;
+}
+
+/** /Game/CCGP/Hair/DG_CCGP_HairSex (bSex) or DG_CCGP_HairTrim: UE's strands binding deformer (DG_StrandsBinding: each
+ *  strand turned with its root triangle) with, before that, in rest space:
+ *  - bSex: each point + BodySex (variable, 0-1) x its SexOffset (the male hair blends into the female hair, as
+ *    Blender's groom; strands not shown at this Body Sex collapse onto their root);
+ *  - each strand cut at HairLength (variable, cm) x its cut factor, as Blender's Trim (the points beyond it gathered
+ *    at the cut; strands cut below 0.5 cm collapse onto their root); a strand longer than 60 cm x its factor (Blender
+ *    keeps it whole at 60) has its cut scaled up by as much, so that 60 is the hair as imported.
+ *  The points of each strand are evenly spaced (scripts/export_grooms.py), so the cut is a fraction of the points. */
+UOptimusDeformer* BuildHairDeformer(bool bSex, TArray<UPackage*>& Packages)
+{
+	UOptimusDeformer* Src = LoadObject<UOptimusDeformer>(nullptr, TEXT("/HairStrands/Deformers/DG_StrandsBinding.DG_StrandsBinding"));
+	if (!Src)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("no DG_StrandsBinding (HairStrands, DeformerGraph plugins)"));
+		return nullptr;
+	}
+	const FString Name = bSex ? TEXT("DG_CCGP_HairSex") : TEXT("DG_CCGP_HairTrim");
 	const FString Path = FString(HairPath) / Name;
 	if (UOptimusDeformer* Old = LoadObject<UOptimusDeformer>(nullptr, *(Path + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
 	{
@@ -1693,51 +1772,41 @@ UOptimusDeformer* BuildSexDeformer(TArray<UPackage*>& Packages)
 		UE_LOG(LogCCGP, Error, TEXT("DG_StrandsBinding: not the expected graph (kernel, Read Groom Strands and its groom source)"));
 		return nullptr;
 	}
-	// BodySex variable and its get node
-	UOptimusVariableDescription* Var = D->AddVariable(FOptimusDataTypeRef(FOptimusDataTypeRegistry::Get().FindType(*FDoubleProperty::StaticClass())), TEXT("BodySex"));
-	UOptimusNode* VarGet = Var ? Graph->AddVariableGetNode(Var, FVector2D(Read->GetGraphPosition().X, Read->GetGraphPosition().Y - 200.0)) : nullptr;
-	// the Groom Attribute node: SexOffset, per strands point, float4
-	UOptimusNode* Attr = Graph->AddDataInterfaceNode(AttrClass, FVector2D(Read->GetGraphPosition().X, Read->GetGraphPosition().Y + 700.0));
-	UObject* ADI = Attr ? DataInterfaceOf(Attr) : nullptr;
-	auto SetEnum = [](UObject* Obj, const TCHAR* Prop, const TCHAR* Value)
+	const FVector2D At = Read->GetGraphPosition();
+	// the variables (double: Optimus's variable type for floats) and their get nodes
+	auto AddVariable = [D, Graph](const TCHAR* VarName, const FVector2D& Pos, double Default) -> UOptimusNodePin*
 	{
-		const FEnumProperty* EP = FindFProperty<FEnumProperty>(Obj->GetClass(), Prop);
-		const int64 V = EP ? EP->GetEnum()->GetValueByNameString(Value) : INDEX_NONE;
-		if (V == INDEX_NONE)
+		const FOptimusDataTypeRef Type(FOptimusDataTypeRegistry::Get().FindType(*FDoubleProperty::StaticClass()));
+		UOptimusVariableDescription* Var = D->AddVariable(Type, VarName);
+		if (!Var)
 		{
-			return false;
+			return nullptr;
 		}
-		EP->GetUnderlyingProperty()->SetIntPropertyValue(EP->ContainerPtrToValuePtr<void>(Obj), V);
-		return true;
+		Var->DefaultValueStruct.SetValue(Type, TArrayView<const uint8>(reinterpret_cast<const uint8*>(&Default), sizeof(double)));
+		UOptimusNode* Get = Graph->AddVariableGetNode(Var, Pos);
+		TArray<UOptimusNodePin*> Out = Get ? Get->GetPinsByDirection(EOptimusNodePinDirection::Output, false) : TArray<UOptimusNodePin*>();
+		return Out.Num() ? Out[0] : nullptr;
 	};
-	const FNameProperty* NameProp = ADI ? FindFProperty<FNameProperty>(ADI->GetClass(), TEXT("GroomAttributeName")) : nullptr;
-	if (!VarGet || !NameProp || !SetEnum(ADI, TEXT("GroomAttributeGroup"), TEXT("ControlPoint")) || !SetEnum(ADI, TEXT("GroomAttributeType"), TEXT("Vector4")))
+	TArray<TPair<FName, UOptimusNodePin*>> Added = {
+		{TEXT("CurveOffsetPoint"), PinNamed(Read, TEXT("CurveOffsetPoint"))},
+		{TEXT("CurveNumPoint"), PinNamed(Read, TEXT("CurveNumPoint"))},
+		{TEXT("CurveLengths"), AddAttributeNode(Graph, Sources[0], TEXT("CurveLengths"), TEXT("Curve"), At + FVector2D(0.0, 700.0))},
+		{TEXT("HairLength"), AddVariable(TEXT("HairLength"), At + FVector2D(0.0, -200.0), 60.0)},
+	};
+	if (bSex)
 	{
-		UE_LOG(LogCCGP, Error, TEXT("DG_CCGP_HairSex: could not add the BodySex variable / the Groom Attribute node"));
-		return nullptr;
+		Added.Add({TEXT("SexOffset"), AddAttributeNode(Graph, Sources[0], TEXT("SexOffset"), TEXT("ControlPoint"), At + FVector2D(0.0, 900.0))});
+		Added.Add({TEXT("BodySex"), AddVariable(TEXT("BodySex"), At + FVector2D(0.0, -350.0), 0.0)});
 	}
-	NameProp->SetPropertyValue_InContainer(ADI, FName(TEXT("SexOffset")));
-	Attr->RecreatePinsFromPinDefinitions();
-	UOptimusNodePin* AttrValue = PinNamed(Attr, TEXT("ValueTypedData"));
-	UOptimusNodePin* AttrGroom = PinNamed(Attr, Sources[0]->GetFName());   // the component (Groom Asset)
-	UOptimusNodePin* VarOut = VarGet->GetPinsByDirection(EOptimusNodePinDirection::Output, false).Num() ? VarGet->GetPinsByDirection(EOptimusNodePinDirection::Output, false)[0] : nullptr;
-	UOptimusNodePin* CurveOffset = PinNamed(Read, TEXT("CurveOffsetPoint"));
-	if (!AttrValue || !AttrGroom || !VarOut || !CurveOffset || !Graph->AddLink(Sources[0], AttrGroom))
+	for (const TPair<FName, UOptimusNodePin*>& A : Added)
 	{
-		TArray<FString> Names;
-		for (UOptimusNodePin* P : Attr->GetPinsByDirection(EOptimusNodePinDirection::Input, true))
+		if (!A.Value)
 		{
-			Names.Add(TEXT("in ") + P->GetName());
+			UE_LOG(LogCCGP, Error, TEXT("%s: no %s"), *Name, *A.Key.ToString());
+			return nullptr;
 		}
-		for (UOptimusNodePin* P : Attr->GetPinsByDirection(EOptimusNodePinDirection::Output, true))
-		{
-			Names.Add(TEXT("out ") + P->GetName());
-		}
-		UE_LOG(LogCCGP, Error, TEXT("DG_CCGP_HairSex: Groom Attribute pins missing / not linked (value %d, groom %d, variable %d, curve offset %d; its pins: %s)"),
-			AttrValue != nullptr, AttrGroom != nullptr, VarOut != nullptr, CurveOffset != nullptr, *FString::Join(Names, TEXT(", ")));
-		return nullptr;
 	}
-	// the kernel's inputs: its own and SexOffset, BodySex, CurveOffsetPoint (pins recreated as the editor's paste does)
+	// the kernel's inputs: its own and the added ones (pins recreated as the editor's paste does, then linked)
 	FStructProperty* InProp = FindFProperty<FStructProperty>(Kernel->GetClass(), TEXT("InputBindingArray"));
 	FOptimusParameterBindingArray* Bindings = InProp->ContainerPtrToValuePtr<FOptimusParameterBindingArray>(Kernel);
 	TArray<TPair<FName, UOptimusNodePin*>> Inputs;
@@ -1747,18 +1816,15 @@ UOptimusDeformer* BuildSexDeformer(TArray<UPackage*>& Packages)
 		TArray<UOptimusNodePin*> From = KP ? Graph->GetConnectedPins(KP) : TArray<UOptimusNodePin*>();
 		Inputs.Add({B.Name.Name, From.Num() ? From[0] : nullptr});
 	}
-	auto AddBinding = [Bindings, &Inputs](FName BName, UOptimusNodePin* From)
+	for (const TPair<FName, UOptimusNodePin*>& A : Added)
 	{
 		FOptimusParameterBinding B;
-		B.Name.Name = BName;
-		B.DataType = FOptimusDataTypeRef(From->GetDataType());
-		B.DataDomain = From->GetDataDomain();
+		B.Name.Name = A.Key;
+		B.DataType = FOptimusDataTypeRef(A.Value->GetDataType());
+		B.DataDomain = A.Value->GetDataDomain();
 		Bindings->InnerArray.Add(B);
-		Inputs.Add({BName, From});
-	};
-	AddBinding(TEXT("SexOffset"), AttrValue);
-	AddBinding(TEXT("BodySex"), VarOut);
-	AddBinding(TEXT("CurveOffsetPoint"), CurveOffset);
+		Inputs.Add(A);
+	}
 	FPropertyChangedEvent Changed(FindFProperty<FArrayProperty>(FOptimusParameterBindingArray::StaticStruct(), TEXT("InnerArray")), EPropertyChangeType::ValueSet);
 	Changed.SetActiveMemberProperty(InProp);
 	Kernel->PostEditChangeProperty(Changed);
@@ -1767,25 +1833,68 @@ UOptimusDeformer* BuildSexDeformer(TArray<UPackage*>& Packages)
 		UOptimusNodePin* KP = PinNamed(Kernel, In.Key);
 		if (!In.Value || !KP || !Graph->AddLink(In.Value, KP))
 		{
-			UE_LOG(LogCCGP, Error, TEXT("DG_CCGP_HairSex: could not link the kernel's %s"), *In.Key.ToString());
+			UE_LOG(LogCCGP, Error, TEXT("%s: could not link the kernel's %s"), *Name, *In.Key.ToString());
 			return nullptr;
 		}
 	}
 	FStructProperty* SrcProp = FindFProperty<FStructProperty>(Kernel->GetClass(), TEXT("ShaderSource"));
 	FOptimusShaderText* Text = SrcProp->ContainerPtrToValuePtr<FOptimusShaderText>(Kernel);
-	Text->ShaderText = TEXT(
+	Text->ShaderText = FString(bSex
+		? TEXT("#define CCGP_SEX 1\n")
+		: TEXT("#define CCGP_SEX 0\n")) + TEXT(
+		"// CCGP: Body Sex (CCGP_SEX: the point moved towards the female hair, rest space; strands not shown at this Body\n"
+		"// Sex collapse onto their root: SexOffset.w < 0 shown while BodySex < -w, > 0 while BodySex > w) and Hair Length\n"
+		"// (each strand cut at HairLength x its cut factor; its points are evenly spaced)\n"
+		"float3 CCGPPoint(uint P, float S)\n"
+		"{\n"
+		"#if CCGP_SEX\n"
+		"    return ReadPointRestPosition(P) + S * ReadSexOffset(P).xyz;\n"
+		"#else\n"
+		"    return ReadPointRestPosition(P);\n"
+		"#endif\n"
+		"}\n"
+		"\n"
 		"KERNEL\n"
 		"{\n"
 		"    if (Index >= (uint)ReadNumThreads().x) return;\n"
 		"    const uint ObjectPoint = Index;\n"
 		"    const uint ObjectCurve = ReadPointCurveIndex(ObjectPoint);\n"
-		"    // Body Sex (CCGP): the point moved towards the female hair in rest space; strands not shown at this Body\n"
-		"    // Sex (w < 0: while BodySex < -w; w > 0: while BodySex > w) collapse onto their root\n"
+		"    const uint First = ReadCurveOffsetPoint(ObjectCurve);\n"
+		"    const uint Num = max(ReadCurveNumPoint(ObjectCurve), 2u);\n"
+		"    const float4 Len = ReadCurveLengths(ObjectCurve);\n"
+		"#if CCGP_SEX\n"
 		"    const float S = saturate(ReadBodySex());\n"
-		"    const float4 Sex = ReadSexOffset(ObjectPoint);\n"
-		"    const bool bShown = Sex.w == 0 || (Sex.w < 0 ? S < -Sex.w : S > Sex.w);\n"
-		"    const float3 Rest = bShown ? ReadPointRestPosition(ObjectPoint) + S * Sex.xyz\n"
-		"        : ReadPointRestPosition(ReadCurveOffsetPoint(ObjectCurve));\n"
+		"    const float W = ReadSexOffset(ObjectPoint).w;\n"
+		"    bool bShown = W == 0 || (W < 0 ? S < -W : S > W);\n"
+		"    const float Full = lerp(Len.x, Len.y, S);\n"
+		"#else\n"
+		"    const float S = 0;\n"
+		"    bool bShown = true;\n"
+		"    const float Full = Len.x;\n"
+		"#endif\n"
+		"    // Blender's Trim leaves a strand longer than 60 cm x its factor whole at Hair Length 60: so does this (the\n"
+		"    // cut scaled up for such a strand), so that 60 is the hair as imported\n"
+		"    const float Cut = ReadHairLength() * Len.z * max(1.0, Full / (60.0 * Len.z));\n"
+		"    bShown = bShown && Cut >= 0.5;\n"
+		"    float3 Rest;\n"
+		"    if (!bShown)\n"
+		"    {\n"
+		"        Rest = ReadPointRestPosition(First);\n"
+		"    }\n"
+		"    else\n"
+		"    {\n"
+		"        const float T = saturate(Cut / max(Full, 1e-4)) * (Num - 1);\n"
+		"        const float K = (float)(ObjectPoint - First);\n"
+		"        if (K <= T)\n"
+		"        {\n"
+		"            Rest = CCGPPoint(ObjectPoint, S);\n"
+		"        }\n"
+		"        else\n"
+		"        {\n"
+		"            const uint J = min((uint)T, Num - 2);\n"
+		"            Rest = lerp(CCGPPoint(First + J, S), CCGPPoint(First + J + 1, S), saturate(T - J));\n"
+		"        }\n"
+		"    }\n"
 		"    WritePointDeformedPosition(ObjectPoint, ComputeRigidPosition(Rest,\n"
 		"        ReadCurveRestTransform(ObjectCurve), ReadCurveDeformedTransform(ObjectCurve)));\n"
 		"}\n");
@@ -1802,27 +1911,28 @@ UOptimusDeformer* BuildSexDeformer(TArray<UPackage*>& Packages)
 	{
 		GShaderCompilingManager->FinishAllCompilation();
 	}
-	bCompiled &= !Messages.ContainsByPredicate([](const FString& M) { return M.Contains(TEXT("error"), ESearchCase::IgnoreCase); });
 	D->GetCompileMessageDelegate().Remove(H);
 	for (const FString& M : Messages)
 	{
-		if (M.Contains(TEXT("error"), ESearchCase::IgnoreCase))
+		const bool bError = M.Contains(TEXT("error"), ESearchCase::IgnoreCase);
+		bCompiled &= !bError;
+		if (bError)
 		{
-			UE_LOG(LogCCGP, Error, TEXT("DG_CCGP_HairSex: %s"), *M);
+			UE_LOG(LogCCGP, Error, TEXT("%s: %s"), *Name, *M);
 		}
 		else
 		{
-			UE_LOG(LogCCGP, Display, TEXT("DG_CCGP_HairSex: %s"), *M);
+			UE_LOG(LogCCGP, Display, TEXT("%s: %s"), *Name, *M);
 		}
 	}
 	if (!bCompiled)
 	{
-		UE_LOG(LogCCGP, Error, TEXT("DG_CCGP_HairSex did not compile"));
+		UE_LOG(LogCCGP, Error, TEXT("%s did not compile"), *Name);
 		return nullptr;
 	}
 	D->MarkPackageDirty();
 	Packages.Add(Pkg);
-	UE_LOG(LogCCGP, Display, TEXT("DG_CCGP_HairSex: compiled (BodySex, SexOffset)"));
+	UE_LOG(LogCCGP, Display, TEXT("%s: compiled (%s)"), *Name, bSex ? TEXT("BodySex, HairLength") : TEXT("HairLength"));
 	return D;
 }
 
@@ -1863,7 +1973,7 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 	}
 	Packages.Add(Mat->GetPackage());
 	TMap<FString, int32> SexStyles;
-	UOptimusDeformer* SexDeformer = nullptr;
+	TMap<bool, UOptimusDeformer*> Deformers;
 	for (const FString& MeshKey : HC.Meshes)
 	{
 		USkeletalMesh* Mesh = Meshes.FindRef(MeshKey);
@@ -1900,19 +2010,23 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 				R.GeometrySettings.HairTipScale = HC.TipScale;
 			}
 			G->SetHairGroupsRendering(Rendering);
+			// with -HairDeformer: deformation enabled, as UE wants for a groom deformer (Physics > Solver Settings >
+			// Enable Deformation; the groom component's Mesh Deformer is greyed out without it)
+			for (FHairGroupsPhysics& Ph : G->GetHairGroupsPhysics())
+			{
+				Ph.SolverSettings.bEnableDeformation = GHairDeformer;
+			}
 			G->PostEditChange();
 			FAssetCompilingManager::Get().FinishAllCompilation();
 			CheckGroom(G, Mesh);
-			// Body Sex offsets (Base): <Mesh>_<style>_sex.bin
+			// the deformer's attributes: the strands' lengths (Hair Length), the Body Sex offsets (Base: <Mesh>_<style>_sex.bin)
 			const FString SexFile = Dir / FString::Printf(TEXT("%s_%s_sex.bin"), *MeshKey, *Style);
-			if (FPaths::FileExists(SexFile))
+			const bool bSex = FPaths::FileExists(SexFile);
+			if (!ApplyHairAttributes(G, bSex ? SexFile : FString(), Rotation, Scale, HC.LenCutRand))
 			{
-				if (!ApplySexOffsets(SexFile, G, Rotation, Scale))
-				{
-					return false;
-				}
-				SexStyles.FindOrAdd(MeshKey)++;
+				return false;
 			}
+			SexStyles.FindOrAdd(MeshKey) += bSex ? 1 : 0;
 			const FString BName = FString::Printf(TEXT("GB_CCGP_%s_%s"), *MeshKey, *Style);
 			UGroomBindingAsset* B = LoadObject<UGroomBindingAsset>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *BName, *BName), nullptr, LOAD_NoWarn | LOAD_Quiet);
 			if (!B)
@@ -1958,21 +2072,29 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 			E.Mesh = Meshes.FindRef(MeshKey);
 			E.Grooms = TArray<TObjectPtr<UGroomAsset>>(OutGrooms[MeshKey]);
 			E.Bindings = TArray<TObjectPtr<UGroomBindingAsset>>(OutBindings[MeshKey]);
-			// the Body Sex deformer: when every style has its offsets
-			if (SexStyles.FindRef(MeshKey) == HC.Styles.Num())
+			// the deformer (-HairDeformer only, experimental: in UE 5.8's editor it does not run until the groom's
+			// resources are rebuilt, then it places the strands off the head): Body Sex and Hair Length when every
+			// style has its Body Sex offsets, else Hair Length. Without it CCGP Set Hair cuts the hair with the groom
+			// component's Hair Length Scale
+			const bool bSex = SexStyles.FindRef(MeshKey) == HC.Styles.Num();
+			if (!GHairDeformer)
 			{
-				if (!SexDeformer && !(SexDeformer = BuildSexDeformer(Packages)))
-				{
-					return false;
-				}
-				E.SexDeformer = SexDeformer;
+				continue;
+			}
+			if (!Deformers.Contains(bSex))
+			{
+				Deformers.Add(bSex, BuildHairDeformer(bSex, Packages));
+			}
+			if (!(E.Deformer = Deformers[bSex]))
+			{
+				return false;
 			}
 		}
 	}
 	Set->MarkPackageDirty();
 	Packages.Add(Set->GetPackage());
-	UE_LOG(LogCCGP, Display, TEXT("%s: %d meshes x %d styles; Body Sex deformer: %s"), *SetName, Set->Meshes.Num(), HC.Styles.Num(),
-		*FString::JoinBy(Set->Meshes, TEXT(", "), [](const FCCGPHairMesh& E) { return FString::Printf(TEXT("%s %s"), *GetNameSafe(E.Mesh), E.SexDeformer ? TEXT("yes") : TEXT("no")); }));
+	UE_LOG(LogCCGP, Display, TEXT("%s: %d meshes x %d styles; deformers: %s"), *SetName, Set->Meshes.Num(), HC.Styles.Num(),
+		*FString::JoinBy(Set->Meshes, TEXT(", "), [](const FCCGPHairMesh& E) { return FString::Printf(TEXT("%s %s"), *GetNameSafe(E.Mesh), *GetNameSafe(E.Deformer)); }));
 	return true;
 }
 }
@@ -2188,6 +2310,7 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	// the hair grooms (output/grooms: scripts/export_grooms.py), when there (-NoGrooms: skipped). Their axes:
 	// -GroomConversion=rx,ry,rz,sx,sy,sz (the import's rotation, degrees, and scale; default Alembic Y up, metres)
 	const FString GroomDir = OutputDir / TEXT("grooms");
+	GHairDeformer = FParse::Param(*Params, TEXT("HairDeformer"));
 	if (FPaths::DirectoryExists(GroomDir) && !FParse::Param(*Params, TEXT("NoGrooms")))
 	{
 		FVector GRot(90.0, 0.0, 0.0), GScale(100.0, -100.0, 100.0);

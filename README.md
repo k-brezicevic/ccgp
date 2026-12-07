@@ -385,12 +385,16 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
   `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
   1 `Melanin`, 2 `Haemoglobin`).
-- With the grooms imported (`DA_CCGP_Hair`, below; `-NoHair`: skipped): a `Hair` groom component attached to Mesh,
-  variables (category CCGP|Hair) `HairStyle` and `HairColor` (menus, as in Blender), `HairMelanin` and `HairRedness`
+- With the grooms imported (`DA_CCGP_Hair`, below; `-NoHair`: skipped): a `Hair` groom component (`CCGPGroomComponent`:
+  it keeps `HairLength` and applies it again when UE resets it) attached to Mesh,
+  variables (category CCGP|Hair) `HairStyle` and `HairColor` (menus, as in Blender), `HairLength` (cm, 0–60, 60: as
+  imported), `HairMelanin` and `HairRedness`
   (Custom only), `HairLockColor` (a menu), `HairLocks` and `HairTips` (0–1), and `HairSet` (`DA_CCGP_Hair`); in the
   Construction Script and on BeginPlay, CCGP Set Hair (Hair, ..., `BodySex`) sets the groom and its binding for the
-  style and the mesh, the colour parameters on a dynamic instance of the hair material and, on `SKM_CCGP_Base`, the
-  Body Sex deformer's `BodySex` (the hair blends from the male into the female hair with the body).
+  style and the mesh, the colour parameters on a dynamic instance of the hair material and `HairLength`: the groom
+  component's Hair Length Scale, `HairLength` / 60 (UE cuts each strand to that fraction of its own length, where
+  Blender's Trim cuts the strands longer than `HairLength`). With a hair deformer (`CCGPSetup -HairDeformer`) it also
+  passes `BodySex` to it.
 
 ### Hair in UE5
 
@@ -418,19 +422,22 @@ only, so `output/grooms/hair_colors.json` carries the colour presets and the mat
 - builds `M_CCGP_HairStrands` (Hair shading model): the Blender material's colours, from the scalar parameters
   `HairColor` (0 Custom, 1.. the presets), `Melanin`, `Redness`, `LockColor`, `Locks`, `Tips`, `LockScale` (locks:
   patches of the root UV, which approximate Blender's 6 mm patches) and `Roughness`;
-- stores the Body Sex offsets on the `Base` grooms (their `SexOffset` attribute, checked against the imported
-  points) and builds `DG_CCGP_HairSex`, a Deformer Graph: UE's strands binding (`DG_StrandsBinding`: each strand
-  turned with its root triangle) with, before that, each point + `BodySex` x its offset in rest space, and the strands
-  not shown at this `BodySex` collapsed onto their root;
-- writes `DA_CCGP_Hair` (per mesh, the grooms and bindings in the styles' order, and the Body Sex deformer:
-  `SKM_CCGP_Base` only) for CCGP Set Hair.
+- stores on every groom its strands' lengths and Blender's random trim factor (`CurveLengths`) and on the `Base`
+  grooms the Body Sex offsets (`SexOffset`, checked against the imported points);
+- writes `DA_CCGP_Hair` (per mesh, the grooms and bindings in the styles' order) for CCGP Set Hair.
 
-The plugin enables UE's `HairStrands`, `AlembicHairImporter` and `DeformerGraph` plugins. On `SKM_CCGP_Base` the
-hair follows `BodySex` like Blender's `base_shared`; `SKM_CCGP_Female` has the female hair only. Limits: the grooms are
-fixed shapes (the Blender parameters Length, Clump, Frizz and Wave are baked at their defaults, full length); between
-the two sexes a strand moves straight from its male to its female shape (in Blender the guides blend and the strands
-are made again, so they differ in detail); the deformer runs every frame on all the groom's points and turns off the
-groom's streaming. Light colours look a little different in UE than in Cycles (different hair shading).
+Experimental, `-HairDeformer`: it also enables deformation on the grooms and builds two Deformer Graphs from UE's
+strands binding (`DG_StrandsBinding`: each strand turned with its root triangle), `DG_CCGP_HairSex` (each point +
+`BodySex` x its offset in rest space, the strands not shown at this `BodySex` collapsed onto their root; on
+`SKM_CCGP_Base`) and `DG_CCGP_HairTrim` (`SKM_CCGP_Female`), both with Blender's Trim at a `HairLength` variable. In
+UE 5.8's editor they do not work yet: the graph does not run until the groom's resources are rebuilt, and then the
+strands are drawn about 90 cm above the head.
+
+The plugin enables UE's `HairStrands`, `AlembicHairImporter` and `DeformerGraph` plugins. `SKM_CCGP_Base` has the male
+hair (`base_shared` at `Body_Sex` 0) whatever its `BodySex`; `SKM_CCGP_Female` has the female hair. Limits: the grooms
+are fixed shapes (the Blender parameters Clump, Frizz and Wave are baked at their defaults; Length is cut at run
+time, the shape kept); `HairLength` scales every strand (Blender cuts only the long ones). Light colours look a
+little different in UE than in Cycles (different hair shading).
 
 ## Pipeline
 

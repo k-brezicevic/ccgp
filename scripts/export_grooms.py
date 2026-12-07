@@ -289,7 +289,7 @@ def colors():
                                                                  else G.melanin_rgb(*c))]} for n, c in G.COLORS]
     data = {"styles": [{"key": st["key"], "name": st["name"]} for st in G.STYLES], "meshes": [m[0] for m in MESHES],
             "presets": presets, "eumelanin": G.EUMELANIN, "pheomelanin": G.PHEOMELANIN,
-            "absorption_base": float(np.exp(-G.roughness_fac())), "strand_var": G.STRAND_VAR, "tip_scale": G.TIP, "tip_light": G.TIP_LIGHT,
+            "absorption_base": float(np.exp(-G.roughness_fac())), "strand_var": G.STRAND_VAR, "tip_scale": G.TIP, "len_cut_rand": G.LEN_CUT_RAND, "tip_light": G.TIP_LIGHT,
             "lock_size_cm": G.LOCK_SIZE * 100, "roughness": G.ROUGHNESS,
             "defaults": {p[1]: p[2] for p in G.PROPS if p[0] in ("HairColor", "HairMelanin", "HairRedness",
                                                                   "HairLockColor", "HairLocks", "HairTips")}}
