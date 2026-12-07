@@ -7,7 +7,7 @@ ranges and defaults come from the parameter file:
   2. else the copy bundled with the extension (params.json, put there by scripts/build_extension.sh)
 Shape keys that the file does not list are still shown, grouped by their name prefix ("Face_Jaw" -> "Face").
 The skin material's controls (object custom properties Melanin, Haemoglobin, Roughness) are shown under "Skin", the
-hair groom's (HairLength, HairDensity, HairClump, HairFrizz, HairWave, HairMelanin, HairRedness) under "Hair".
+hair groom's (HairStyle, a menu; HairLength, HairDensity, HairClump, HairFrizz, HairWave, HairMelanin, HairRedness) under "Hair".
 
 Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
 tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
@@ -21,7 +21,7 @@ from bpy.app.handlers import persistent
 PARAMS_REL = os.path.join("params", "ccgp_params.json")
 SKIN_PROPS = ("Melanin", "Haemoglobin", "Roughness")   # object custom properties (scripts/build_materials.py)
 # object custom properties (scripts/build_hair_groom.py) and their labels
-HAIR_PROPS = (("HairLength", "Length (cm)"), ("HairDensity", "Viewport Density"), ("HairClump", "Clumps"),
+HAIR_PROPS = (("HairStyle", "Style"), ("HairLength", "Length (cm)"), ("HairDensity", "Viewport Density"), ("HairClump", "Clumps"),
               ("HairFrizz", "Frizz"), ("HairWave", "Waves"), ("HairMelanin", "Colour: Melanin"),
               ("HairRedness", "Colour: Redness"))
 CATEGORY = "CCGP"
@@ -161,7 +161,7 @@ def draw_props(layout, ob, props, label):
     if body is not None:
         col = body.column(align=True)
         for p, t in have:
-            col.prop(ob, f'["{p}"]', text=t, slider=True)
+            col.prop(ob, f'["{p}"]', text=t, slider=True)   # (an integer property with items: a menu)
     return True
 
 

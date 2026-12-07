@@ -1,4 +1,4 @@
-"""Long scalp hair as a native Blender Hair Curves groom (strands) on the three outputs (run after build_materials.py).
+"""Scalp hair as a native Blender Hair Curves groom (strands, STYLES: the HairStyle menu) on the three outputs (run after build_materials.py).
 
   blender -b --factory-startup -P scripts/build_hair_groom.py
 
@@ -10,7 +10,9 @@ triangle + barycentric, on both sexes: one topology), draped on each sex's body 
 (position-based dynamics: gravity, inextensible, straightening, friction, collision with the skin raised to the hair
 shell, the ears as ellipsoids, the face kept clear from that sex's hairline down). Combed away from a parting PART_X
 cm left of the middle in front of the crown, away from the crown behind it; roots higher on the head lie further out
-(GAP), as hair does. Lengths LEN_FRONT / LEN_SIDE / LEN_BACK (female; the male x his height ratio).
+(GAP), as hair does. Lengths LEN_FRONT / LEN_SIDE / LEN_BACK (female; the male x his height ratio). That is the first
+style; the guides are simulated once per style (STYLES: comb with a parting or swept back, long or cut lengths) and
+the groom switches between them (style_offset_<i> on the curves), with Part by Mesh Islands only where parted.
 
 Objects (collection "CCGP_Hair"; Hair_Scalp and Hair_Collider hidden, not rendered):
   Hair_Scalp     the hair shell where there is hair: the groom's surface (UVMap, rest position), the parting in front
@@ -39,7 +41,8 @@ Groom (Geometry Nodes; Blender's procedural hair node assets), in rest space, th
   Set Hair Curve Profile  strand radius (0.08 mm across at the root), tapering to a tenth at the tip
 Material Hair_Strands: Principled Hair BSDF (Huang model, melanin); Cycles renders the strands.
 
-Parameters (custom properties on the body, shown by the CCGP Character extension under "Hair"; PROPS): HairLength
+Parameters (custom properties on the body, shown by the CCGP Character extension under "Hair"; PROPS): HairStyle
+(a menu), HairLength
 (cm), HairDensity (viewport amount; renders always use every strand), HairClump, HairFrizz, HairWave, HairMelanin,
 HairRedness. They drive the groom modifier's inputs and the material.
 """
@@ -76,6 +79,20 @@ BACK_SWEEP = 1.0
 DIR_JITTER = 5.0         # deg
 LEN_FRONT, LEN_SIDE, LEN_BACK = 34.0, 42.0, 48.0   # cm (female; male x his height ratio)
 LEN_RAND = (0.93, 1.06)
+# the styles (the HairStyle menu): guides simulated per style; comb "part" (sideways from the parting in front of
+# the crown, away from the crown behind it; strands interpolated per side) or "back" (all swept back and down, no
+# parting); lengths cm (female; the male x his height ratio): long (front, side, back), or cut (top, side: the
+# top length above the ears' tops, down to the side length at and below them)
+# hold: styled hair (combed back) kept on its combed path over the scalp for its first hold cm (None: all of it),
+# grown with grow_bend rather than GROW_BEND (less: it follows the scalp rather than drooping); hug: that held part
+# grown along the scalp (kept at its gap above it, not only out of it)
+STYLES = (dict(key="long_part", name="Long, side parting", comb="part", long=(LEN_FRONT, LEN_SIDE, LEN_BACK)),
+          dict(key="long_back", name="Long, swept back", comb="back", long=(LEN_FRONT, LEN_SIDE, LEN_BACK),
+               hold=14.0, grow_bend=0.04, hug=True),
+          dict(key="short", name="Short", comb="back", cut=(7.0, 3.0), hold=None, grow_bend=0.04),
+          dict(key="crew", name="Crew cut", comb="back", cut=(3.0, 1.2), hold=None, grow_bend=0.04))
+HOLD = 0.5               # per iteration, the held points' pull back to their combed path
+SWEEP_DOWN = 0.35        # "back" comb: back, and this much down
 FACE_CLEAR = 2.5         # cm outside the eyes' outer corners
 FACE_TOP = 2.5
 FACE_BACK = 2.0
@@ -89,6 +106,8 @@ CLUMP = dict(factor=0.55, shape=0.35, tip_spread=0.0015)   # towards each strand
 FINE_CLUMP = dict(factor=0.5, distance=0.003, shape=0.5, tip_spread=0.0005)   # small locks inside them (m)
 FRIZZ = dict(factor=0.25, distance=0.004)
 NOISE = dict(distance=0.003, scale=25.0)
+LEN_REF = 0.40           # m: strands this long or longer get the full clump, frizz, waves and sway; shorter ones
+                         # less, in proportion (the offsets add up point by point, and every strand has CHAIN points)
 JITTER = dict(distance=0.0006, scale=150.0)   # m: each strand its own small sway, so they cross, not run parallel
 COLLIDE_OFFSET = 0.0012  # m
 RADIUS = 0.00004         # m, strand radius at the root (0.08 mm across, real hair 0.07-0.1)
@@ -96,7 +115,9 @@ TIP = 0.1                # the radius at the tip, x RADIUS
 LEN_CUT_RAND = 0.88
 MELANIN, REDNESS, ROUGHNESS = 0.62, 0.35, 0.32
 # body custom property, groom input (or material input), default, min, max, description
-PROPS = (("HairLength", "Hair Length", 60.0, 0.0, 60.0, "Hair length in cm (0 = the buzz cut; 60 = the full style)"),
+PROPS = (("HairStyle", "Style", 0, 0, len(STYLES) - 1, "Hair style"),
+         ("HairLength", "Hair Length", 60.0, 0.0, 60.0,
+          "Hair length in cm, at most the style's own (0 = the buzz cut; 60 = the full style)"),
          ("HairDensity", "Viewport Amount", 0.2, 0.0, 1.0,
           "Share of the strands shown in the viewport (renders always use every strand)"),
          ("HairClump", "Clump", CLUMP["factor"], 0.0, 1.0, "Strands drawn together into clumps"),
@@ -104,7 +125,7 @@ PROPS = (("HairLength", "Hair Length", 60.0, 0.0, 60.0, "Hair length in cm (0 = 
          ("HairWave", "Waviness", 1.0, 0.0, 3.0, "Gentle waves along the strands"),
          ("HairMelanin", "Melanin", MELANIN, 0.0, 1.0, "Hair colour: 0 blond .. 1 black"),
          ("HairRedness", "Melanin Redness", REDNESS, 0.0, 1.0, "Hair colour: share of red pigment"))
-GROOM_INPUTS = ("Hair Length", "Viewport Amount", "Clump", "Frizz", "Waviness", "Body Sex")
+GROOM_INPUTS = ("Style", "Hair Length", "Viewport Amount", "Clump", "Frizz", "Waviness", "Body Sex")
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 COLL, HAIR, SCALP, COLLIDER, TREE, MAT = "CCGP_Hair", "Hair", "Hair_Scalp", "Hair_Collider", "CCGP_Groom", "Hair_Strands"
@@ -241,9 +262,13 @@ def left_of_part(P, F):
     return (P[:, 0] >= PART_X * ff) & (ff > 0)
 
 
-def comb_dir(P, n, F, left):
-    """comb direction at the roots (tangent): in front of the crown sideways away from the parting (left: the root's
-    shell face is left of it, as the scalp's islands are cut) and back; behind the crown away from it"""
+def comb_dir(P, n, F, left, comb="part"):
+    """comb direction at the roots (tangent): "part": in front of the crown sideways away from the parting (left: the
+    root's shell face is left of it, as the scalp's islands are cut) and back; behind the crown away from it.
+    "back": back and down everywhere (no parting, no crown)"""
+    if comb == "back":
+        v = np.tile((0.0, 1.0, -SWEEP_DOWN), (len(P), 1))
+        return unit(v - (v * n).sum(1, keepdims=True) * n)
     c = F["crown"]
     ff = np.clip((c[1] - P[:, 1]) / (c[1] - F["yf"]), 0, 1)
     side = np.where(ff > 0, np.where(left, 1.0, -1.0), np.where(P[:, 0] >= 0, 1.0, -1.0))
@@ -283,8 +308,12 @@ def sample_roots(M):
     return t[keep], b[keep]
 
 
-def simulate(m, F, R0, d0, length, gap, side):
-    """the guides (S, CHAIN, 3) cm draped from roots R0 in directions d0; side (S,) +-1: where they leave the face"""
+def simulate(m, F, R0, d0, length, gap, side, style=None):
+    """the guides (S, CHAIN, 3) cm draped from roots R0 in directions d0; side (S,) +-1: where they leave the face;
+    style: its hold and grow_bend (see STYLES)"""
+    style = style or {}
+    grow_bend = style.get("grow_bend", GROW_BEND)
+    hug = style.get("hug", False)
     S = len(R0)
     seg = length / (CHAIN - 1)
     s = seg[:, None] * np.arange(CHAIN)[None, :]
@@ -294,15 +323,20 @@ def simulate(m, F, R0, d0, length, gap, side):
         p, d = R0[k].copy(), d0[k].copy()
         X[k, 0] = p
         for i in range(1, CHAIN):
-            d = unit(d + GROW_BEND * np.array((0.0, 0.0, -1.0)))   # (never balanced upright)
+            d = unit(d + grow_bend * np.array((0.0, 0.0, -1.0)))   # (never balanced upright)
             q = p + d * seg[k]
             h, nrm = surface(m, q)
-            if h < margin[k, i]:
+            if h < margin[k, i] or (hug and s[k, i] < style["hold"]):
                 q = q + np.array(nrm) * (margin[k, i] - h)
             d = unit(q - p)
             p = q
             X[k, i] = p
     X = keep_off_face(X, F, side)
+    # styled hair: the points within hold cm of the root pulled back to this combed path (fading out over 3 cm)
+    X0 = X.copy()
+    hold = np.zeros((S, CHAIN))
+    if "hold" in style:
+        hold = HOLD * (np.ones_like(s) if style["hold"] is None else smoothstep(style["hold"] + 3.0, style["hold"], s))
     X1 = R0 + d0 * seg[:, None]
     Xp = X.copy()
     inv = np.ones((S, CHAIN))
@@ -338,6 +372,7 @@ def simulate(m, F, R0, d0, length, gap, side):
                     X[k, i] += np.array(nrm) * (margin[k, i] - h)
                     Xp[k, i] = X[k, i] - (1 - FRICTION) * (X[k, i] - Xp[k, i])
         X = keep_off_face(X, F, side)
+        X += hold[..., None] * (X0 - X)
         X[:, 0], X[:, 1] = R0, X1
         for _ in range(STRAIGHTEN[0]):
             X[:, 2:-1] += STRAIGHTEN[1] * (0.5 * (X[:, 1:-2] + X[:, 3:]) - X[:, 2:-1])
@@ -358,8 +393,8 @@ def simulate(m, F, R0, d0, length, gap, side):
     return X
 
 
-def guides(m, t, b, cov, face_left):
-    """this sex's draped guides (cm) from the shared roots; the face zone from the hairline of cov (both sexes'
+def guides(m, t, b, cov, face_left, style):
+    """this sex's draped guides (cm) of the style from the shared roots; the face zone from the hairline of cov (both sexes'
     hair: roots where only the other sex has hair comb aside too, they do not hang over the face)"""
     rng = np.random.default_rng(11)                       # the same jitter / lengths for both sexes
     F = frame(m, cov)
@@ -367,25 +402,32 @@ def guides(m, t, b, cov, face_left):
     R = (m["P"][tri] * b[:, :, None]).sum(1)
     Nr = unit((m["N"][tri] * b[:, :, None]).sum(1))
     left = face_left[m["tri_face"][t]]
-    side = np.where(left, 1.0, np.where(R[:, 1] < F["crown"][1], -1.0, np.sign(R[:, 0] + 1e-9)))
-    d0 = comb_dir(R, Nr, F, left)
+    parted = style["comb"] == "part"
+    side = np.where(left & parted, 1.0, np.where((R[:, 1] < F["crown"][1]) & parted, -1.0, np.sign(R[:, 0] + 1e-9)))
+    d0 = comb_dir(R, Nr, F, left, style["comb"])
     jit = np.radians(DIR_JITTER) * rng.normal(0, 1, len(R))
     d0 = unit(d0 * np.cos(jit)[:, None] + np.cross(Nr, d0) * np.sin(jit)[:, None])
     d0 = unit(d0 + ROOT_LIFT * Nr)
-    back = np.clip((R[:, 1] - F["ear_y"]) / max(F["yb"] - F["ear_y"], 1e-3), 0, 1)
-    front = smoothstep(F["ear_y"] + 1.0, F["ear_y"] - 2.0, R[:, 1])
-    L = (LEN_SIDE + (LEN_BACK - LEN_SIDE) * back) * (1 - front) + LEN_FRONT * front
-    L = L * (1 + V_BACK * back * np.clip(1 - np.abs(R[:, 0]) / V_HALF, 0, 1))
+    if "long" in style:
+        l_front, l_side, l_back = style["long"]
+        back = np.clip((R[:, 1] - F["ear_y"]) / max(F["yb"] - F["ear_y"], 1e-3), 0, 1)
+        front = smoothstep(F["ear_y"] + 1.0, F["ear_y"] - 2.0, R[:, 1])
+        L = (l_side + (l_back - l_side) * back) * (1 - front) + l_front * front
+        L = L * (1 + V_BACK * back * np.clip(1 - np.abs(R[:, 0]) / V_HALF, 0, 1))
+    else:
+        l_top, l_side = style["cut"]
+        L = l_side + (l_top - l_side) * smoothstep(F["ear_z"], F["ear_z"] + 0.6 * (F["top"] - F["ear_z"]), R[:, 2])
     L = L * C.HEIGHT[m["sex"]] / C.HEIGHT["female"] * rng.uniform(*LEN_RAND, len(R))
     gap = GAP[0] + (GAP[1] - GAP[0]) * smoothstep(F["ear_z"], F["top"], R[:, 2]) + GAP_JIT * rng.uniform(-1, 1, len(R))
-    cache = os.path.join(C.WORK, f"groom_guides_{m['sex']}.npy")
+    tag = "" if style is STYLES[0] else "_" + style["key"]
+    cache = os.path.join(C.WORK, f"groom_guides_{m['sex']}{tag}.npy")
     if os.environ.get("GROOM_REUSE") and os.path.exists(cache):
         X = np.load(cache)
         if X.shape == (len(R), CHAIN, 3) and np.allclose(X[:, 0], R + Nr * ROOT_GAP, atol=1e-3):
-            print("%s: the guides of the last run" % m["sex"], flush=True)
+            print("%s, %s: the guides of the last run" % (m["sex"], style["name"]), flush=True)
             return X
-    print("%s: %d guides, %.0f-%.0f cm long" % (m["sex"], len(R), L.min(), L.max()), flush=True)
-    X = simulate(m, F, R + Nr * ROOT_GAP, d0, L, gap, side)
+    print("%s, %s: %d guides, %.1f-%.1f cm long" % (m["sex"], style["name"], len(R), L.min(), L.max()), flush=True)
+    X = simulate(m, F, R + Nr * ROOT_GAP, d0, L, gap, side, style)
     os.makedirs(C.WORK, exist_ok=True)
     np.save(cache, X)
     return X
@@ -709,7 +751,8 @@ def groom_tree(scalp, collider, mat, density, zones):
     nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     for _, name, default, lo, hi, desc in PROPS:
         if name in GROOM_INPUTS:
-            sk = nt.interface.new_socket(name, in_out="INPUT", socket_type="NodeSocketFloat")
+            sk = nt.interface.new_socket(name, in_out="INPUT",
+                                         socket_type="NodeSocketInt" if isinstance(default, int) else "NodeSocketFloat")
             sk.default_value, sk.min_value, sk.max_value, sk.description = default, lo, hi, desc
     sk = nt.interface.new_socket("Body Sex", in_out="INPUT", socket_type="NodeSocketFloat")
     sk.default_value, sk.min_value, sk.max_value = 0.0, 0.0, 1.0
@@ -743,16 +786,37 @@ def groom_tree(scalp, collider, mat, density, zones):
         return n.outputs[0]
 
     sex = gin.outputs["Body Sex"]
-    # the male guides blend into the female ones (base_shared; elsewhere sex_offset does not exist: 0)
+
+    def per_style(dtype, values):
+        """Index Switch by Style: values (sockets or constants), one per style"""
+        n = nt.nodes.new("GeometryNodeIndexSwitch")
+        n.data_type = dtype
+        while len(n.index_switch_items) < len(values):
+            n.index_switch_items.new()
+        nt.links.new(gin.outputs["Style"], n.inputs["Index"])
+        for i, v in enumerate(values):
+            if isinstance(v, bpy.types.NodeSocket):
+                nt.links.new(v, n.inputs[i + 1])
+            else:
+                n.inputs[i + 1].default_value = v
+        return n.outputs[0]
+
+    # the style's guides, and (base_shared) the male guides blended into the female ones (attributes that do not
+    # exist read 0: style 0's offset, the sex offsets elsewhere)
     blend = nt.nodes.new("GeometryNodeSetPosition")
     off = nt.nodes.new("ShaderNodeVectorMath")
-    off.operation = "SCALE"
-    nt.links.new(named("sex_offset", "FLOAT_VECTOR"), off.inputs[0])
-    nt.links.new(sex, off.inputs["Scale"])
+    off.operation = "MULTIPLY_ADD"
+    nt.links.new(per_style("VECTOR", [named("sex_offset_%d" % i, "FLOAT_VECTOR") for i in range(len(STYLES))]),
+                 off.inputs[0])
+    nt.links.new(sex, off.inputs[1])
+    nt.links.new(per_style("VECTOR", [named("style_offset_%d" % i, "FLOAT_VECTOR") for i in range(len(STYLES))]),
+                 off.inputs[2])
     nt.links.new(off.outputs[0], blend.inputs["Offset"])
     interp = group("Interpolate Hair Curves", Surface=scalp, Surface_Rest_Position=True, Part_by_Mesh_Islands=True,
                    Interpolation_Guides=INTERP, Density=density, Seed=3)
     interp.inputs["Surface Input Type"].default_value = "Object"
+    # strands from the guides of their own side of the parting only in the parted styles
+    nt.links.new(per_style("BOOLEAN", [st["comb"] == "part" for st in STYLES]), interp.inputs["Part by Mesh Islands"])
     nt.links.new(named("UVMap", "FLOAT_VECTOR"), interp.inputs["Surface UV Map"])
     mix = nt.nodes.new("ShaderNodeMix")
     mix.data_type = "FLOAT"
@@ -764,16 +828,20 @@ def groom_tree(scalp, collider, mat, density, zones):
     clump = group("Clump Hair Curves", Shape=CLUMP["shape"], Tip_Spread=CLUMP["tip_spread"], Existing_Guide_Map=True,
                   Seed=5)
     nt.links.new(interp.outputs["Guide Index"], clump.inputs["Guide Index"])   # its own guide: not across the parting
-    nt.links.new(gin.outputs["Clump"], clump.inputs["Factor"])
+    # per strand: its length / LEN_REF, at most 1 (short styles: weaker clumps, frizz, waves and sway)
+    k = math("MINIMUM", math("DIVIDE", nt.nodes.new("GeometryNodeSplineLength").outputs["Length"], LEN_REF), 1.0)
+    nt.links.new(math("MULTIPLY", gin.outputs["Clump"], k), clump.inputs["Factor"])
     fine = group("Clump Hair Curves", Factor=FINE_CLUMP["factor"], Shape=FINE_CLUMP["shape"],
                  Tip_Spread=FINE_CLUMP["tip_spread"], Existing_Guide_Map=False, Guide_Distance=FINE_CLUMP["distance"],
                  Seed=13)
-    jitter = group("Hair Curves Noise", Distance=JITTER["distance"], Scale=JITTER["scale"], Offset_per_Curve=1.0,
-                   Seed=17)
-    frizz = group("Frizz Hair Curves", Distance=FRIZZ["distance"], Seed=9)
+    jitter = group("Hair Curves Noise", Scale=JITTER["scale"], Offset_per_Curve=1.0, Seed=17)
+    nt.links.new(math("MULTIPLY", k, JITTER["distance"]), jitter.inputs["Distance"])
+    frizz = group("Frizz Hair Curves", Seed=9)
+    nt.links.new(math("MULTIPLY", k, FRIZZ["distance"]), frizz.inputs["Distance"])
     nt.links.new(gin.outputs["Frizz"], frizz.inputs["Factor"])
     noise = group("Hair Curves Noise", Scale=NOISE["scale"], Seed=11)
-    nt.links.new(math("MULTIPLY", gin.outputs["Waviness"], NOISE["distance"]), noise.inputs["Distance"])
+    nt.links.new(math("MULTIPLY", math("MULTIPLY", gin.outputs["Waviness"], NOISE["distance"]), k),
+                 noise.inputs["Distance"])
     # strands that would still fall over the face (children between guides beside the parting: a few in
     # thousands) are left out; in rest space, the zone blended by Body Sex
     zone = []
@@ -827,6 +895,9 @@ def body_props(body, hair, mat):
         body[prop] = default
         body.id_properties_ui(prop).update(min=lo, max=hi, soft_min=lo, soft_max=hi, default=default,
                                            step=100 if hi > 10 else 1, description=desc)
+        if prop == "HairStyle":                                # a menu
+            body.id_properties_ui(prop).update(items=[(st["key"].upper(), st["name"], "", i)
+                                                      for i, st in enumerate(STYLES)])
         if name in GROOM_INPUTS:
             add_driver(hair, 'modifiers["Groom"]["%s"]' % items[name].identifier, body, '["%s"]' % prop)
         else:
@@ -849,9 +920,15 @@ def build(blend, obj_name, sexes, M, X, roots, face_left):
     uvc = (m0["uv"][m0["tri_loops"][t]] * b[:, :, None]).sum(1)
     scalp = scalp_object(body, M, sexes, coll, face_left)
     collider = collider_object(body, m0, coll)
-    G = X[sexes[0]] / 100
-    # base_shared: the female guides as an offset (rest space blends into hers with Body Sex, see scalp_object)
-    attrs = {"sex_offset": X["female"] / 100 - G} if len(sexes) == 2 else None
+    G = X[0][sexes[0]] / 100
+    # the other styles as offsets from the first (style_offset_<i>); base_shared: the female guides as offsets too
+    # (sex_offset_<i>; rest space blends into hers with Body Sex, see scalp_object)
+    attrs = {}
+    for i, Xs in enumerate(X):
+        if i:
+            attrs["style_offset_%d" % i] = Xs[sexes[0]] / 100 - G
+        if len(sexes) == 2:
+            attrs["sex_offset_%d" % i] = (Xs["female"] - Xs[sexes[0]]) / 100
     drive_keys(scalp, body)
     drive_keys(collider, body)
     hair = curves_object(HAIR, G, uvc, scalp, body, coll, attrs)
@@ -877,7 +954,7 @@ def main():
     # per shell face: left of the parting (face centre, on the male): the scalp's islands and the comb side
     m = M["male"]
     face_left = left_of_part(np.array([m["P"][f].mean(0) for f in m["shell_faces"]]), frame(m, cov))
-    X = {sex: guides(M[sex], *roots, cov, face_left) for sex in M}
+    X = [{sex: guides(M[sex], *roots, cov, face_left, st) for sex in M} for st in STYLES]
     for blend, obj, sexes in BLENDS:
         build(blend, obj, sexes, M, X, roots, face_left)
 

@@ -61,28 +61,38 @@ and over the shell's outer two rings. One UV island (angle-based unwrap, the sam
 vertex takes the weights of the skin vertex under it, and in `base_shared` `Body_Sex` moves it with that vertex to the
 female shell (where only one sex has hair, the other's texture is transparent).
 
-Long hair (`scripts/build_hair_groom.py`): a native Blender **Hair Curves** groom (real strands, rendered by Cycles)
-in all three files, collection `CCGP_Hair`; long hair to the shoulder blades, a parting 2 cm left of the middle,
-falling beside the face and onto the shoulders and the back. Not in the FBX (FBX has no hair curves).
+Hair (`scripts/build_hair_groom.py`): a native Blender **Hair Curves** groom (real strands, rendered by Cycles) in
+all three files, collection `CCGP_Hair`, in four styles (the `HairStyle` menu):
+- Long, side parting: to the shoulder blades, a parting 2 cm left of the middle, falling beside the face and onto
+  the shoulders and the back.
+- Long, swept back: the same lengths, all combed back and down, no parting.
+- Short: 7 cm on top down to 3 cm at the sides and the back, swept back, no parting.
+- Crew cut: 3 cm on top down to 1.2 cm at the sides and the back, no parting.
+
+Not in the FBX (FBX has no hair curves).
 - Guides: 240 curves rooted on the hair shell where either sex has hair (the same roots on both bodies), draped on
   each body by a strand simulation (gravity, exact length, straightening, friction, collision with the skin and the
-  shell, the ears as ellipsoids, the face kept clear from the hairline down). Lengths 34 cm in front of the ears,
-  42 at the sides, 48 at the back (female; the male x his height ratio).
+  shell, the ears as ellipsoids, the face kept clear from the hairline down), once per style. Long lengths 34 cm in
+  front of the ears, 42 at the sides, 48 at the back (all lengths female; the male x his height ratio). The groom
+  switches between the styles' guides (stored on the curves as offsets), so changing the style is instant.
+  Swept-back styles hold their combed path near the root (styled hair) instead of draping freely: Long, swept back
+  for its first 14 cm, along the scalp; Short and Crew cut all along.
 - Strands (Geometry Nodes, Blender's procedural hair node assets): Interpolate Hair Curves (150 per cm², about 78,000 / 89,000
-  strands, female / male, where the photos show hair; the scalp cut at the parting so strands never mix the two
-  combing directions), Clump (towards the guides, then into small locks about 3 mm apart), a small sway per strand
-  (so strands cross rather than run parallel), Frizz, Hair Curves Noise, a surface deform (each strand rigid with the scalp, from its rest position), Shrinkwrap (out of the skin),
+  strands, female / male, where the photos show hair; in the parted style the scalp is cut at the parting so strands
+  never mix the two combing directions), Clump (towards the guides, then into small locks about 3 mm apart), a small sway per strand
+  (so strands cross rather than run parallel; clumps, sway, frizz and waves scaled down on strands shorter than
+  40 cm), Frizz, Hair Curves Noise, a surface deform (each strand rigid with the scalp, from its rest position), Shrinkwrap (out of the skin),
   Trim (the length), Set Hair Curve Profile (0.08 mm across at the root, tapering to a tenth at the tip). Count, thickness, taper and
   clumping are the strands' geometry, so they carry over to a UE5 groom; the material and render settings do not.
 - Follows the body: the groom's surface `Hair_Scalp` and its collider `Hair_Collider` carry the body's shape keys
   (driven by the body's) and skin weights, so the hair follows the parameters, the expressions and the pose. In
   `base_shared`, `Body_Sex` blends the male hair into the female hair (at 1 exactly `female_base`'s).
 - Material `Hair_Strands`: Principled Hair BSDF (Huang model), colour by melanin.
-- Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairLength` (cm, 0-60; 0 = the buzz
-  cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
+- Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairStyle` (a menu, above), `HairLength` (cm,
+  0-60, trims the style; 0 = the buzz cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
   0.1 is as fast as the old groom), `HairClump`, `HairFrizz`, `HairWave`,
   `HairMelanin`, `HairRedness`.
-- `GROOM_REUSE=1` reuses the last simulated guides (`work/groom_guides_<sex>.npy`) to rebuild only the groom.
+- `GROOM_REUSE=1` reuses the last simulated guides (`work/groom_guides_<sex>[_<style>].npy`) to rebuild only the groom.
 
 Ears: part of the head mesh (same surface, `Head` material, UVs and weights). The front of each ear (inside the helix
 rim, and out to the head at the front, above the lobe) is subdivided twice, flat (1,240 new vertices), and given relief
