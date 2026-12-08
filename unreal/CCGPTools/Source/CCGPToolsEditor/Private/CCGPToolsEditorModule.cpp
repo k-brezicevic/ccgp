@@ -1,4 +1,5 @@
 #include "BlueprintEditor.h"
+#include "CCGPScreenshot.h"
 #include "BlueprintEditorModule.h"
 #include "BlueprintEditorTabs.h"
 #include "Containers/Ticker.h"
@@ -465,6 +466,7 @@ public:
 	virtual void ShutdownModule() override
 	{
 		FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
+		CCGPScreenshot::Unregister();
 		if (FBlueprintEditorModule* Kismet = FModuleManager::GetModulePtr<FBlueprintEditorModule>("Kismet"))
 		{
 			Kismet->OnRegisterTabsForEditor().Remove(RegisterTabsHandle);
@@ -486,6 +488,8 @@ private:
 		{
 			return;
 		}
+		CCGPScreenshot::Register();
+
 		FBlueprintEditorModule& Kismet = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
 		RegisterTabsHandle = Kismet.OnRegisterTabsForEditor().AddLambda(
 			[](FWorkflowAllowedTabSet& TabFactories, FName ModeName, TSharedPtr<FBlueprintEditor> Editor)

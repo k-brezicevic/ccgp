@@ -16,7 +16,9 @@
 - `CCGPToolsEditor`: the **CCGP** tab of the Blueprint editor (in a blueprint with variables in the `CCGP` / `CCGP|...`
   categories, such as `BP_ThirdPersonCharacter`, those class defaults get their own tab next to Details and Details
   no longer shows them; the tab opens by itself, also from Window), the **CCGP** tab of the level editor (the same for
-  the selected CCGP characters in the level, next to the level Details), the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash, hair and mouth textures and materials, expression
+  the selected CCGP characters in the level, next to the level Details), **CCGP Screenshot** (Ctrl+Shift+F12 in any
+  editor window, Tools > CCGP Screenshot, or the console command `CCGP.Screenshot [all]`: saves the active editor
+  window, viewports included, as `<project>/Saved/CCGPScreenshots/CCGP_<date>_<time>.png`), the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash, hair and mouth textures and materials, expression
   wrinkle maps driven by Material curves, post-process anim blueprint, face test animation, hair grooms) and `CCGPCharacter` (character blueprint) commandlets (see the main README).
 
 Install into a C++ project by linking (or copying) this folder to `<project>/Plugins/CCGPTools`, then build the
