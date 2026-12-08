@@ -138,7 +138,8 @@ void RemoveOldCalls(UEdGraph* Graph, const TArray<UFunction*>& Functions)
 }
 
 /** Mesh -> Function(Pin = Default, Value = Var), spliced into the exec chain after Then; Then becomes its then pin.
- *  MeshPin / ValuePin: the pins Mesh and Var go to (a member function's target by default); Pin may be null. */
+ *  MeshPin / ValuePin: the pins Mesh and Var go to (a member function's target by default); Pin may be null; Var
+ *  None: no variable. */
 bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const TCHAR* Pin, const FString& Default,
 	FName Var, int32 X, int32 Y, FName MeshPin = UEdGraphSchema_K2::PN_Self, FName ValuePin = TEXT("Value"))
 {
@@ -154,12 +155,16 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 	GetMesh->NodePosX = X;
 	GetMesh->NodePosY = Y + 120;
 	MeshCreator.Finalize();
-	FGraphNodeCreator<UK2Node_VariableGet> VarCreator(*Graph);
-	UK2Node_VariableGet* GetVar = VarCreator.CreateNode();
-	GetVar->VariableReference.SetSelfMember(Var);
-	GetVar->NodePosX = X;
-	GetVar->NodePosY = Y + 220;
-	VarCreator.Finalize();
+	UK2Node_VariableGet* GetVar = nullptr;
+	if (!Var.IsNone())
+	{
+		FGraphNodeCreator<UK2Node_VariableGet> VarCreator(*Graph);
+		GetVar = VarCreator.CreateNode();
+		GetVar->VariableReference.SetSelfMember(Var);
+		GetVar->NodePosX = X;
+		GetVar->NodePosY = Y + 220;
+		VarCreator.Finalize();
+	}
 
 	const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
 	TArray<UEdGraphPin*> After = Then ? Then->LinkedTo : TArray<UEdGraphPin*>();
@@ -173,7 +178,10 @@ bool InsertCall(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* Function, const 
 		bOk &= Link(Schema, Call->GetThenPin(), T);
 	}
 	bOk &= Link(Schema, GetMesh->FindPin(TEXT("Mesh")), Call->FindPin(MeshPin));
-	bOk &= Link(Schema, GetVar->FindPin(Var), Call->FindPin(ValuePin));
+	if (GetVar)
+	{
+		bOk &= Link(Schema, GetVar->FindPin(Var), Call->FindPin(ValuePin));
+	}
 	if (!Pin)
 	{
 		// no default to set
@@ -232,13 +240,20 @@ bool InsertSetHair(UEdGraph* Graph, UEdGraphPin*& Then, UFunction* SetHair, int3
 	return bOk;
 }
 
-/** after Start: Mesh -> Set Morph Target(<morph>, <var>) for each morph variable -> CCGP Set Expressions(Expressions)
- *  -> Set Custom Primitive Data Float(i, <var i>) for each material variable */
-bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData, UFunction* SetExpr, UFunction* SetHair)
+/** after Start: [Mesh -> Set Update Animation In Editor(true)] -> Mesh -> Set Morph Target(<morph>, <var>) for each
+ *  morph variable -> CCGP Set Expressions(Expressions) -> Set Custom Primitive Data Float(i, <var i>) for each material
+ *  variable */
+bool AddCalls(UEdGraph* Graph, UEdGraphNode* Start, UFunction* SetMorph, UFunction* SetData, UFunction* SetExpr, UFunction* SetHair,
+	UFunction* SetAnimInEditor = nullptr)
 {
 	UEdGraphPin* Then = Start->FindPin(UEdGraphSchema_K2::PN_Then);
 	int32 X = Start->NodePosX - 300;
 	bool bOk = true;
+	if (SetAnimInEditor)
+	{
+		X += 600;
+		bOk &= InsertCall(Graph, Then, SetAnimInEditor, TEXT("NewUpdateState"), TEXT("true"), NAME_None, X, Start->NodePosY);
+	}
 	for (const FVarSpec& V : Vars)
 	{
 		if (V.Morph)
@@ -458,6 +473,10 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	UFunction* SetData = UPrimitiveComponent::StaticClass()->FindFunctionByName(TEXT("SetCustomPrimitiveDataFloat"));
 	UFunction* SetExpr = UCCGPFunctionLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UCCGPFunctionLibrary, SetExpressions));
 	UFunction* SetHair = UCCGPFunctionLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UCCGPFunctionLibrary, SetHair));
+	// Construction Script only: Mesh -> Set Update Animation In Editor(true) first. The morph targets set there (and
+	// the Body Joints anim node) only show once the mesh's animation updates, which a character placed in a level does
+	// not do in the editor (it stayed male); the Blueprint editor's preview and Play do. Development only.
+	UFunction* SetAnimInEditor = USkeletalMeshComponent::StaticClass()->FindFunctionByName(TEXT("SetUpdateAnimationInEditor"));
 	UEdGraph* Construction = FBlueprintEditorUtils::FindUserConstructionScript(BP);
 	UEdGraph* EventGraph = FBlueprintEditorUtils::FindEventGraph(BP);
 	if (!Construction || !EventGraph)
@@ -475,9 +494,9 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	}
 	for (UEdGraph* G : BP->UbergraphPages)
 	{
-		RemoveOldCalls(G, {SetMorph, SetData, SetExpr, SetHair});
+		RemoveOldCalls(G, {SetMorph, SetData, SetExpr, SetHair, SetAnimInEditor});
 	}
-	RemoveOldCalls(Construction, {SetMorph, SetData, SetExpr, SetHair});
+	RemoveOldCalls(Construction, {SetMorph, SetData, SetExpr, SetHair, SetAnimInEditor});
 	UK2Node_Event* BeginPlay = FBlueprintEditorUtils::FindOverrideForFunction(BP, AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 	if (!BeginPlay)
 	{
@@ -491,7 +510,8 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	}
 	BeginPlay->SetEnabledState(ENodeEnabledState::Enabled, false);
 	// CCGP Set Hair: also on BeginPlay (the deformer's BodySex is reset when the groom's resources are made again)
-	if (!AddCalls(Construction, Entry, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr)
+	if (!SetAnimInEditor
+		|| !AddCalls(Construction, Entry, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr, SetAnimInEditor)
 		|| !AddCalls(BeginPlay->GetGraph(), BeginPlay, SetMorph, SetData, SetExpr, HairSet ? SetHair : nullptr))
 	{
 		return 1;
@@ -516,7 +536,7 @@ int32 UCCGPCharacterCommandlet::Main(const FString& Params)
 	{
 		Parts.Add(FString::Printf(TEXT("%s = %.2f"), *V.Name.ToString(), V.Default));
 	}
-	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin)%s; %s %s"),
+	UE_LOG(LogCCGPCharacter, Display, TEXT("%s: Construction Script (Set Update Animation In Editor) + BeginPlay: Set Morph Target (Body_Sex, Body_Height, Body_Heavy, Body_Thin, Body_Muscle), CCGP Set Expressions (Expressions), Custom Primitive Data 0-2 (BodySex, Melanin, Haemoglobin)%s; %s %s"),
 		*Path, HairSet ? TEXT(", CCGP Set Hair (Hair: HairStyle, HairColor, ...)") : TEXT(""), *FString::Join(Parts, TEXT(", ")), bSaved ? TEXT("saved") : TEXT("SAVE FAILED"));
 	return bSaved ? 0 : 1;
 }

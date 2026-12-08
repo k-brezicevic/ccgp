@@ -384,7 +384,9 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
   empty by default: e.g. `mouthSmileLeft` 1 and `browInnerUp` 0.5 for a posed face, wrinkles included, in the editor).
 - In the Construction Script (editor preview) and on BeginPlay (game): Mesh -> Set Morph Target (`Body_Sex` from
   `BodySex`, `Body_Height` from `BodyHeight`, and so on) -> CCGP Set Expressions (`Expressions`) -> Set Custom Primitive Data Float (0 `BodySex`,
-  1 `Melanin`, 2 `Haemoglobin`).
+  1 `Melanin`, 2 `Haemoglobin`). The Construction Script first turns on the Mesh's Update Animation In Editor: the
+  morph targets (and the joints) only show once the mesh's animation updates, which characters placed in a level
+  otherwise don't do in the editor (development only; no effect in a packaged game).
 - With the grooms imported (`DA_CCGP_Hair`, below; `-NoHair`: skipped): a `Hair` groom component (`CCGPGroomComponent`:
   it keeps `HairLength` and applies it again when UE resets it) attached to Mesh,
   variables (category CCGP|Hair) `HairStyle` and `HairColor` (menus, as in Blender), `HairLength` (cm, 0–60, 60: as
