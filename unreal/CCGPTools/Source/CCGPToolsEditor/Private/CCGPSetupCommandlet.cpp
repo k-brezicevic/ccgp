@@ -1937,7 +1937,8 @@ UOptimusDeformer* BuildHairDeformer(bool bSex, TArray<UPackage*>& Packages)
 }
 
 /** the grooms: output/grooms/<Mesh>_<style>.abc -> GA_CCGP_<Mesh>_<style> with M_CCGP_HairStrands, bound to the mesh
- *  (GB_CCGP_<Mesh>_<style>); Out: per mesh the grooms and bindings in the styles' order */
+ *  (GB_CCGP_<Mesh>_<style>), and for a mesh with Body Sex offsets <Mesh>_<style>_female.abc -> GA_CCGP_<Mesh>_<style>_Female
+ *  (GB_..._Female); Out: per mesh the grooms and bindings in the styles' order (DA_CCGP_Hair: the female ones too) */
 bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes, const FVector& Rotation, const FVector& Scale,
 	TArray<UPackage*>& Packages, TMap<FString, TArray<UGroomAsset*>>& OutGrooms, TMap<FString, TArray<UGroomBindingAsset*>>& OutBindings)
 {
@@ -1974,6 +1975,8 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 	Packages.Add(Mat->GetPackage());
 	TMap<FString, int32> SexStyles;
 	TMap<bool, UOptimusDeformer*> Deformers;
+	TMap<FString, TArray<UGroomAsset*>> FemaleGrooms;
+	TMap<FString, TArray<UGroomBindingAsset*>> FemaleBindings;
 	for (const FString& MeshKey : HC.Meshes)
 	{
 		USkeletalMesh* Mesh = Meshes.FindRef(MeshKey);
@@ -1981,16 +1984,12 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 		{
 			continue;
 		}
-		for (const FString& Style : HC.Styles)
+		// a groom (GA_CCGP_<Name>) from File with the hair material, its attributes (SexFile: its Body Sex offsets, or
+		// none), bound to the mesh (GB_CCGP_<Name>); false on error
+		auto Groom = [&](const FString& File, const FString& Suffix, const FString& SexFile, UGroomAsset*& G, UGroomBindingAsset*& B)
 		{
-			const FString File = Dir / FString::Printf(TEXT("%s_%s.abc"), *MeshKey, *Style);
-			if (!FPaths::FileExists(File))
-			{
-				UE_LOG(LogCCGP, Error, TEXT("missing %s (run scripts/export_grooms.py)"), *File);
-				return false;
-			}
-			const FString Name = FString::Printf(TEXT("GA_CCGP_%s_%s"), *MeshKey, *Style);
-			UGroomAsset* G = ImportGroom(File, Name, Rotation, Scale);
+			const FString Name = TEXT("GA_CCGP_") + Suffix;
+			G = ImportGroom(File, Name, Rotation, Scale);
 			if (!G)
 			{
 				return false;
@@ -2019,16 +2018,13 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 			G->PostEditChange();
 			FAssetCompilingManager::Get().FinishAllCompilation();
 			CheckGroom(G, Mesh);
-			// the deformer's attributes: the strands' lengths (Hair Length), the Body Sex offsets (Base: <Mesh>_<style>_sex.bin)
-			const FString SexFile = Dir / FString::Printf(TEXT("%s_%s_sex.bin"), *MeshKey, *Style);
-			const bool bSex = FPaths::FileExists(SexFile);
-			if (!ApplyHairAttributes(G, bSex ? SexFile : FString(), Rotation, Scale, HC.LenCutRand))
+			// the deformer's attributes: the strands' lengths (Hair Length), the Body Sex offsets
+			if (!ApplyHairAttributes(G, SexFile, Rotation, Scale, HC.LenCutRand))
 			{
 				return false;
 			}
-			SexStyles.FindOrAdd(MeshKey) += bSex ? 1 : 0;
-			const FString BName = FString::Printf(TEXT("GB_CCGP_%s_%s"), *MeshKey, *Style);
-			UGroomBindingAsset* B = LoadObject<UGroomBindingAsset>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *BName, *BName), nullptr, LOAD_NoWarn | LOAD_Quiet);
+			const FString BName = TEXT("GB_CCGP_") + Suffix;
+			B = LoadObject<UGroomBindingAsset>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), HairPath, *BName, *BName), nullptr, LOAD_NoWarn | LOAD_Quiet);
 			if (!B)
 			{
 				B = FHairStrandsCore::CreateGroomBindingAsset(EGroomBindingMeshType::SkeletalMesh, FString(HairPath) / BName, nullptr, G, nullptr, Mesh, 100, 0);
@@ -2050,8 +2046,45 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 				return false;
 			}
 			Packages.Append({G->GetPackage(), B->GetPackage()});
+			return true;
+		};
+		for (const FString& Style : HC.Styles)
+		{
+			const FString File = Dir / FString::Printf(TEXT("%s_%s.abc"), *MeshKey, *Style);
+			if (!FPaths::FileExists(File))
+			{
+				UE_LOG(LogCCGP, Error, TEXT("missing %s (run scripts/export_grooms.py)"), *File);
+				return false;
+			}
+			// Base: <Mesh>_<style>_sex.bin, the Body Sex offsets
+			const FString SexFile = Dir / FString::Printf(TEXT("%s_%s_sex.bin"), *MeshKey, *Style);
+			const bool bSex = FPaths::FileExists(SexFile);
+			UGroomAsset* G = nullptr;
+			UGroomBindingAsset* B = nullptr;
+			if (!Groom(File, FString::Printf(TEXT("%s_%s"), *MeshKey, *Style), bSex ? SexFile : FString(), G, B))
+			{
+				return false;
+			}
+			SexStyles.FindOrAdd(MeshKey) += bSex ? 1 : 0;
 			OutGrooms.FindOrAdd(MeshKey).Add(G);
 			OutBindings.FindOrAdd(MeshKey).Add(B);
+			// with the Body Sex offsets: <Mesh>_<style>_female.abc, the female hair in the male rest shape (CCGP Set
+			// Hair from Body Sex 0.5, without the deformer)
+			if (bSex)
+			{
+				const FString FemaleFile = Dir / FString::Printf(TEXT("%s_%s_female.abc"), *MeshKey, *Style);
+				if (!FPaths::FileExists(FemaleFile))
+				{
+					UE_LOG(LogCCGP, Error, TEXT("missing %s (run scripts/export_grooms.py)"), *FemaleFile);
+					return false;
+				}
+				if (!Groom(FemaleFile, FString::Printf(TEXT("%s_%s_Female"), *MeshKey, *Style), FString(), G, B))
+				{
+					return false;
+				}
+				FemaleGrooms.FindOrAdd(MeshKey).Add(G);
+				FemaleBindings.FindOrAdd(MeshKey).Add(B);
+			}
 		}
 	}
 	// DA_CCGP_Hair: per mesh its grooms and bindings (CCGP Set Hair; the character blueprint, CCGPCharacter)
@@ -2072,6 +2105,11 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 			E.Mesh = Meshes.FindRef(MeshKey);
 			E.Grooms = TArray<TObjectPtr<UGroomAsset>>(OutGrooms[MeshKey]);
 			E.Bindings = TArray<TObjectPtr<UGroomBindingAsset>>(OutBindings[MeshKey]);
+			if (FemaleGrooms.Contains(MeshKey))
+			{
+				E.FemaleGrooms = TArray<TObjectPtr<UGroomAsset>>(FemaleGrooms[MeshKey]);
+				E.FemaleBindings = TArray<TObjectPtr<UGroomBindingAsset>>(FemaleBindings[MeshKey]);
+			}
 			// the deformer (-HairDeformer only, experimental: in UE 5.8's editor it does not run until the groom's
 			// resources are rebuilt, then it places the strands off the head): Body Sex and Hair Length when every
 			// style has its Body Sex offsets, else Hair Length. Without it CCGP Set Hair cuts the hair with the groom

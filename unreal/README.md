@@ -10,8 +10,8 @@
   `UCCGPFunctionLibrary`: **CCGP Set Expression** / **CCGP Set Expressions** (set an expression morph target and the
   same-named Head material parameter that weights the wrinkle maps), **CCGP Head Material** and **CCGP Set Hair**
   (a groom component's style, colours and Body Sex: `UCCGPHairSet` / `DA_CCGP_Hair`, the `ECCGPHairStyle`,
-  `ECCGPHairColor` and `ECCGPLockColor` menus, `HairLength` through the groom's Hair Length Scale, and `BodySex`
-  for the experimental hair deformer), and `UCCGPGroomComponent` (a groom component that keeps `HairLength` and
+  `ECCGPHairColor` and `ECCGPLockColor` menus, `HairLength` through the groom's Hair Length Scale, and `BodySex`:
+  the style's female groom from 0.5, or the experimental hair deformer's blend), and `UCCGPGroomComponent` (a groom component that keeps `HairLength` and
   `BodySex` and applies them again when UE resets them: a new groom asset, a new deformer instance).
 - `CCGPToolsEditor`: the **CCGP** tab of the Blueprint editor (in a blueprint with variables in the `CCGP` / `CCGP|...`
   categories, such as `BP_ThirdPersonCharacter`, those class defaults get their own tab next to Details and Details

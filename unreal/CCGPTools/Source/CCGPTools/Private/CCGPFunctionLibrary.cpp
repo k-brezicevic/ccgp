@@ -70,13 +70,17 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 	const USkeletalMesh* Mesh = Parent ? Parent->GetSkeletalMeshAsset() : nullptr;
 	const FCCGPHairMesh* Entry = HairSet ? HairSet->Meshes.FindByPredicate([Mesh](const FCCGPHairMesh& E) { return E.Mesh == Mesh; }) : nullptr;
 	const int32 Style = int32(HairStyle);
-	if (Entry && Entry->Grooms.IsValidIndex(Style) && Entry->Bindings.IsValidIndex(Style)
-		&& (Hair->GroomAsset != Entry->Grooms[Style] || Hair->BindingAsset != Entry->Bindings[Style]))
+	UMeshDeformer* Deformer = Entry ? Entry->Deformer.Get() : nullptr;
+	// the female hair from Body Sex 0.5 (without the deformer, which blends them)
+	const bool bFemale = Entry && !Deformer && BodySex >= 0.5f && Entry->FemaleGrooms.IsValidIndex(Style) && Entry->FemaleGrooms[Style]
+		&& Entry->FemaleBindings.IsValidIndex(Style) && Entry->FemaleBindings[Style];
+	UGroomAsset* Groom = !Entry ? nullptr : bFemale ? Entry->FemaleGrooms[Style].Get() : Entry->Grooms.IsValidIndex(Style) ? Entry->Grooms[Style].Get() : nullptr;
+	UGroomBindingAsset* Binding = !Entry ? nullptr : bFemale ? Entry->FemaleBindings[Style].Get() : Entry->Bindings.IsValidIndex(Style) ? Entry->Bindings[Style].Get() : nullptr;
+	if (Groom && Binding && (Hair->GroomAsset != Groom || Hair->BindingAsset != Binding))
 	{
-		Hair->SetGroomAsset(Entry->Grooms[Style], Entry->Bindings[Style]);
+		Hair->SetGroomAsset(Groom, Binding);
 	}
 	// the mesh's deformer if any (CCGPSetup -HairDeformer; after the groom: setting it makes a new deformer instance)
-	UMeshDeformer* Deformer = Entry ? Entry->Deformer.Get() : nullptr;
 	if (Deformer && Hair->MeshDeformer != Deformer)
 	{
 		Hair->SetMeshDeformer(Deformer);

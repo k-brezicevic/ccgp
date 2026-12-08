@@ -395,8 +395,9 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
   Construction Script and on BeginPlay, CCGP Set Hair (Hair, ..., `BodySex`) sets the groom and its binding for the
   style and the mesh, the colour parameters on a dynamic instance of the hair material and `HairLength`: the groom
   component's Hair Length Scale, `HairLength` / 60 (UE cuts each strand to that fraction of its own length, where
-  Blender's Trim cuts the strands longer than `HairLength`). With a hair deformer (`CCGPSetup -HairDeformer`) it also
-  passes `BodySex` to it.
+  Blender's Trim cuts the strands longer than `HairLength`). From `BodySex` 0.5 it sets the style's female groom
+  (`SKM_CCGP_Base`: the female hair, below); with a hair deformer (`CCGPSetup -HairDeformer`) it keeps the male groom
+  and passes `BodySex` to the deformer instead.
 - In the Blueprint editor the CCGP variables have their own **CCGP** tab next to Details (CCGPToolsEditor), not in
   Details / Class Defaults; in the level editor too, for the selected characters, next to the level Details.
 
@@ -415,20 +416,25 @@ female strand rooted nearest to it (99.5% within 2.5 mm; the female strand turne
 scalp to his); the few male strands with no female one fade out as `Body_Sex` rises, and the female strands with no
 male one (about 3,000) are added to the file and fade in (each strand at its own random value, as the strand density
 blends in Blender). Every strand has the same number of points (the style's longest at a point per cm, at most 64).
-Long hair moves most (its tips 9 cm, median; crew cut 0.5 cm). Blender's Alembic export writes positions and widths
+Long hair moves most (its tips 9 cm, median; crew cut 0.5 cm). `Base_<style>_female.abc`: every female strand turned
+into his rest space the same way. UE's binding turns each strand with its root triangle as the `Body_Sex` morph tilts
+it, which gives this file back her hair; the male hair turned that way would stick out (on the nape and by the ears the
+morph tilts the skin by up to tens of degrees: long hair, 2,000 strands swing out by over 10 cm, a few by 40 cm). Blender's Alembic export writes positions and widths
 only, so `output/grooms/hair_colors.json` carries the colour presets and the material's constants. `CCGPSetup` then (when
 `output/grooms` exists; `-NoGrooms`: skipped):
-- imports each file -> `/Game/CCGP/Hair/GA_CCGP_<Base|Female>_<style>` (Alembic Y up, metres: rotation (90, 0, 0),
+- imports each file -> `/Game/CCGP/Hair/GA_CCGP_<Base|Female>_<style>` (`Base_<style>_female.abc` ->
+  `GA_CCGP_Base_<style>_Female`; Alembic Y up, metres: rotation (90, 0, 0),
   scale (100, -100, 100); `-GroomConversion=rx,ry,rz,sx,sy,sz` overrides) and logs how far the roots are from the
   mesh (median about 0.3 cm, at most 0.7 cm: the strands start just above the hair shell);
-- binds each to its mesh -> `GB_CCGP_<Base|Female>_<style>` (`SKM_CCGP_Base` / `SKM_CCGP_Female`), so the roots
-  follow the skinning and the morph targets;
+- binds each to its mesh -> `GB_CCGP_<Base|Female>_<style>[_Female]` (`SKM_CCGP_Base` / `SKM_CCGP_Female`), so the
+  roots follow the skinning and the morph targets;
 - builds `M_CCGP_HairStrands` (Hair shading model): the Blender material's colours, from the scalar parameters
   `HairColor` (0 Custom, 1.. the presets), `Melanin`, `Redness`, `LockColor`, `Locks`, `Tips`, `LockScale` (locks:
   patches of the root UV, which approximate Blender's 6 mm patches) and `Roughness`;
 - stores on every groom its strands' lengths and Blender's random trim factor (`CurveLengths`) and on the `Base`
   grooms the Body Sex offsets (`SexOffset`, checked against the imported points);
-- writes `DA_CCGP_Hair` (per mesh, the grooms and bindings in the styles' order) for CCGP Set Hair.
+- writes `DA_CCGP_Hair` (per mesh, the grooms and bindings in the styles' order; `SKM_CCGP_Base` also the female
+  ones) for CCGP Set Hair.
 
 Experimental, `-HairDeformer`: it also enables deformation on the grooms and builds two Deformer Graphs from UE's
 strands binding (`DG_StrandsBinding`: each strand turned with its root triangle), `DG_CCGP_HairSex` (each point +
@@ -438,7 +444,7 @@ UE 5.8's editor they do not work yet: the graph does not run until the groom's r
 strands are drawn about 90 cm above the head.
 
 The plugin enables UE's `HairStrands`, `AlembicHairImporter` and `DeformerGraph` plugins. `SKM_CCGP_Base` has the male
-hair (`base_shared` at `Body_Sex` 0) whatever its `BodySex`; `SKM_CCGP_Female` has the female hair. Limits: the grooms
+hair below `BodySex` 0.5 and the female hair from 0.5 (no blend in between); `SKM_CCGP_Female` has the female hair. Limits: the grooms
 are fixed shapes (the Blender parameters Clump, Frizz and Wave are baked at their defaults; Length is cut at run
 time, the shape kept); `HairLength` scales every strand (Blender cuts only the long ones). Light colours look a
 little different in UE than in Cycles (different hair shading).

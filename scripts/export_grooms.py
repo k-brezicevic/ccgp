@@ -9,7 +9,9 @@ SKM_CCGP_Female). Every strand (the render amount, not the viewport's), in the r
 Base's strands all have the same point count (export_base).
 Base follows Body Sex as in Blender (export_base): its file has the male hair (Body Sex 0) and
 output/grooms/Base_<style>_sex.bin, per point the offset to the female hair (Body Sex 1), for UE's deformer (CCGPSetup,
-DG_CCGP_HairSex: point + BodySex x offset in rest space, then turned with the root's triangle).
+DG_CCGP_HairSex: point + BodySex x offset in rest space, then turned with the root's triangle), and
+output/grooms/Base_<style>_female.abc, the female hair in his rest space, for UE without the deformer (CCGP Set Hair
+takes it from Body Sex 0.5: UE's binding turns it into her hair with the Body_Sex morph).
 Blender's Alembic writes the positions and one width per strand (the root's: UE's TipScale tapers it, tip_scale
 below) and no other attributes, so the colour is UE's material's (CCGPSetup, M_CCGP_HairStrands), not the file's:
 output/grooms/hair_colors.json has its presets and constants (the Blender material's).
@@ -188,6 +190,25 @@ def kd(points):
     return t
 
 
+def write_abc(path, P, R):
+    """curves of P (C, n, 3) and radii R (C, n), in this order, as an Alembic file"""
+    cv = bpy.data.hair_curves.new("CCGP_Export")
+    cv.add_curves([P.shape[1]] * len(P))
+    cv.set_types(type="POLY")                                 # resampled points: straight segments, as UE draws them
+    cv.attributes["position"].data.foreach_set("vector", np.ascontiguousarray(P, np.float32).reshape(-1))
+    ra = cv.attributes.get("radius") or cv.attributes.new("radius", "FLOAT", "POINT")
+    ra.data.foreach_set("value", np.ascontiguousarray(R, np.float32).reshape(-1))
+    ob = bpy.data.objects.new(cv.name, cv)
+    bpy.context.scene.collection.objects.link(ob)
+    for o in bpy.context.scene.objects:
+        o.select_set(o == ob)
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.wm.alembic_export(filepath=path, selected=True, flatten=True, start=1, end=1, uvs=False,
+                              normals=False, evaluation_mode="RENDER", export_hair=False, export_particles=False)
+    bpy.data.objects.remove(ob)
+    bpy.data.hair_curves.remove(cv)
+
+
 def export_base(mesh, blend, body_name):
     """Base (base_shared): per style the male hair (Body Sex 0) with, per point, its offset to the female hair (Body
     Sex 1) in his rest space: <mesh>_<style>.abc + <mesh>_<style>_sex.bin. The strands of the two differ (the
@@ -195,7 +216,8 @@ def export_base(mesh, blend, body_name):
     rooted nearest to it (within PAIR_DIST; the female strand turned from its root triangle on her scalp to the same
     triangle on his); male strands with none fade out with Body Sex (each below its own random value), female
     strands with no male one fade in (added to the file, hidden at Body Sex 0). Every strand resampled to the same
-    point count (the style's longest strands at a point per cm)."""
+    point count (the style's longest strands at a point per cm). Also <mesh>_<style>_female.abc: every female strand
+    turned into his rest space (as above), for UE without the deformer."""
     bpy.ops.wm.open_mainfile(filepath=os.path.join(C.OUTPUT, blend + ".blend"))
     hair = bpy.data.objects[G.HAIR]
     body = bpy.data.objects[body_name]
@@ -250,22 +272,13 @@ def export_base(mesh, blend, body_name):
         R = np.concatenate([RM, RF[extra]])
         O = np.concatenate([off, np.zeros((extra.sum(), n, 3), np.float32)])
         W = np.concatenate([w, we])
-        # the file's curves, in this order
-        cv = bpy.data.hair_curves.new("CCGP_Export_%s" % st["key"])
-        cv.add_curves([n] * len(P))
-        cv.set_types(type="POLY")                             # resampled points: straight segments, as UE draws them
-        cv.attributes["position"].data.foreach_set("vector", P.reshape(-1))
-        ra = cv.attributes.get("radius") or cv.attributes.new("radius", "FLOAT", "POINT")
-        ra.data.foreach_set("value", R.reshape(-1))
-        ob = bpy.data.objects.new(cv.name, cv)
-        bpy.context.scene.collection.objects.link(ob)
-        for o in bpy.context.scene.objects:
-            o.select_set(o == ob)
-        bpy.context.view_layer.objects.active = ob
         path = os.path.join(OUT, "%s_%s.abc" % (mesh, st["key"]))
-        bpy.ops.wm.alembic_export(filepath=path, selected=True, flatten=True, start=1, end=1, uvs=False,
-                                  normals=False, evaluation_mode="RENDER", export_hair=False, export_particles=False)
-        bpy.data.objects.remove(ob)
+        write_abc(path, P, R)
+        # <mesh>_<style>_female.abc: every female strand in his rest space (Fin), for UE without the deformer (CCGP
+        # Set Hair takes it from Body Sex 0.5): UE turns each strand with its root triangle, from his rest shape to
+        # the Body_Sex morph's, which gives the female hair back. The male hair turned that way would not be hers: on
+        # the nape and by the ears the morph tilts the skin by up to tens of degrees, and the long strands swing out
+        write_abc(os.path.join(OUT, "%s_%s_female.abc" % (mesh, st["key"])), Fin, RF)
         # <mesh>_<style>_sex.bin: SEX_MAGIC, curves, points per curve (uint32), 3 check points (the roots of the
         # first, the middle and the last curve; Alembic space, m), then per point the offset (Alembic space, m) and
         # w (per curve: 0 always shown, < 0 shown while Body Sex < -w, > 0 shown while Body Sex > w); float32

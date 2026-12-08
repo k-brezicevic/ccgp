@@ -80,6 +80,16 @@ struct FCCGPHairMesh
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
 	TArray<TObjectPtr<UGroomBindingAsset>> Bindings;
 
+	/** On a mesh with Body_Sex (SKM_CCGP_Base), per style the female hair in the male rest shape, and its bindings:
+	 *  CCGP Set Hair takes them from Body Sex 0.5 when there is no deformer. The binding turns each strand with its
+	 *  root's triangle as the Body_Sex morph tilts it, which gives the female hair back; the male hair turned that way
+	 *  would stick out (on the nape and by the ears the morph tilts the skin by up to tens of degrees) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<TObjectPtr<UGroomAsset>> FemaleGrooms;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<TObjectPtr<UGroomBindingAsset>> FemaleBindings;
+
 	/** The grooms' deformer, only with CCGPSetup -HairDeformer (experimental: it does not work in UE 5.8's editor yet):
 	 *  on a mesh with Body_Sex the Body Sex blend (DG_CCGP_HairSex: the male hair blends into the female hair, as in
 	 *  Blender; else DG_CCGP_HairTrim); the grooms carry its attributes. None: the grooms only follow the mesh */
@@ -128,8 +138,9 @@ public:
 	 *  is attached to (from HairSet; unchanged if already set) and its material's colour parameters (a dynamic
 	 *  material instance is made if needed): HairColor, or with Custom HairMelanin / HairRedness (0-1), locks of
 	 *  HairLockColor on HairLocks (0-1) of the hair, HairTips (0-1) lighter tips; HairLength (cm, 0-60) cuts each strand
-	 *  to HairLength / 60 of its length (the groom's Hair Length Scale; 60: as imported). With a hair deformer
-	 *  (CCGPSetup -HairDeformer) the hair follows BodySex (0 male - 1 female hair) */
+	 *  to HairLength / 60 of its length (the groom's Hair Length Scale; 60: as imported). BodySex: from 0.5 the female
+	 *  hair (the style's female groom, if HairSet has one for the mesh); with a hair deformer (CCGPSetup -HairDeformer)
+	 *  the hair blends instead (0 male - 1 female hair) */
 	UFUNCTION(BlueprintCallable, Category = "CCGP", meta = (DisplayName = "CCGP Set Hair"))
 	static void SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet, ECCGPHairStyle HairStyle, float HairLength, ECCGPHairColor HairColor,
 		float HairMelanin, float HairRedness, ECCGPLockColor HairLockColor, float HairLocks, float HairTips, float BodySex);
