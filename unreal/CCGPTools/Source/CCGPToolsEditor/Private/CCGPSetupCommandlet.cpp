@@ -1561,6 +1561,256 @@ float CheckGroom(UGroomAsset* G, USkeletalMesh* Mesh)
 	return Median;
 }
 
+/** a mesh's triangles in a uniform grid (each in every cell its bounds touch), for the nearest triangle to a point */
+struct FTriangleGrid
+{
+	const TArray<FVector3f>* P = nullptr;
+	const TArray<uint32>* Idx = nullptr;
+	float Cell = 2.f;
+	TMap<FIntVector, TArray<int32>> Cells;
+
+	FIntVector Key(const FVector3f& V) const
+	{
+		return FIntVector(FMath::FloorToInt(V.X / Cell), FMath::FloorToInt(V.Y / Cell), FMath::FloorToInt(V.Z / Cell));
+	}
+
+	/** the triangles with a vertex within Region */
+	void Build(const TArray<FVector3f>& InP, const TArray<uint32>& InIdx, const FBox3f& Region)
+	{
+		P = &InP;
+		Idx = &InIdx;
+		for (int32 t = 0; t < InIdx.Num() / 3; ++t)
+		{
+			FBox3f B(ForceInit);
+			for (int32 k = 0; k < 3; ++k)
+			{
+				B += InP[InIdx[3 * t + k]];
+			}
+			if (!B.Intersect(Region))
+			{
+				continue;
+			}
+			const FIntVector A = Key(B.Min), C = Key(B.Max);
+			for (int32 x = A.X; x <= C.X; ++x)
+			{
+				for (int32 y = A.Y; y <= C.Y; ++y)
+				{
+					for (int32 z = A.Z; z <= C.Z; ++z)
+					{
+						Cells.FindOrAdd(FIntVector(x, y, z)).Add(t);
+					}
+				}
+			}
+		}
+	}
+
+	/** the nearest triangle (INDEX_NONE if none within 8 cells), its closest point */
+	int32 Nearest(const FVector3f& Q, FVector3f& OutClosest) const
+	{
+		const FIntVector K = Key(Q);
+		int32 Best = INDEX_NONE;
+		float BestD = MAX_flt;
+		for (int32 r = 0; r <= 8; ++r)
+		{
+			// a shell of cells at Chebyshev distance r; done once nothing nearer can be in the next shells
+			if (Best != INDEX_NONE && BestD < FMath::Square((r - 1) * Cell))
+			{
+				break;
+			}
+			for (int32 x = -r; x <= r; ++x)
+			{
+				for (int32 y = -r; y <= r; ++y)
+				{
+					for (int32 z = -r; z <= r; ++z)
+					{
+						if (FMath::Max3(FMath::Abs(x), FMath::Abs(y), FMath::Abs(z)) != r)
+						{
+							continue;
+						}
+						const TArray<int32>* L = Cells.Find(K + FIntVector(x, y, z));
+						for (int32 t : L ? *L : TArray<int32>())
+						{
+							const FVector C = FMath::ClosestPointOnTriangleToPoint(FVector(Q), FVector((*P)[(*Idx)[3 * t]]),
+								FVector((*P)[(*Idx)[3 * t + 1]]), FVector((*P)[(*Idx)[3 * t + 2]]));
+							const float D = float(FVector::DistSquared(C, FVector(Q)));
+							if (D < BestD)
+							{
+								BestD = D;
+								Best = t;
+								OutClosest = FVector3f(C);
+							}
+						}
+					}
+				}
+			}
+		}
+		return Best;
+	}
+};
+
+/** UE's root frame on triangle t (HairStrandsBindingCommon.ush, GetHairMeshBasis): origin at the barycentric point,
+ *  normal the interpolated vertex normals, tangent normal x (V2 - V0), V0..V2 in the index buffer's order */
+struct FRootFrame
+{
+	FVector3f O, T, B, N;
+
+	FRootFrame(const TArray<FVector3f>& P, const TArray<FVector3f>& Nrm, const TArray<uint32>& Idx, int32 t, const FVector3f& Bary)
+	{
+		const uint32 I0 = Idx[3 * t], I1 = Idx[3 * t + 1], I2 = Idx[3 * t + 2];
+		O = P[I0] * Bary.X + P[I1] * Bary.Y + P[I2] * Bary.Z;
+		N = (Nrm[I0] * Bary.X + Nrm[I1] * Bary.Y + Nrm[I2] * Bary.Z).GetSafeNormal();
+		T = (N ^ (P[I2] - P[I0])).GetSafeNormal();
+		B = (T ^ N).GetSafeNormal();
+	}
+
+	FVector3f ToLocal(const FVector3f& X) const
+	{
+		const FVector3f D = X - O;
+		return FVector3f(D | T, D | B, D | N);
+	}
+
+	FVector3f ToWorld(const FVector3f& L) const
+	{
+		return O + T * L.X + B * L.Y + N * L.Z;
+	}
+};
+
+FVector3f Barycentric(const FVector3f& Q, const TArray<FVector3f>& P, const TArray<uint32>& Idx, int32 t)
+{
+	return FVector3f(FMath::ComputeBaryCentric2D(FVector(Q), FVector(P[Idx[3 * t]]), FVector(P[Idx[3 * t + 1]]), FVector(P[Idx[3 * t + 2]])));
+}
+
+/** The female Base groom: the file has the female hair as in Blender (Base at Body Sex 1: the Body_Sex morph and the
+ *  joints moved to Female's); each strand is turned from its root's frame on that shape to the same frame on Base's
+ *  rest shape, with UE's own data (LOD 0's triangles in the index buffer's order, its vertex normals, Body_Sex's
+ *  position and normal deltas, the joints' offsets from SKM_CCGP_Female's skeleton). UE's binding turns it back with
+ *  the frame as the morph and the joints move, so the female hair comes back exactly. A root UE would bind to another
+ *  triangle (on an edge) keeps its strand if that turns back within 1 cm, else the strand is collapsed onto its root. */
+bool UnbindFemaleGroom(UGroomAsset* G, USkeletalMesh* Base, USkeletalMesh* Female)
+{
+	UMorphTarget* Morph = Base->FindMorphTarget(TEXT("Body_Sex"));
+	if (!Morph || !Female)
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: needs %s's Body_Sex morph target and SKM_CCGP_Female"), *G->GetName(), *Base->GetName());
+		return false;
+	}
+	const FSkeletalMeshLODModel& LOD = Base->GetImportedModel()->LODModels[0];
+	const FReferenceSkeleton& RB = Base->GetRefSkeleton();
+	const FReferenceSkeleton& RF = Female->GetRefSkeleton();
+	const TArray<FTransform> CB = ComponentSpace(RB);
+	const TArray<FTransform> CF = ComponentSpace(RF);
+	TArray<FVector3f> Move;
+	Move.SetNum(RB.GetNum());
+	for (int32 i = 0; i < RB.GetNum(); ++i)
+	{
+		const int32 j = RF.FindBoneIndex(RB.GetBoneName(i));
+		Move[i] = j == INDEX_NONE ? FVector3f::ZeroVector : FVector3f(CF[j].GetLocation() - CB[i].GetLocation());
+	}
+	// rest: P0, N0; Body Sex 1: P1 (morph + skinned joint translations), N1 (the morph's normals; the joints only translate)
+	TArray<FVector3f> P0, N0, P1, N1;
+	for (const FSkelMeshSection& S : LOD.Sections)
+	{
+		for (const FSoftSkinVertex& V : S.SoftVertices)
+		{
+			FVector3f Skin = FVector3f::ZeroVector;
+			for (int32 k = 0; k < MAX_TOTAL_INFLUENCES; ++k)
+			{
+				const float W = V.InfluenceWeights[k] / 65535.f;
+				if (W > 0.f && S.BoneMap.IsValidIndex(V.InfluenceBones[k]))
+				{
+					Skin += Move[S.BoneMap[V.InfluenceBones[k]]] * W;
+				}
+			}
+			P0.Add(V.Position);
+			N0.Add(FVector3f(V.TangentZ));
+			P1.Add(V.Position + Skin);
+			N1.Add(FVector3f(V.TangentZ));
+		}
+	}
+	for (const FMorphTargetDelta& D : Morph->GetMorphTargetDeltas(0))
+	{
+		if (P1.IsValidIndex(D.SourceIdx))
+		{
+			P1[D.SourceIdx] += D.PositionDelta;
+			N1[D.SourceIdx] += D.TangentZDelta;
+		}
+	}
+	for (FVector3f& N : N0)
+	{
+		N = N.GetSafeNormal();
+	}
+	for (FVector3f& N : N1)
+	{
+		N = N.GetSafeNormal();
+	}
+	const TArray<uint32>& Idx = LOD.IndexBuffer;
+	FHairDescription D = G->GetHairDescription();
+	TVertexAttributesRef<FVector3f> Pos = D.VertexAttributes().GetAttributesRef<FVector3f>(HairAttribute::Vertex::Position);
+	TStrandAttributesConstRef<int32> Count = D.StrandAttributes().GetAttributesRef<int32>(HairAttribute::Strand::VertexCount);
+	FBox3f Roots(ForceInit);
+	for (int32 c = 0, First = 0; c < D.GetNumStrands(); First += Count[FStrandID(c)], ++c)
+	{
+		Roots += Pos[FVertexID(First)];
+	}
+	const FBox3f Region = Roots.ExpandBy(5.f);
+	FTriangleGrid Grid0, Grid1;
+	Grid0.Build(P0, Idx, Region.ExpandBy(15.f));
+	Grid1.Build(P1, Idx, Region);
+	int32 Collapsed = 0, Rebound = 0, Unbound = 0;
+	float MaxMove = 0.f;
+	TArray<FVector3f> Pts;
+	for (int32 c = 0, First = 0; c < D.GetNumStrands(); First += Count[FStrandID(c)], ++c)
+	{
+		const int32 N = Count[FStrandID(c)];
+		FVector3f Closest;
+		const int32 t = Grid1.Nearest(Pos[FVertexID(First)], Closest);
+		if (t == INDEX_NONE)
+		{
+			continue;
+		}
+		const FVector3f Bary = Barycentric(Closest, P1, Idx, t);
+		const FRootFrame Ff(P1, N1, Idx, t, Bary), Fm(P0, N0, Idx, t, Bary);
+		Pts.SetNum(N);
+		for (int32 k = 0; k < N; ++k)
+		{
+			Pts[k] = Fm.ToWorld(Ff.ToLocal(Pos[FVertexID(First + k)]));
+		}
+		// the triangle UE binds the root to (the nearest on the rest shape)
+		FVector3f Closest0;
+		const int32 t0 = Grid0.Nearest(Pts[0], Closest0);
+		bool bKeep = t0 != INDEX_NONE;
+		if (bKeep && t0 != t)
+		{
+			++Rebound;
+			const FVector3f Bary0 = Barycentric(Closest0, P0, Idx, t0);
+			const FRootFrame Gm(P0, N0, Idx, t0, Bary0), Gf(P1, N1, Idx, t0, Bary0);
+			for (int32 k = 0; bKeep && k < N; ++k)
+			{
+				bKeep = FVector3f::Dist(Gf.ToWorld(Gm.ToLocal(Pts[k])), Pos[FVertexID(First + k)]) < 1.f;
+			}
+		}
+		Collapsed += bKeep ? 0 : 1;
+		for (int32 k = 0; k < N; ++k)
+		{
+			const FVector3f New = bKeep ? Pts[k] : Pts[0];
+			MaxMove = FMath::Max(MaxMove, FVector3f::Dist(New, Pos[FVertexID(First + k)]));
+			Pos[FVertexID(First + k)] = New;
+		}
+		++Unbound;
+	}
+	if (Unbound != D.GetNumStrands())
+	{
+		UE_LOG(LogCCGP, Error, TEXT("%s: %d of %d strands have no triangle near their root on %s"), *G->GetName(),
+			D.GetNumStrands() - Unbound, D.GetNumStrands(), *Base->GetName());
+		return false;
+	}
+	G->Modify();
+	G->CommitHairDescription(MoveTemp(D), EHairDescriptionType::Source);
+	UE_LOG(LogCCGP, Display, TEXT("%s: %d strands turned into %s's rest shape with UE's root frames (points moved up to %.1f cm; %d roots bound to another triangle there, %d of them collapsed)"),
+		*G->GetName(), Unbound, *Base->GetName(), MaxMove, Rebound, Collapsed);
+	return true;
+}
+
 /** the groom's deformer attributes (its dataflow rest collection, read by DG_CCGP_HairSex / DG_CCGP_HairTrim):
  *  - CurveLengths (group StrandsCurves, per strand): x its length, y its length as the female hair (Body Sex 1), z its
  *    cut factor (Hair Length x z: random in LenCutRand..1, as Blender's Trim), cm;
@@ -1985,12 +2235,13 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 			continue;
 		}
 		// a groom (GA_CCGP_<Name>) from File with the hair material, its attributes (SexFile: its Body Sex offsets, or
-		// none), bound to the mesh (GB_CCGP_<Name>); false on error
-		auto Groom = [&](const FString& File, const FString& Suffix, const FString& SexFile, UGroomAsset*& G, UGroomBindingAsset*& B)
+		// none), bound to the mesh (GB_CCGP_<Name>); bFemale: File has the female hair, turned into the rest shape
+		// (UnbindFemaleGroom); false on error
+		auto Groom = [&](const FString& File, const FString& Suffix, const FString& SexFile, bool bFemale, UGroomAsset*& G, UGroomBindingAsset*& B)
 		{
 			const FString Name = TEXT("GA_CCGP_") + Suffix;
 			G = ImportGroom(File, Name, Rotation, Scale);
-			if (!G)
+			if (!G || (bFemale && !UnbindFemaleGroom(G, Mesh, Meshes.FindRef(TEXT("Female")))))
 			{
 				return false;
 			}
@@ -2061,15 +2312,15 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 			const bool bSex = FPaths::FileExists(SexFile);
 			UGroomAsset* G = nullptr;
 			UGroomBindingAsset* B = nullptr;
-			if (!Groom(File, FString::Printf(TEXT("%s_%s"), *MeshKey, *Style), bSex ? SexFile : FString(), G, B))
+			if (!Groom(File, FString::Printf(TEXT("%s_%s"), *MeshKey, *Style), bSex ? SexFile : FString(), false, G, B))
 			{
 				return false;
 			}
 			SexStyles.FindOrAdd(MeshKey) += bSex ? 1 : 0;
 			OutGrooms.FindOrAdd(MeshKey).Add(G);
 			OutBindings.FindOrAdd(MeshKey).Add(B);
-			// with the Body Sex offsets: <Mesh>_<style>_female.abc, the female hair in the male rest shape (CCGP Set
-			// Hair from Body Sex 0.5, without the deformer)
+			// with the Body Sex offsets: <Mesh>_<style>_female.abc, the female hair (Base at Body Sex 1; CCGP Set Hair
+			// from Body Sex 0.5, without the deformer)
 			if (bSex)
 			{
 				const FString FemaleFile = Dir / FString::Printf(TEXT("%s_%s_female.abc"), *MeshKey, *Style);
@@ -2078,7 +2329,7 @@ bool SetupGrooms(const FString& Dir, const TMap<FString, USkeletalMesh*>& Meshes
 					UE_LOG(LogCCGP, Error, TEXT("missing %s (run scripts/export_grooms.py)"), *FemaleFile);
 					return false;
 				}
-				if (!Groom(FemaleFile, FString::Printf(TEXT("%s_%s_Female"), *MeshKey, *Style), FString(), G, B))
+				if (!Groom(FemaleFile, FString::Printf(TEXT("%s_%s_Female"), *MeshKey, *Style), FString(), true, G, B))
 				{
 					return false;
 				}

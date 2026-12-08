@@ -10,8 +10,9 @@ Base's strands all have the same point count (export_base).
 Base follows Body Sex as in Blender (export_base): its file has the male hair (Body Sex 0) and
 output/grooms/Base_<style>_sex.bin, per point the offset to the female hair (Body Sex 1), for UE's deformer (CCGPSetup,
 DG_CCGP_HairSex: point + BodySex x offset in rest space, then turned with the root's triangle), and
-output/grooms/Base_<style>_female.abc, the female hair in his rest space, for UE without the deformer (CCGP Set Hair
-takes it from Body Sex 0.5: UE's binding turns it into her hair with the Body_Sex morph).
+output/grooms/Base_<style>_female.abc, the female hair (Base at Body Sex 1), for UE without the deformer (CCGPSetup
+turns it into his rest shape with UE's root frames so that UE's binding gives it back; CCGP Set Hair takes it from
+Body Sex 0.5).
 Blender's Alembic writes the positions and one width per strand (the root's: UE's TipScale tapers it, tip_scale
 below) and no other attributes, so the colour is UE's material's (CCGPSetup, M_CCGP_HairStrands), not the file's:
 output/grooms/hair_colors.json has its presets and constants (the Blender material's).
@@ -217,7 +218,7 @@ def export_base(mesh, blend, body_name):
     triangle on his); male strands with none fade out with Body Sex (each below its own random value), female
     strands with no male one fade in (added to the file, hidden at Body Sex 0). Every strand resampled to the same
     point count (the style's longest strands at a point per cm). Also <mesh>_<style>_female.abc: every female strand
-    turned into his rest space (as above), for UE without the deformer."""
+    as in Blender (Body Sex 1), for UE without the deformer."""
     bpy.ops.wm.open_mainfile(filepath=os.path.join(C.OUTPUT, blend + ".blend"))
     hair = bpy.data.objects[G.HAIR]
     body = bpy.data.objects[body_name]
@@ -274,11 +275,12 @@ def export_base(mesh, blend, body_name):
         W = np.concatenate([w, we])
         path = os.path.join(OUT, "%s_%s.abc" % (mesh, st["key"]))
         write_abc(path, P, R)
-        # <mesh>_<style>_female.abc: every female strand in his rest space (Fin), for UE without the deformer (CCGP
-        # Set Hair takes it from Body Sex 0.5): UE turns each strand with its root triangle, from his rest shape to
-        # the Body_Sex morph's, which gives the female hair back. The male hair turned that way would not be hers: on
-        # the nape and by the ears the morph tilts the skin by up to tens of degrees, and the long strands swing out
-        write_abc(os.path.join(OUT, "%s_%s_female.abc" % (mesh, st["key"])), Fin, RF)
+        # <mesh>_<style>_female.abc: every female strand as in Blender (Body Sex 1), for UE without the deformer (CCGP
+        # Set Hair takes it from Body Sex 0.5). CCGPSetup turns it into his rest shape with UE's own root frames (its
+        # triangles' vertex order and normals, which Blender does not have), so UE's binding gives it back. The male
+        # hair turned that way would not be hers: on the nape and by the ears the morph tilts the skin by up to tens of
+        # degrees, and the long strands swing out
+        write_abc(os.path.join(OUT, "%s_%s_female.abc" % (mesh, st["key"])), F, RF)
         # <mesh>_<style>_sex.bin: SEX_MAGIC, curves, points per curve (uint32), 3 check points (the roots of the
         # first, the middle and the last curve; Alembic space, m), then per point the offset (Alembic space, m) and
         # w (per curve: 0 always shown, < 0 shown while Body Sex < -w, > 0 shown while Body Sex > w); float32

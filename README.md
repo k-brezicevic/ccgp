@@ -416,9 +416,9 @@ female strand rooted nearest to it (99.5% within 2.5 mm; the female strand turne
 scalp to his); the few male strands with no female one fade out as `Body_Sex` rises, and the female strands with no
 male one (about 3,000) are added to the file and fade in (each strand at its own random value, as the strand density
 blends in Blender). Every strand has the same number of points (the style's longest at a point per cm, at most 64).
-Long hair moves most (its tips 9 cm, median; crew cut 0.5 cm). `Base_<style>_female.abc`: every female strand turned
-into his rest space the same way. UE's binding turns each strand with its root triangle as the `Body_Sex` morph tilts
-it, which gives this file back her hair; the male hair turned that way would stick out (on the nape and by the ears the
+Long hair moves most (its tips 9 cm, median; crew cut 0.5 cm). `Base_<style>_female.abc`: the female hair as in Blender
+(`Body_Sex` 1); `CCGPSetup` turns it into his rest shape (below). UE's binding turns each strand with its root triangle
+as the `Body_Sex` morph tilts it, which gives back her hair; the male hair turned that way would stick out (on the nape and by the ears the
 morph tilts the skin by up to tens of degrees: long hair, 2,000 strands swing out by over 10 cm, a few by 40 cm). Blender's Alembic export writes positions and widths
 only, so `output/grooms/hair_colors.json` carries the colour presets and the material's constants. `CCGPSetup` then (when
 `output/grooms` exists; `-NoGrooms`: skipped):
@@ -426,6 +426,12 @@ only, so `output/grooms/hair_colors.json` carries the colour presets and the mat
   `GA_CCGP_Base_<style>_Female`; Alembic Y up, metres: rotation (90, 0, 0),
   scale (100, -100, 100); `-GroomConversion=rx,ry,rz,sx,sy,sz` overrides) and logs how far the roots are from the
   mesh (median about 0.3 cm, at most 0.7 cm: the strands start just above the hair shell);
+- turns `GA_CCGP_Base_<style>_Female` into `SKM_CCGP_Base`'s rest shape: each strand from its root's frame on the mesh
+  at `Body_Sex` 1 (the morph's positions and normals, the joints moved to `SKM_CCGP_Female`'s) to the same frame at
+  rest, with UE's own data (LOD 0's triangles in its vertex order, its vertex normals) and UE's frame (the barycentric
+  point, the interpolated normal, the tangent across the triangle's first and third vertex), so that the binding gives
+  the female hair back exactly. A strand whose root UE would bind to another triangle (on an edge) is kept if it
+  still comes back within 1 cm, else collapsed onto its root (logged);
 - binds each to its mesh -> `GB_CCGP_<Base|Female>_<style>[_Female]` (`SKM_CCGP_Base` / `SKM_CCGP_Female`), so the
   roots follow the skinning and the morph targets;
 - builds `M_CCGP_HairStrands` (Hair shading model): the Blender material's colours, from the scalar parameters
