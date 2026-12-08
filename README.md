@@ -396,7 +396,7 @@ female frames a quarter of the way into and out of the blink (4 faces at the lid
   Blender's Trim cuts the strands longer than `HairLength`). With a hair deformer (`CCGPSetup -HairDeformer`) it also
   passes `BodySex` to it.
 - In the Blueprint editor the CCGP variables have their own **CCGP** tab next to Details (CCGPToolsEditor), not in
-  Details / Class Defaults.
+  Details / Class Defaults; in the level editor too, for the selected characters, next to the level Details.
 
 ### Hair in UE5
 
