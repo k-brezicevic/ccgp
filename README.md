@@ -431,7 +431,8 @@ only, so `output/grooms/hair_colors.json` carries the colour presets and the mat
   rest, with UE's own data (LOD 0's triangles in its vertex order, its vertex normals) and UE's frame (the barycentric
   point, the interpolated normal, the tangent across the triangle's first and third vertex), so that the binding gives
   the female hair back exactly. A strand whose root UE would bind to another triangle (on an edge) is kept if it
-  still comes back within 1 cm, else collapsed onto its root (logged);
+  still comes back within 1 cm, else collapsed onto its root (logged), then logs how far each mesh LOD puts the hair
+  (styles with strands over 5 cm off at a reduced LOD keep the body at LOD 0, below);
 - binds each to its mesh -> `GB_CCGP_<Base|Female>_<style>[_Female]` (`SKM_CCGP_Base` / `SKM_CCGP_Female`), so the
   roots follow the skinning and the morph targets;
 - builds `M_CCGP_HairStrands` (Hair shading model): the Blender material's colours, from the scalar parameters
@@ -450,7 +451,10 @@ UE 5.8's editor they do not work yet: the graph does not run until the groom's r
 strands are drawn about 90 cm above the head.
 
 The plugin enables UE's `HairStrands`, `AlembicHairImporter` and `DeformerGraph` plugins. `SKM_CCGP_Base` has the male
-hair below `BodySex` 0.5 and the female hair from 0.5 (no blend in between); `SKM_CCGP_Female` has the female hair. Limits: the grooms
+hair below `BodySex` 0.5 and the female hair from 0.5 (no blend in between); `SKM_CCGP_Female` has the female hair. The
+female hair is made for LOD 0's triangles: the reduced LODs' coarser triangles turn long strands by other angles (at
+LOD 1 about 6,000 strands end up over 5 cm off, a few by 30 cm), so for the long styles `CCGP Set Hair` renders the body
+at LOD 0 while that hair is on (`CCGPSetup` logs each LOD's error per style and flags the styles in `DA_CCGP_Hair`). Limits: the grooms
 are fixed shapes (the Blender parameters Clump, Frizz and Wave are baked at their defaults; Length is cut at run
 time, the shape kept); `HairLength` scales every strand (Blender cuts only the long ones). Light colours look a
 little different in UE than in Cycles (different hair shading).

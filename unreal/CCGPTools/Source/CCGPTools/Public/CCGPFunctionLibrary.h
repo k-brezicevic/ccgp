@@ -90,6 +90,13 @@ struct FCCGPHairMesh
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
 	TArray<TObjectPtr<UGroomBindingAsset>> FemaleBindings;
 
+	/** Per style: the female groom needs the mesh at LOD 0. The binding turns the strands with the triangles of the
+	 *  mesh LOD shown, and the female hair is made for LOD 0's; the reduced LODs' coarser triangles turn long strands
+	 *  by other angles (they would stick out by up to tens of cm). CCGP Set Hair then renders the mesh at LOD 0 while
+	 *  that groom is on (its forced rendered LOD; back to automatic LODs after). CCGPSetup sets it where a LOD puts strands over 5 cm off */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CCGP")
+	TArray<bool> FemaleNeedsLOD0;
+
 	/** The grooms' deformer, only with CCGPSetup -HairDeformer (experimental: it does not work in UE 5.8's editor yet):
 	 *  on a mesh with Body_Sex the Body Sex blend (DG_CCGP_HairSex: the male hair blends into the female hair, as in
 	 *  Blender; else DG_CCGP_HairTrim); the grooms carry its attributes. None: the grooms only follow the mesh */

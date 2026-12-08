@@ -66,7 +66,7 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 	{
 		return;
 	}
-	const USkeletalMeshComponent* Parent = Cast<USkeletalMeshComponent>(Hair->GetAttachParent());
+	USkeletalMeshComponent* Parent = Cast<USkeletalMeshComponent>(Hair->GetAttachParent());
 	const USkeletalMesh* Mesh = Parent ? Parent->GetSkeletalMeshAsset() : nullptr;
 	const FCCGPHairMesh* Entry = HairSet ? HairSet->Meshes.FindByPredicate([Mesh](const FCCGPHairMesh& E) { return E.Mesh == Mesh; }) : nullptr;
 	const int32 Style = int32(HairStyle);
@@ -76,6 +76,27 @@ void UCCGPFunctionLibrary::SetHair(UGroomComponent* Hair, UCCGPHairSet* HairSet,
 		&& Entry->FemaleBindings.IsValidIndex(Style) && Entry->FemaleBindings[Style];
 	UGroomAsset* Groom = !Entry ? nullptr : bFemale ? Entry->FemaleGrooms[Style].Get() : Entry->Grooms.IsValidIndex(Style) ? Entry->Grooms[Style].Get() : nullptr;
 	UGroomBindingAsset* Binding = !Entry ? nullptr : bFemale ? Entry->FemaleBindings[Style].Get() : Entry->Bindings.IsValidIndex(Style) ? Entry->Bindings[Style].Get() : nullptr;
+	// a female groom made for LOD 0's triangles keeps the mesh at LOD 0 (FCCGPHairMesh::FemaleNeedsLOD0); the mesh
+	// goes back to automatic LODs when such a groom comes off. The rendered LOD only: SetForcedLOD (which also forces
+	// the streamed LOD) from a construction script leaves the mesh in the editor without its morphs and joints
+	auto NeedsLOD0 = [Entry](const UGroomAsset* G)
+	{
+		const int32 i = G ? Entry->FemaleGrooms.IndexOfByKey(G) : INDEX_NONE;
+		return i != INDEX_NONE && Entry->FemaleNeedsLOD0.IsValidIndex(i) && Entry->FemaleNeedsLOD0[i];
+	};
+	if (Entry && Parent && Groom)
+	{
+		const bool bWas = NeedsLOD0(Hair->GroomAsset), bNow = NeedsLOD0(Groom);
+		ILODSyncInterface* Sync = Parent;
+		if (bNow && Sync->GetForceRenderedLOD() != 0)
+		{
+			Sync->SetForceRenderedLOD(0);
+		}
+		else if (bWas && !bNow && Sync->GetForceRenderedLOD() == 0)
+		{
+			Sync->SetForceRenderedLOD(-1);
+		}
+	}
 	if (Groom && Binding && (Hair->GroomAsset != Groom || Hair->BindingAsset != Binding))
 	{
 		Hair->SetGroomAsset(Groom, Binding);
