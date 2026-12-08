@@ -13,7 +13,9 @@
   `ECCGPHairColor` and `ECCGPLockColor` menus, `HairLength` through the groom's Hair Length Scale, and `BodySex`
   for the experimental hair deformer), and `UCCGPGroomComponent` (a groom component that keeps `HairLength` and
   `BodySex` and applies them again when UE resets them: a new groom asset, a new deformer instance).
-- `CCGPToolsEditor`: the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash, hair and mouth textures and materials, expression
+- `CCGPToolsEditor`: the **CCGP** tab of the Blueprint editor (in a blueprint with variables in the `CCGP` / `CCGP|...`
+  categories, such as `BP_ThirdPersonCharacter`, those class defaults get their own tab next to Details and Details
+  no longer shows them; the tab opens by itself, also from Window), the anim graph nodes and the `CCGPSetup` (meshes, skin, eye, brow, lash, hair and mouth textures and materials, expression
   wrinkle maps driven by Material curves, post-process anim blueprint, face test animation, hair grooms) and `CCGPCharacter` (character blueprint) commandlets (see the main README).
 
 Install into a C++ project by linking (or copying) this folder to `<project>/Plugins/CCGPTools`, then build the
