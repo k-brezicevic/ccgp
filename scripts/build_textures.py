@@ -981,6 +981,8 @@ WAIST_FADE = 6.0          # cm: a photo's waistband shift fades out over this ab
 HEM_ARC = 15.0            # deg: the inner thigh's synthesized hem (hem_fill) fades into the fill over this beyond its ends
 HEM_SPAN = (-3.5, 4.0)    # cm from the hem: the synthesized hem's extent below / above it (fading out over HEM_EDGE)
 HEM_EDGE = 2.0
+HEM_TEX = (8.0, 30.0, -12.0)  # the inner thighs' texture (hem_fill): mirrored in from the photos past where their hem
+                          # ends (skipping the first deg, then over this many), from this far below the hem (cm) up
 HEM_DETAIL = -2.0         # cm from the hem: the fill's skin detail left out above this, fading back in over HEM_EDGE
                           # below it; and none of it taken from the photos' hem (from HEM_SPAN, all round the thigh)
 
@@ -1270,8 +1272,11 @@ def hem_fill(P, arm, col, w, hem):
     """the inner thighs: no photo sees them (the front / back ones only edge-on), so the fill there had no hem and
     the front and back hems ended in mid-air. The hem is drawn on round the inner thigh at its registered height:
     the photos' colour across the hem (by height relative to it), measured where the front and the back photo still
-    see it best nearest the inner side, blended from one to the other along the inner arc
-    -> (weight, colour, weight of leaving out the skin detail, no detail from here) per texel, or None"""
+    see it best nearest the inner side, blended from one to the other along the inner arc. The texture (the hem's
+    stitching and fabric, the skin's pores and hairs below it) is mirrored in from the photos a little past where their
+    hem ends, at the same height relative to the hem (HEM_TEX): the detail only, its variation round the thigh over
+    the local average (the shading across the hem is the drawn colour's)
+    -> (weight, colour, detail ratio, its weight, no detail from here) per texel, or None"""
     hem_z, cx, cy, radius = hem
     th = np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]) - cx))
     dz = P[:, 2] - hem_z(P)
@@ -1340,8 +1345,63 @@ def hem_fill(P, arm, col, w, hem):
     c = pf[at(lf)] * (1 - u) + pb[at(lb)] * u
     ang = np.clip(1 - np.maximum(-a, a - arc) / HEM_ARC, 0, 1)
     zw = np.clip(np.minimum(dz - HEM_SPAN[0], HEM_SPAN[1] - dz) / HEM_EDGE + 1, 0, 1)
-    dw = np.clip((dz - HEM_DETAIL) / HEM_EDGE + 1, 0, 1)
-    return ang * zw * leg, c, ang * np.minimum(zw, dw) * leg, leg & (zw > 0)
+    # the texture: per photo a grid over (deg past where its hem ends, cm from its hem) of the well-seen texels
+    skip, width, zlo = HEM_TEX
+    zhi = HEM_SPAN[1] + HEM_EDGE
+    dg, dzs = 0.5, 0.08                                       # bins: about a texel
+    nz, na = int((zhi - zlo) / dzs) + 1, int((skip + width) / dg)
+    rel = dz - L                                              # cm from the drawn hem (its dark edge at 0)
+    det = np.ones((len(P), 3))
+    wsum = np.zeros(len(P))
+    for (t0, s0), sgn, wt in (((tf, sf), 1, np.clip((0.6 - u[:, 0]) / 0.2, 0, 1)),
+                              ((tb, sb), -1, np.clip((u[:, 0] - 0.4) / 0.2, 0, 1))):
+        off = sgn * (th - t0)                                 # towards the photo positive
+        M = 20                                                # rows of margin (1.6 cm) for the shifts below
+        r = np.floor((dz - s0 - zlo) / dzs).astype(int) + M   # row: cm from this photo's hem where it ends
+        src = leg & (w > 0.9) & (off > 0) & (off < skip + width) & (r >= 0) & (r < nz + 2 * M)
+        acc = np.zeros((nz + 2 * M, na, 3)); cnt = np.zeros((nz + 2 * M, na))
+        np.add.at(acc, (r[src], np.clip((off[src] / dg).astype(int), 0, na - 1)), col[src])
+        np.add.at(cnt, (r[src], np.clip((off[src] / dg).astype(int), 0, na - 1)), 1)
+        for _ in range(8):                                    # empty bins: from their neighbours
+            hole = cnt == 0
+            if not hole.any():
+                break
+            ok = (cnt > 0).astype(float)
+            m3 = acc / np.maximum(cnt, 1)[..., None] * ok[..., None]
+            a3 = sum(np.roll(np.roll(m3, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+            n3 = sum(np.roll(np.roll(ok, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+            fillc = hole & (n3 > 0)
+            acc[fillc] = a3[fillc] / n3[fillc, None]; cnt[fillc] = 1
+        if (cnt == 0).mean() > 0.2:
+            continue
+        g = acc / np.maximum(cnt, 1)[..., None]
+        # each column shifted so its own hem edge (the darkest across the hem, smoothed round it) is at the drawn
+        # one's: the photos' hem drifts a little off the height where it ends
+        gl = g @ np.array([0.3, 0.59, 0.11])
+        gl = gl - np.stack([np.convolve(np.pad(gl[:, j], 10, mode="edge"), np.ones(21) / 21, "valid")
+                            for j in range(na)], 1)
+        gl = np.stack([gl[:, max(j - 3, 0):j + 4].mean(1) for j in range(na)], 1)
+        zero = M - int(round(zlo / dzs))                      # the row of the photo's hem where it ends
+        r0, r1 = zero - int(1.2 / dzs), zero + int(1.2 / dzs)
+        edge = r0 + np.argmin(gl[r0:r1], 0)
+        edge = np.array([np.median(edge[max(j - 4, 0):j + 5]) for j in range(na)]).astype(int)
+        g = np.stack([g[np.clip(np.arange(nz) + M + edge[j] - zero, 0, nz + 2 * M - 1), j] for j in range(na)], 1)
+        g = g[:, int(skip / dg):]                             # nearest the junction the photos see edge-on: blurred
+        # the detail: the variation round the thigh over its local mean, per height (the shading across the hem
+        # and down the thigh stays the drawn colour's)
+        low = np.stack([iu.box_blur(g[..., k], 1) for k in range(3)], 2)
+        low = np.stack([np.stack([np.convolve(np.pad(low[i, :, k], 6, mode="reflect"), np.ones(13) / 13, "valid")
+                                  for i in range(nz)]) for k in range(3)], 2)
+        D = np.clip(g / np.maximum(low, 1e-6), 0.75, 1.12)   # the bright specks: tamed (repeated, they stand out)
+        nw = D.shape[1]
+        aa = np.where(sgn > 0, a, arc - a)                    # deg into the inner arc from this photo's end
+        t = np.mod(np.abs(aa) / dg, 2 * (nw - 1))
+        ja = np.round(np.where(t < nw - 1, t, 2 * (nw - 1) - t)).astype(int)   # mirrored back and forth
+        jz = np.clip(np.round((rel - zlo) / dzs).astype(int), 0, nz - 1)
+        det += (D[jz, ja] - 1) * wt[:, None]
+        wsum += wt
+    tw = ang * leg * np.clip((dz - zlo) / 2, 0, 1) * np.clip((zhi - dz) / HEM_EDGE, 0, 1) * (wsum > 0)
+    return ang * zw * leg, c, det, tw, leg & (zw > 0)
 
 
 def angle_shading(v, P, N, c, w, label):
@@ -2025,8 +2085,9 @@ def build(sex):
         if name == "Body" and hem is not None:                # the hem round the inner thighs (hem_fill)
             hf = hem_fill(*points[name], tmp, w, hem)
             if hf is not None:
-                hemw[sel], hemx[sel] = hf[2], hf[3]
+                hemw[sel], hemx[sel] = hf[3], hf[4]           # its own texture: no mirrored fill detail
                 fill = fill * (1 - hf[0][:, None]) + hf[1] * hf[0][:, None]
+                fill = fill * (1 + (hf[2] - 1) * hf[3][:, None])
         col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)
             ps, pc = foot_plain(m, t, bary, col[sel])

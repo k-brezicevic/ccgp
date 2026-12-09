@@ -256,8 +256,11 @@ female's briefs (`register_hem`). The waistband's upper edge likewise: the front
 in the middle) on the front, the back photo's (nearly level) on the back, and the T-pose side photo's band, ~3 cm
 higher over the hip, fitted across its columns and moved onto them (`register_waist`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
 colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
-one to the other and starting at each photo's own hem height where it ends, with no mirrored skin detail taken
-from the hem (`hem_fill`). In the groin the photos are shadowed next to what they do not see (the pouch, whose
+one to the other and starting at each photo's own hem height where it ends (`hem_fill`). Its texture, and the
+inner thighs' skin texture down to 12 cm below it, is mirrored in from the photos 8 to 38 degrees past where their hem
+ends (nearer, they see the skin edge-on: blurred), by height relative to the hem, each column shifted so its stitching
+lines up with the drawn hem: only the variation round the thigh, the shading across the hem staying the drawn
+colour's, with the bright specks capped (repeated, they stand out) (`HEM_TEX`). In the groin the photos are shadowed next to what they do not see (the pouch, whose
 seams fail the skin test, and the inner thighs): skin there darker than its surroundings is left to the fill, or it
 showed as two dark streaks down the sides of the pouch onto the thighs (`SHADOW_*`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
