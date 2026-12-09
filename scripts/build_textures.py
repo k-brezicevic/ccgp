@@ -65,6 +65,7 @@ CLOSEUP_WEIGHT = 16.0
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
 FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
 FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
+SOLE_SHADOW = 1.5          # cm above the sole: the foot side close-up's dark pixels there are the contact shadow
 FLAT_SCALE = (0.8, 4.0)    # cm: the flipped foot close-up loses its shading between these scales (flatten_shading)
 # the front of the foot (the toes) is plain skin colour: from FOOT_PLAIN x the foot length behind the toe tips
 # forwards, the texture fades over FOOT_PLAIN_FADE cm into the foot's skin colour (the median of the top of the foot
@@ -574,7 +575,11 @@ def foot_views(sex, m):
         sil = np.isfinite(v.build_zbuffer(m, leg_tris, store=False))
         img, wm = align_to(img, msk, sil, loose=True)
         v.img = srgb_to_lin(img)
-        v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4, dark=0.6)   # not the contact shadow along the sole
+        # not the contact shadow along the sole: dark pixels left out within SOLE_SHADOW cm of it only (higher up,
+        # e.g. the crease under the ankle bone, they are skin in shadow: left out, paler skin would fill them)
+        near_sole = (np.arange(Hp) > sole - SOLE_SHADOW / s)[:, None]
+        v.valid = np.where(near_sole, skin_valid(img, sil & (wm > 0.5), 6, 4, dark=0.6),
+                           skin_valid(img, sil & (wm > 0.5), 6, 4))
         if flip:
             v.img = flatten_shading(v.img, v.valid, 1.0 / s)
         v.foot_only = True
