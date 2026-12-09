@@ -65,6 +65,7 @@ CLOSEUP_WEIGHT = 16.0
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
 FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
 FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
+FLAT_SCALE = (0.8, 4.0)    # cm: the flipped foot close-up loses its shading between these scales (flatten_shading)
 # the front of the foot (the toes) is plain skin colour: from FOOT_PLAIN x the foot length behind the toe tips
 # forwards, the texture fades over FOOT_PLAIN_FADE cm into the foot's skin colour (the median of the top of the foot
 # just behind that line); no photo detail on the toes
@@ -522,11 +523,31 @@ def views_for(sex, z_neck, nape=None):
     return out
 
 
+def flatten_shading(img_lin, valid, px_cm):
+    """the light and shadow of the photo's relief at FLAT_SCALE (the flipped foot close-up: its outer ankle bone's lit
+    bump would land below and behind the mesh's inner one, which sits higher and further forward): the luminance
+    divided by its blur at FLAT_SCALE[0] and times its blur at FLAT_SCALE[1] (weighted by valid); finer skin detail and
+    the colour kept"""
+    lum = img_lin @ np.array([0.2126, 0.7152, 0.0722])
+    w = valid.astype(np.float64)
+
+    def blur(a, cm):
+        r = max(int(round(cm * px_cm / 2)), 1)
+        num, den = a * w, w
+        for _ in range(2):
+            num, den = iu.box_blur(num, r), iu.box_blur(den, r)
+        return num / np.maximum(den, 1e-6)
+
+    ratio = np.clip(blur(lum, FLAT_SCALE[1]) / np.maximum(blur(lum, FLAT_SCALE[0]), 1e-6), 0.6, 1.6)
+    return img_lin * ratio[..., None]
+
+
 def foot_views(sex, m):
     """the foot side close-up (foot_side.png: the outer side of the right foot, heel on the image left, sole at the
     bottom), registered as foot_measure.py scales it (its length 1 cm above the sole = the side photo's), then warped
     onto the mesh foot's outline in that view. foot_side: the outer side (camera at -X; the left foot mirrored);
-    foot_side_in: the same photo flipped for the inner side (camera at +X, the right leg alone in the z-buffer), not
+    foot_side_in: the same photo flipped for the inner side (camera at +X, the right leg alone in the z-buffer), its
+    relief's shading flattened (flatten_shading: the outer ankle bone's lit bump is not the inner one's), not
     on the toes (the photo's row of toes, little toe in front, is not what the big toe's side looks like). Only foot
     texels take from them"""
     import foot_measure as FM
@@ -554,6 +575,8 @@ def foot_views(sex, m):
         img, wm = align_to(img, msk, sil, loose=True)
         v.img = srgb_to_lin(img)
         v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4, dark=0.6)   # not the contact shadow along the sole
+        if flip:
+            v.img = flatten_shading(v.img, v.valid, 1.0 / s)
         v.foot_only = True
         v.no_toes = flip
         v.build_zbuffer(m, leg_tris)

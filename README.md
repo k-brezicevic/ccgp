@@ -229,7 +229,9 @@ camera, so the rows of the shoulder are left out), the bald head close-ups and t
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
 differently from the mesh's) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
-the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes; `foot_top.png`
+the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes, with its relief's light and shadow at 0.8-4 cm
+flattened (the outer ankle bone's lit bump would otherwise land as a bright patch below and behind the inner one,
+which sits higher and further forward: `FLAT_SCALE`); `foot_top.png`
 for the top of the foot and the toes, fading into the full-body photos at the instep). The front half of each foot,
 toes included, then fades over 3 cm into plain skin colour (the median of the top of the foot just behind it; no
 photo detail there: `FOOT_PLAIN`). Where a `<view>_skin.png`
