@@ -513,6 +513,7 @@ def views_for(sex, z_neck, nape=None):
         f = lambda P, rv=rv: (rv.col_of_u(P[:, 1]), rv.row_of_z(P[:, 2]))
         v = View("side_t", srgb_to_lin(img), f, (-1, 0, 0),
                  skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10), -1, 1.0, (z_neck + 1, z_neck - 3))
+        v.sil = sil
         out.append(v)
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
     dbg = HEAD.head_model(sex, lm)["dbg"]
@@ -975,6 +976,8 @@ HEM_MAX = 4.0             # cm: the largest shift
 HEM_LINE = 3.0            # cm above the saturation step: how far up the hem's dark edge is looked for
 HEM_CLEAR = (2.0, 6.0)    # cm from the hem: a photo whose hem is not found there leaves out up to the first, fades in
                           # by the second
+WAIST_Z = (92.0, 110.0)   # cm: where the waistband's upper edge is looked for
+WAIST_FADE = 6.0          # cm: a photo's waistband shift fades out over this above and below it
 HEM_ARC = 15.0            # deg: the inner thigh's synthesized hem (hem_fill) fades into the fill over this beyond its ends
 HEM_SPAN = (-3.5, 4.0)    # cm from the hem: the synthesized hem's extent below / above it (fading out over HEM_EDGE)
 HEM_EDGE = 2.0
@@ -1172,6 +1175,95 @@ def register_hem(m, views):
         v.to_px = to_px
         done.add(v.name)
     return done, (hem_z, cx, cy, radius)
+
+
+def waist_line(v, side=False):
+    """the waistband's upper edge across the photo's columns (where skin gives way to the less saturated fabric
+    going down): it dips towards the middle (male front photo: ~2.3 cm lower than at the sides; the back photo's is
+    nearly level). side: a side photo, whose columns are world y (front to back) -> (coefficients of z in |x| (in y
+    for a side photo; robust quadratic fit), the body's edge in the photo (|x|), or (y0, y1)), or None"""
+    zs = np.arange(WAIST_Z[0], WAIST_Z[1] + 1e-6, 0.1)
+    H, W = v.sil.shape
+    X, Z = [], []
+    for x in np.arange(-30.0, 30.01, 0.5):
+        Q = np.stack([np.zeros_like(zs), np.full_like(zs, x), zs] if side else
+                     [np.full_like(zs, x), np.zeros_like(zs), zs], 1)
+        c, r = v.to_px(Q)
+        ci, ri = np.round(c).astype(int), np.round(r).astype(int)
+        if ci.min() < 1 or ci.max() >= W - 1 or ri.min() < 0 or ri.max() >= H:
+            continue
+        if not (v.sil[ri, ci - 1].all() and v.sil[ri, ci].all() and v.sil[ri, ci + 1].all()):
+            continue
+        col = (v.img[ri, ci - 1] + v.img[ri, ci] + v.img[ri, ci + 1]) / 3
+        sat = np.convolve((col[:, 0] - col[:, 2]) / np.maximum(col[:, 0], 1e-4), np.ones(3) / 3, "same")
+        st = sat[10:] - sat[:-10]                              # 1 cm above minus 1 cm below
+        i = int(np.argmax(st[5:-5])) + 5
+        if st[i] >= HEM_STEP:
+            X.append(x if side else abs(x))
+            Z.append(zs[i + 5])
+    X, Z = np.array(X), np.array(Z)
+    ok = np.ones(len(X), bool)
+    for _ in range(4):
+        if ok.sum() < 10:
+            return None
+        k = np.polyfit(X[ok], Z[ok], 2)
+        ok = np.abs(Z - np.polyval(k, X)) < 0.8
+    if side:
+        y0, y1 = X[ok].min(), X[ok].max()
+        print(f"   waistband ({v.name} photo): z {np.polyval(k, y0):.2f} (front, y {y0:.1f}) .. {np.polyval(k, y1):.2f} cm "
+              f"(back, y {y1:.1f}) from {ok.sum()} of {len(X)} columns", flush=True)
+        return k, (y0, y1)
+    x1 = X[ok].max()
+    print(f"   waistband ({v.name} photo): z {np.polyval(k, 0):.2f} (middle) .. {np.polyval(k, x1):.2f} cm (|x| {x1:.1f}) "
+          f"from {ok.sum()} of {len(X)} columns", flush=True)
+    return k, x1
+
+
+def register_waist(m, views):
+    """the waistband's upper edge, like the leg hem (register_hem): the T-pose side photo (a separate shoot) has
+    it ~3 cm higher at the side than the front and back photos, so the band bulged up over the hip. The target is
+    the front photo's band on the front half and the back photo's on the back half (waist_line; they agree at the
+    sides within ~1 cm), blended across the side; those two stay as they are. A side photo's own band, fitted
+    across its columns, is shifted onto the target (smooth: no sector-by-sector measuring, which jumped between
+    the band's edges and folds), fading out WAIST_FADE cm above and below
+    -> names of the changed views"""
+    byname = {v.name: v for v in views}
+    if "front" not in byname or "back" not in byname:
+        return set()
+    lf, lb = waist_line(byname["front"]), waist_line(byname["back"])
+    if lf is None or lb is None:
+        print("   waistband: not found in the front / back photo, nothing changed", flush=True)
+        return set()
+    V = m["P"]
+    ring = V[(np.abs(V[:, 2] - (lf[0][-1] + lb[0][-1]) / 2) < 1) & (m["arm"] < 0.5)]
+    cy = (ring[:, 1].min() + ring[:, 1].max()) / 2
+    angle = lambda Q: np.degrees(np.arctan2(Q[:, 1] - cy, np.abs(Q[:, 0])))   # -90 front, 0 side, 90 back
+
+    def waist_z(Q):
+        x = np.abs(Q[:, 0])
+        zf = np.polyval(lf[0], np.minimum(x, lf[1]))
+        zb = np.polyval(lb[0], np.minimum(x, lb[1]))
+        wb = np.clip((angle(Q) + 30) / 60, 0, 1)
+        return zf * (1 - wb) + zb * wb
+    done = set()
+    for v in views:
+        if v.weight != 1 or v.name in ("front", "back") or getattr(v, "sil", None) is None:
+            continue
+        ls = waist_line(v, side=True)
+        if ls is None:
+            continue
+        k, (y0, y1) = ls
+        old = v.to_px
+
+        def to_px(Q, old=old, k=k, y0=y0, y1=y1):
+            Q = Q.copy()
+            t = waist_z(Q)
+            Q[:, 2] += (np.clip(np.polyval(k, np.clip(Q[:, 1], y0, y1)) - t, -HEM_MAX, HEM_MAX)
+                        * np.clip(1 - np.abs(Q[:, 2] - t) / WAIST_FADE, 0, 1))
+            return old(Q)
+        v.to_px = to_px
+        done.add(v.name)
+    return done
 
 
 def hem_fill(P, arm, col, w, hem):
@@ -1703,6 +1795,8 @@ def build(sex):
     for v in views[:n_main]:
         prepare(v)
     shifted, hem = register_hem(m, views[:n_main])
+    if hem is not None:                                            # the boxers' waistband likewise
+        shifted |= register_waist(m, views[:n_main])
     for v in views[:n_main]:
         if v.name in shifted:                                      # projection changed: depth and masks again
             prepare(v)
