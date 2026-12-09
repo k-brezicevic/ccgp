@@ -1276,7 +1276,8 @@ def hem_fill(P, arm, col, w, hem):
     stitching and fabric, the skin's pores and hairs below it) is mirrored in from the photos a little past where their
     hem ends, at the same height relative to the hem (HEM_TEX): the detail only, its variation round the thigh over
     the local average (the shading across the hem is the drawn colour's)
-    -> (weight, colour, detail ratio, its weight, no detail from here) per texel, or None"""
+    -> (weight, colour, detail ratio, its weight, no detail from here, the skin colour the colour is relative to
+    and how much (below the hem)) per texel, or None"""
     hem_z, cx, cy, radius = hem
     th = np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]) - cx))
     dz = P[:, 2] - hem_z(P)
@@ -1343,6 +1344,11 @@ def hem_fill(P, arm, col, w, hem):
     L = sf * (1 - u[:, 0]) + sb * u[:, 0]                   # the drawn hem's height, from one photo's to the other's
     at = lambda l: np.clip(np.round((dz - L + l - bins[0]) / 0.1).astype(int), 0, len(bins) - 1)
     c = pf[at(lf)] * (1 - u) + pb[at(lb)] * u
+    # below the hem only the shading across it counts (relative to the skin at the profile's bottom): its absolute
+    # colour, from where the photo's hem ends, is not the skin's further round (a step where it fades out)
+    nb = int(round(HEM_EDGE / 0.1))
+    cref = pf[:nb].mean(0) * (1 - u) + pb[:nb].mean(0) * u
+    rs = np.clip(-(dz - L) / 0.3, 0, 1)                      # from just below its dark edge
     ang = np.clip(1 - np.maximum(-a, a - arc) / HEM_ARC, 0, 1)
     zw = np.clip(np.minimum(dz - HEM_SPAN[0], HEM_SPAN[1] - dz) / HEM_EDGE + 1, 0, 1)
     # the texture: per photo a grid over (deg past where its hem ends, cm from its hem) of the well-seen texels
@@ -1401,7 +1407,7 @@ def hem_fill(P, arm, col, w, hem):
         det += (D[jz, ja] - 1) * wt[:, None]
         wsum += wt
     tw = ang * leg * np.clip((dz - zlo) / 2, 0, 1) * np.clip((zhi - dz) / HEM_EDGE, 0, 1) * (wsum > 0)
-    return ang * zw * leg, c, det, tw, leg & (zw > 0)
+    return ang * zw * leg, c, det, tw, leg & (zw > 0), cref, rs
 
 
 def angle_shading(v, P, N, c, w, label):
@@ -2086,7 +2092,8 @@ def build(sex):
             hf = hem_fill(*points[name], tmp, w, hem)
             if hf is not None:
                 hemw[sel], hemx[sel] = hf[3], hf[4]           # its own texture: no mirrored fill detail
-                fill = fill * (1 - hf[0][:, None]) + hf[1] * hf[0][:, None]
+                c = hf[1] * (1 - hf[6][:, None]) + hf[1] * fill / np.maximum(hf[5], 1e-6) * hf[6][:, None]
+                fill = fill * (1 - hf[0][:, None]) + c * hf[0][:, None]
                 fill = fill * (1 + (hf[2] - 1) * hf[3][:, None])
         col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)

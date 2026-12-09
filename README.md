@@ -256,7 +256,9 @@ female's briefs (`register_hem`). The waistband's upper edge likewise: the front
 in the middle) on the front, the back photo's (nearly level) on the back, and the T-pose side photo's band, ~3 cm
 higher over the hip, fitted across its columns and moved onto them (`register_waist`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
 colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
-one to the other and starting at each photo's own hem height where it ends (`hem_fill`). Its texture, and the
+one to the other and starting at each photo's own hem height where it ends (`hem_fill`); below the hem's dark edge
+only as shading on the skin colour around (its colour where the photo's hem ends is not the skin's further round:
+a vertical step where it faded out). Its texture, and the
 inner thighs' skin texture down to 12 cm below it, is mirrored in from the photos 8 to 38 degrees past where their hem
 ends (nearer, they see the skin edge-on: blurred), by height relative to the hem, each column shifted so its stitching
 lines up with the drawn hem: only the variation round the thigh, the shading across the hem staying the drawn
