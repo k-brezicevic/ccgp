@@ -15,7 +15,7 @@ pointing at the camera, masks the shoulder's rows; arm texels do not use it), th
 side), the hand close-ups (back of the hand; the palm, warped onto the mesh hand's outline, also for the inner
 forearm; the thumb side) and the foot close-ups (warped onto the mesh foot's outline: the side photo for the outer
 side, and flipped for the inner side except the toes; the top photo for the top of the foot and the toes, up to the
-instep); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
+instep; the front half of the foot then fades into plain skin colour, FOOT_PLAIN); a <name>_skin.png re-shoot (skin-coloured underwear, no straps) replaces <name>.png, aligned onto its
 silhouette (head_side_bald_skin.png too). The
 photos are registered to the model exactly as in render_compare.py (orthographic). Per photo, the weight is
   facing^3 (normal towards the camera) x visible (z-buffer of the mesh in that view) x valid (inside the photo's
@@ -65,6 +65,11 @@ CLOSEUP_WEIGHT = 16.0
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
 FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
 FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
+# the front of the foot (the toes) is plain skin colour: from FOOT_PLAIN x the foot length behind the toe tips
+# forwards, the texture fades over FOOT_PLAIN_FADE cm into the foot's skin colour (the median of the top of the foot
+# just behind that line); no photo detail on the toes
+FOOT_PLAIN = 0.5
+FOOT_PLAIN_FADE = 3.0
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # side photos: the hanging arm covers the side of the torso and the outer thigh, and the photo's hand reaches further
 # (lower, wider) than the mesh hand. The mesh arm's outline grown by ARM_MARGIN cm, and the hand's also extended
@@ -941,6 +946,31 @@ def angle_shading(v, P, N, c, w, label):
 EYE_RES = 1024
 
 
+def foot_plain(m, t, bary, col):
+    """the plain front of the feet (FOOT_PLAIN): per texel its share s of plain skin, and per texel that colour"""
+    vi = m["tris"][t]
+    P = (m["P"][vi] * bary[:, :, None]).sum(1)
+    N = (m["N"][vi] * bary[:, :, None]).sum(1)
+    foot = (m["foot"][vi] * bary).sum(1)
+    s = np.zeros(len(t))
+    skin = np.zeros((len(t), 3))
+    for side in (-1, 1):
+        F = m["P"][(m["foot"] > 0.5) & (np.sign(m["P"][:, 0]) == side)]
+        if not len(F):
+            continue
+        y_toe = F[:, 1].min()                                  # the toes point to -Y
+        y_cut = y_toe + FOOT_PLAIN * (F[:, 1].max() - y_toe)
+        on = (np.sign(P[:, 0]) == side) & (foot > 0.3)
+        band = on & (foot > 0.5) & (P[:, 1] > y_cut) & (P[:, 1] < y_cut + FOOT_PLAIN_FADE) & (N[:, 2] > 0.3)
+        if band.sum() < 50:
+            continue
+        s[on] = np.clip((y_cut - P[on, 1]) / FOOT_PLAIN_FADE, 0, 1) * np.clip((foot[on] - 0.3) / 0.4, 0, 1)
+        skin[on] = np.median(col[band], 0)
+        print(f"   plain foot front ({'left' if side > 0 else 'right'}): {(s[on] > 0).sum()} texels, skin "
+              f"{np.round(lin_to_srgb(skin[on][0]) * 255).astype(int)} from {band.sum()} texels", flush=True)
+    return s, skin
+
+
 def smooth(e0, e1, x):
     t = np.clip((x - e0) / (e1 - e0), 0, 1)
     return t * t * (3 - 2 * t)
@@ -1522,12 +1552,17 @@ def build(sex):
         fill = (fill_v[m["tris"][t]] * bary[:, :, None]).sum(1)
         col = np.zeros((RES, RES, 3))
         col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
+        plain = np.zeros((RES, RES))
+        if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)
+            ps, pc = foot_plain(m, t, bary, col[sel])
+            col[sel] = col[sel] * (1 - ps[:, None]) + pc * ps[:, None]
+            plain[sel] = ps
         out = pull_push(col, sel.astype(np.float64))          # pads the islands for mipmapping
         if DETAIL:
             seen_img = np.zeros((RES, RES, 3)); seen_img[sel] = tmp
             w_img = np.zeros((RES, RES)); w_img[sel] = w
             det, n_det = fill_detail(seen_img, w_img, islands[name], texel_density(m, SETS.index(name), RES))
-            out = out * det
+            out = out * (det * (1 - plain[..., None]) + plain[..., None])
             if DEBUG_SEEN:
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
