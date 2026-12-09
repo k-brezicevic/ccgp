@@ -80,6 +80,13 @@ ARM_MARGIN = 2.0
 HAND_DROP = 8.0
 NAPE_MARGIN = 1.0         # cm below the nape's hairline: the back photo's neck skin ends there
 EDGE_SOFT = 1.0           # cm: the photos fade out over this towards what they do not see (no hard seam to the fill)
+SHADOW_EDGE = 3.0         # cm: in the groin, next to what no photo sees (the pouch, whose seams and shadows fail the
+SHADOW_REF = 5.0          # skin test; the inner thighs) the photos are shadowed: where darker than SHADOW_LEVEL[0] of
+SHADOW_LEVEL = (0.97, 0.15)  # the skin within SHADOW_REF cm (by up to the second more: left out entirely) within
+SHADOW_ZONE = (-10.0, 8.0)   # SHADOW_EDGE cm of the fill, the fill takes over (else two dark streaks down the sides
+                          # of the pouch onto the thighs). Only between the thighs' axes, this far below / above the hem
+SHADOW_HEM = (-1.5, 0.5)  # cm from the hem: its dark line is no shadow, so there shading counts only over 1.2 cm (not
+                          # the 0.3 cm elsewhere, which leaves out the hairs), fading back over 0.7 cm beyond
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
@@ -228,8 +235,8 @@ class View:
                                       # in front of the palm, the nail to the camera)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
-        self.hem_clear = None         # z (cm): the underwear hem, which this photo is not registered to (register_hem):
-                                      # it takes nothing within HEM_CLEAR of it
+        self.hem_clear = None         # P -> z (cm): the underwear hem, which this photo is not registered to
+                                      # (register_hem): it takes nothing within HEM_CLEAR of it
 
     def mirrored(self, P, N):
         """the side photos: texels on the unseen side use the mirror image of their point"""
@@ -344,7 +351,7 @@ class View:
             wgt = wgt * np.clip((0.6 - ball) / 0.4, 0, 1)
         if self.hem_clear is not None:
             a, b = HEM_CLEAR
-            clear = np.clip((np.abs(P[:, 2] - self.hem_clear) - a) / (b - a), 0, 1)
+            clear = np.clip((np.abs(P[:, 2] - self.hem_clear(P)) - a) / (b - a), 0, 1)
             wgt = wgt * (clear if arm is None else np.where(arm, 1.0, clear))     # the hand hanging there keeps it
         zf = np.ones(len(P))
         if self.zlim:                 # (z0, z1): fade in from z0 to z1; z0 > z1: fade out
@@ -497,6 +504,7 @@ def views_for(sex, z_neck, nape=None):
             zl = (nape - NAPE_MARGIN, nape - NAPE_MARGIN - 3)
         out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
                         mirror, 1.0, zl))
+        out[-1].sil = sil
     # the side re-shoot in a T pose: the flank, the side of the torso and the outer thigh, which the hanging arm hides
     # in the side photo (see View.build_t_arm_mask)
     img, sil = load_photo(sex, "side", "_skin_t")
@@ -1012,16 +1020,64 @@ def hem_heights(v, P, N, arm, th, z0):
     return edges + HEM_BIN / 2, out
 
 
+def hem_line(v, z0, edge=True):
+    """the hem across the photo's columns (both legs, world x): it is not level, it rises from the inner to the
+    outer thigh (male, front and back photos alike: ~1.7 cm). edge: its dark edge (clean in the front photo), else
+    where the fabric gives way to skin (the back photo's dark lines are the band's upper edge and the buttock fold)
+    -> (p, q, x0, x1): z = p + q |x| (robust line fit), x0 / x1 the inner / outer edge of the thigh in the photo, or
+    None"""
+    zs = np.arange(z0 - HEM_MAX - 2, z0 + HEM_MAX + 2 + 1e-6, 0.1)
+    H, W = v.sil.shape
+    X, Z = [], []
+    for x in np.arange(1.0, 30.0, 0.5):
+        for sgn in (1, -1):
+            Q = np.stack([np.full_like(zs, sgn * x), np.zeros_like(zs), zs], 1)
+            c, r = v.to_px(Q)
+            ci, ri = np.round(c).astype(int), np.round(r).astype(int)
+            if ci.min() < 1 or ci.max() >= W - 1 or ri.min() < 0 or ri.max() >= H:
+                continue
+            if not (v.sil[ri, ci - 1].all() and v.sil[ri, ci].all() and v.sil[ri, ci + 1].all()):
+                continue
+            col = (v.img[ri, ci - 1] + v.img[ri, ci] + v.img[ri, ci + 1]) / 3
+            sat = (col[:, 0] - col[:, 2]) / np.maximum(col[:, 0], 1e-4)
+            sat = np.convolve(sat, np.ones(3) / 3, "same")
+            lum = col @ np.array([0.3, 0.59, 0.11])
+            st = sat[:-10] - sat[10:]                          # 1 cm below minus 1 cm above
+            i = int(np.argmax(st[5:-5])) + 5
+            zst = zs[i + 5]
+            hp = lum - np.convolve(lum, np.ones(21) / 21, "same")
+            k = (zs >= zst - 0.5) & (zs <= zst + HEM_LINE)
+            k[:10] = k[-10:] = False
+            if st[i] < HEM_STEP or not k.any():
+                continue
+            X.append(x)
+            Z.append(zs[np.where(k)[0][np.argmin(hp[k])]] if edge else zst)
+    X, Z = np.array(X), np.array(Z)
+    ok = np.ones(len(X), bool)
+    for _ in range(3):
+        if ok.sum() < 10:
+            return None
+        q, p = np.polyfit(X[ok], Z[ok], 1)
+        ok = np.abs(Z - (p + q * X)) < 0.6
+    print(f"   hem line ({v.name} photo, {'dark edge' if edge else 'saturation step'}): z {p:.2f} + {q:.3f} |x| from {ok.sum()} of {len(X)} columns, x "
+          f"{X[ok].min():.1f}..{X[ok].max():.1f} cm", flush=True)
+    return p, q, X[ok].min(), X[ok].max()
+
+
 def register_hem(m, views):
     """the full-body photos are separate shoots: the underwear's leg hem sits at a different height in each, and
     not by the same amount all round the thigh (male: the T-pose side photo's ~3 cm above the front's, the back's
-    1-2 cm), so where they blend (the outer thigh, the back) it shows twice. The front photo's hem height (on the
-    front of the thighs) is the target: each photo's hem is measured per sector around the thigh and the photo
-    shifted in height there to put it on the target (interpolated round the thigh between the sectors it sees,
-    fading out HEM_FADE cm above and below). A photo whose hem is not found anywhere (the side photo: the hand
+    1-2 cm), so where they blend (the outer thigh, the back) it shows twice. The front photo's hem is the target:
+    not level, it rises from the inner thigh to the outer (as in the back photo): a line in |x| fitted across its
+    columns (hem_line), round the thigh a + b cos(angle) (smooth, level at the inner and the outer side), and the
+    front photo stays as it is. The back photo is shifted by the difference of its own such line to the front's
+    (both where the fabric meets the skin: smooth round the thigh, not a wavy hem from sector-by-sector noise);
+    the others' hems are measured per sector around the thigh and the photo shifted in height there to put them
+    on the target (interpolated round the thigh between the sectors it sees, fading out HEM_FADE cm above and
+    below). A photo whose hem is not found anywhere (the side photo: the hand
     hides the outer thigh) is left out within HEM_CLEAR of it. No clear horizontal hem (the female's briefs:
     diagonal leg openings) -> nothing changes
-    -> names of the changed views, (hem z, thigh axis x, y, thigh radius) or None"""
+    -> names of the changed views, (P -> hem z, thigh axis x, y, thigh radius) or None"""
     byname = {v.name: v for v in views}
     if "front" not in byname:
         return set(), None
@@ -1061,19 +1117,48 @@ def register_hem(m, views):
     if not np.isfinite(heights["front"][1]).any():
         print("   hem registration: the front photo's hem edge not found, nothing changed", flush=True)
         return set(), None
-    target = float(np.nanmedian(heights["front"][1]))          # the front photo's hem edge, levelled
-    print(f"   hem registration: all hems to z {target:.2f} cm", flush=True)
+    line = hem_line(byname["front"], float(np.nanmedian(heights["front"][1])))
+    if line is None:
+        print("   hem registration: the front photo's hem line not found, nothing changed", flush=True)
+        return set(), None
+    p, q, lo, hi = line
+    xm, xr = (lo + hi) / 2, (hi - lo) / 2
+    X = lambda Q: xm + xr * np.cos(np.radians(angle(Q)))       # |x| in the photos, smooth round the thigh
+
+    def hem_z(Q):                                              # the target hem's height at points Q
+        return p + q * X(Q)
+    steps = {n: hem_line(byname[n], float(np.nanmedian(heights[n][1])) if np.isfinite(heights[n][1]).any()
+                         else hem, edge=False) for n in ("front", "back") if n in byname}
+    hz = hem_z(P)
+    edges = centres - HEM_BIN / 2
+    tc = np.array([np.median(hz[(th >= t0) & (th < t0 + HEM_BIN)]) if ((th >= t0) & (th < t0 + HEM_BIN)).any()
+                   else p + q * xm for t0 in edges])               # per sector
+    print(f"   hem registration: all hems to z {p + q * lo:.2f} (inner thigh) .. {p + q * hi:.2f} cm (outer)", flush=True)
     done = set()
     for v in views:
-        if v.name not in heights:
+        if v.name not in heights or v.name == "front":
+            continue
+        if v.name == "back" and steps.get("front") is not None and steps.get("back") is not None:
+            (pf, qf, _, _), (pb, qb, _, _) = steps["front"], steps["back"]
+            old = v.to_px
+
+            def to_px(Q, old=old, dp=pb - pf, dq=qb - qf):
+                Q = Q.copy()
+                Q[:, 2] += (np.clip(dp + dq * X(Q), -HEM_MAX, HEM_MAX)
+                            * np.clip(1 - np.abs(Q[:, 2] - hem_z(Q)) / HEM_FADE, 0, 1))
+                return old(Q)
+            v.to_px = to_px
+            done.add(v.name)
+            print(f"   hem back: shifted by {pb - pf + (qb - qf) * lo:+.2f} (inner) .. {pb - pf + (qb - qf) * hi:+.2f} cm"
+                  f" (outer)", flush=True)
             continue
         centres, h = heights[v.name]
         ok = np.isfinite(h)
         if ok.sum() < 2:                                       # not registered: kept away from the hem
-            v.hem_clear = target
+            v.hem_clear = hem_z
             done.add(v.name)
             continue
-        d = np.interp(centres, centres[ok], h[ok] - target, period=360)
+        d = np.interp(centres, centres[ok], h[ok] - tc[ok], period=360)
         d = np.clip((np.roll(d, 1) + 2 * d + np.roll(d, -1)) / 4, -HEM_MAX, HEM_MAX)
         if np.abs(d).max() < 0.25:
             continue
@@ -1082,11 +1167,11 @@ def register_hem(m, views):
         def to_px(Q, old=old, d=d, centres=centres):
             Q = Q.copy()
             Q[:, 2] += (np.interp(angle(Q), centres, d, period=360)
-                        * np.clip(1 - np.abs(Q[:, 2] - target) / HEM_FADE, 0, 1))
+                        * np.clip(1 - np.abs(Q[:, 2] - hem_z(Q)) / HEM_FADE, 0, 1))
             return old(Q)
         v.to_px = to_px
         done.add(v.name)
-    return done, (target, cx, cy, radius)
+    return done, (hem_z, cx, cy, radius)
 
 
 def hem_fill(P, arm, col, w, hem):
@@ -1095,9 +1180,9 @@ def hem_fill(P, arm, col, w, hem):
     the photos' colour across the hem (by height relative to it), measured where the front and the back photo still
     see it best nearest the inner side, blended from one to the other along the inner arc
     -> (weight, colour, weight of leaving out the skin detail, no detail from here) per texel, or None"""
-    target, cx, cy, radius = hem
+    hem_z, cx, cy, radius = hem
     th = np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]) - cx))
-    dz = P[:, 2] - target
+    dz = P[:, 2] - hem_z(P)
     leg = ~arm & (np.hypot(np.abs(P[:, 0]) - cx, P[:, 1] - cy) < 1.3 * radius) & (np.abs(P[:, 0]) > 0.5)
     bins = np.arange(HEM_SPAN[0] - HEM_EDGE, HEM_SPAN[1] + HEM_EDGE + 1e-6, 0.1)
     near = leg & (w > 0.9) & (dz > bins[0] - 0.1) & (dz < bins[-1] + 0.1)
@@ -1778,6 +1863,33 @@ def build(sex):
             tmp = np.where(seen[:, None], tmp * (1 - shade[:, None]) + dark * shade[:, None], dark)
             w_t = np.maximum(w_t, shade)
             print(f"   {name}: nostril shading on {(shade > 0.05).sum()} texels", flush=True)
+        # shadowed skin along the fill in the groin (SHADOW_*): over the fill
+        if name == "Body" and hem is not None:
+            dens = texel_density(m, SETS.index(name), RES)
+            ins = sel.astype(np.float64)
+
+            def blur(a, cm):
+                r = max(int(round(cm / 2 * dens)), 1)
+                for _ in range(2):
+                    a = iu.box_blur(a, r)
+                return a
+            img = np.zeros((RES, RES)); img[sel] = (w_t < 0.5)
+            near = np.clip(blur(img * ins, SHADOW_EDGE) / np.maximum(blur(ins, SHADOW_EDGE), 1e-6) * 8, 0, 1)[sel]
+            lum = np.zeros((RES, RES)); lum[sel] = tmp @ np.array([0.3, 0.59, 0.11])
+            good = np.zeros((RES, RES)); good[sel] = w_t > 0.9
+            ref = (blur(lum * good, SHADOW_REF) / np.maximum(blur(good, SHADOW_REF), 1e-6))[sel]
+            loc = (blur(lum * good, 0.3) / np.maximum(blur(good, 0.3), 1e-6))[sel]   # broad shadows, not hairs
+            wide = (blur(lum * good, 1.2) / np.maximum(blur(good, 1.2), 1e-6))[sel]
+            a, b = SHADOW_LEVEL
+            P = points[name][0]
+            dz = P[:, 2] - hem[0](P)
+            zone = (np.clip(np.minimum(dz - SHADOW_ZONE[0], SHADOW_ZONE[1] - dz) / 2, 0, 1)
+                    * np.clip((hem[1] - np.abs(P[:, 0])) / 2, 0, 1))
+            hb = 1 - np.clip(np.maximum(SHADOW_HEM[0] - dz, dz - SHADOW_HEM[1]) / 0.7, 0, 1)
+            loc = loc * (1 - hb) + wide * hb
+            dark = np.clip((a * ref - loc) / np.maximum(b * ref, 1e-6), 0, 1) * near * zone
+            w_t = w_t * (1 - dark)
+            print(f"   {name}: shadowed skin along the fill on {(dark > 0.1).sum()} texels", flush=True)
         # a soft edge: the photo weight fades out over EDGE_SOFT cm towards the unseen texels (within the islands)
         wgt = np.zeros((RES, RES))
         wgt[sel] = w_t

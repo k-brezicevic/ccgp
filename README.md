@@ -246,12 +246,18 @@ hanging arm in the side photo for the body behind it; each photo is colour-match
 hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
 looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo
-shifted there in height onto the front photo's hem, fading out 8 cm above and below; a photo whose hem is hidden (the
+shifted there in height onto the front photo's hem, fading out 8 cm above and below. That hem is not level: as in
+the front and back photos alike it rises from the inner thigh to the outer (male: 80.1 to 81.6 cm), a line fitted
+across the front photo's columns (`hem_line`) and taken smoothly round the thigh; the front photo stays as it is and
+the back photo moves by the difference of its own fitted line (smooth, where sector-by-sector shifts made the hem
+wavy); a photo whose hem is hidden (the
 side photo's, behind the hand) is left out near it, and nothing changes without a horizontal hem, as on the
 female's briefs (`register_hem`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
 colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
 one to the other and starting at each photo's own hem height where it ends, with no mirrored skin detail taken
-from the hem (`hem_fill`). The back photo also
+from the hem (`hem_fill`). In the groin the photos are shadowed next to what they do not see (the pouch, whose
+seams fail the skin test, and the inner thighs): skin there darker than its surroundings is left to the fill, or it
+showed as two dark streaks down the sides of the pouch onto the thighs (`SHADOW_*`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
