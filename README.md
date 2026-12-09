@@ -225,10 +225,8 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
 onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose (`side_skin_t.png`: the flank, the
 side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
-camera, so the rows of the shoulder are left out; it blends with the front / back shots by viewing angle; it is
-shifted in height so the underwear's leg hem meets the front shot's: the shots are separate shoots, the male's hem
-~3 cm apart, and the shift is measured around the front shot's hem and fades out 8 cm above and below it, none when
-there is no horizontal hem, as on the female's briefs: `register_hem`), the bald head close-ups and the hand close-ups (the back of the
+camera, so the rows of the shoulder are left out; it blends with the front / back shots by viewing angle), the
+bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
 differently from the mesh's) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
@@ -244,7 +242,13 @@ re-shoot in skin-coloured underwear without straps exists (also `head_side_bald_
 onto the original photo's silhouette, which the mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes
 `work/renders/<sex>_align_<view>.png`. Background, grey / white underwear and hair are masked out, and so is the
 hanging arm in the side photo for the body behind it; each photo is colour-matched, and its shading by viewing angle
-(skin turned away from the camera is darker) is divided out so the photos agree where they meet. The back photo also
+(skin turned away from the camera is darker) is divided out so the photos agree where they meet. The underwear's leg
+hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
+looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
+edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo
+shifted there in height onto the front photo's hem, fading out 8 cm above and below; a photo whose hem is hidden (the
+side photo's, behind the hand) is left out near it, and nothing changes without a horizontal hem, as on the
+female's briefs (`register_hem`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
