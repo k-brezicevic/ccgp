@@ -248,7 +248,10 @@ looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm abov
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo
 shifted there in height onto the front photo's hem, fading out 8 cm above and below; a photo whose hem is hidden (the
 side photo's, behind the hand) is left out near it, and nothing changes without a horizontal hem, as on the
-female's briefs (`register_hem`). The back photo also
+female's briefs (`register_hem`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
+colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
+one to the other and starting at each photo's own hem height where it ends, with no mirrored skin detail taken
+from the hem (`hem_fill`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in

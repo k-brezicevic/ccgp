@@ -881,9 +881,12 @@ def nearest_seed(seed, island):
     return sy, sx
 
 
-def fill_detail(col, w_t, island, density):
-    """detail ratio (H, W, 3) for the texels weakly or not seen (1 elsewhere), see DETAIL_*"""
+def fill_detail(col, w_t, island, density, exclude=None):
+    """detail ratio (H, W, 3) for the texels weakly or not seen (1 elsewhere), see DETAIL_*; exclude: texels not to
+    take detail from"""
     good = (w_t > 0.95) & (island >= 0)
+    if exclude is not None:
+        good &= ~exclude
     r = max(int(round(DETAIL_RADIUS * density / 2)), 1)
     wg = good.astype(np.float64)
     num = col * wg[..., None]
@@ -964,6 +967,11 @@ HEM_MAX = 4.0             # cm: the largest shift
 HEM_LINE = 3.0            # cm above the saturation step: how far up the hem's dark edge is looked for
 HEM_CLEAR = (2.0, 6.0)    # cm from the hem: a photo whose hem is not found there leaves out up to the first, fades in
                           # by the second
+HEM_ARC = 15.0            # deg: the inner thigh's synthesized hem (hem_fill) fades into the fill over this beyond its ends
+HEM_SPAN = (-3.5, 4.0)    # cm from the hem: the synthesized hem's extent below / above it (fading out over HEM_EDGE)
+HEM_EDGE = 2.0
+HEM_DETAIL = -2.0         # cm from the hem: the fill's skin detail left out above this, fading back in over HEM_EDGE
+                          # below it; and none of it taken from the photos' hem (from HEM_SPAN, all round the thigh)
 
 
 def hem_heights(v, P, N, arm, th, z0):
@@ -1013,10 +1021,10 @@ def register_hem(m, views):
     fading out HEM_FADE cm above and below). A photo whose hem is not found anywhere (the side photo: the hand
     hides the outer thigh) is left out within HEM_CLEAR of it. No clear horizontal hem (the female's briefs:
     diagonal leg openings) -> nothing changes
-    -> names of the changed views"""
+    -> names of the changed views, (hem z, thigh axis x, y, thigh radius) or None"""
     byname = {v.name: v for v in views}
     if "front" not in byname:
-        return set()
+        return set(), None
     tri_id, bary = rasterize_uv(m, SETS.index("Body"), 1024)
     _, P, N, arm = texel_points(m, tri_id, bary)
     keep = ~arm & (P[:, 2] > HEM_Z[0] - HEM_MAX - 3) & (P[:, 2] < HEM_Z[1] + HEM_MAX + 3)
@@ -1032,12 +1040,13 @@ def register_hem(m, views):
     if not np.isfinite(step).any() or np.nanmax(step) < HEM_STEP:
         print(f"   hem registration: no clear hem in the front photo (step "
               f"{np.nanmax(step) if np.isfinite(step).any() else 0:.3f})", flush=True)
-        return set()
+        return set(), None
     hem = float(zs[int(np.nanargmax(step)) + 2])
     # the thigh's axis at the hem (the legs mirror each other): angle 0 outwards, -90 to the front, 90 to the back
     V = m["P"]
     ring = V[(np.abs(V[:, 2] - (hem - 4)) < 1) & (V[:, 0] > 1) & (m["arm"] < 0.5)]
     cx, cy = (ring[:, 0].min() + ring[:, 0].max()) / 2, (ring[:, 1].min() + ring[:, 1].max()) / 2
+    radius = float(np.hypot(ring[:, 0] - cx, ring[:, 1] - cy).max())
     angle = lambda Q: np.degrees(np.arctan2(Q[:, 1] - cy, np.abs(Q[:, 0]) - cx))
     th = angle(P)
     print(f"   hem registration: front photo's hem at z {hem:.1f} cm (saturation step {np.nanmax(step):.3f}), "
@@ -1051,7 +1060,7 @@ def register_hem(m, views):
             print(f"   hem {v.name}: " + " ".join(f"{a:+.0f}:{z:.1f}" for a, z in zip(centres[ok], h[ok])), flush=True)
     if not np.isfinite(heights["front"][1]).any():
         print("   hem registration: the front photo's hem edge not found, nothing changed", flush=True)
-        return set()
+        return set(), None
     target = float(np.nanmedian(heights["front"][1]))          # the front photo's hem edge, levelled
     print(f"   hem registration: all hems to z {target:.2f} cm", flush=True)
     done = set()
@@ -1077,7 +1086,72 @@ def register_hem(m, views):
             return old(Q)
         v.to_px = to_px
         done.add(v.name)
-    return done
+    return done, (target, cx, cy, radius)
+
+
+def hem_fill(P, arm, col, w, hem):
+    """the inner thighs: no photo sees them (the front / back ones only edge-on), so the fill there had no hem and
+    the front and back hems ended in mid-air. The hem is drawn on round the inner thigh at its registered height:
+    the photos' colour across the hem (by height relative to it), measured where the front and the back photo still
+    see it best nearest the inner side, blended from one to the other along the inner arc
+    -> (weight, colour, weight of leaving out the skin detail, no detail from here) per texel, or None"""
+    target, cx, cy, radius = hem
+    th = np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]) - cx))
+    dz = P[:, 2] - target
+    leg = ~arm & (np.hypot(np.abs(P[:, 0]) - cx, P[:, 1] - cy) < 1.3 * radius) & (np.abs(P[:, 0]) > 0.5)
+    bins = np.arange(HEM_SPAN[0] - HEM_EDGE, HEM_SPAN[1] + HEM_EDGE + 1e-6, 0.1)
+    near = leg & (w > 0.9) & (dz > bins[0] - 0.1) & (dz < bins[-1] + 0.1)
+    bi = np.clip(np.round((dz - bins[0]) / 0.1).astype(int), 0, len(bins) - 1)
+    lum = col @ np.array([0.3, 0.59, 0.11])
+
+    def dark_line(b, lo=-2.0, hi=2.0):                       # the hem's dark edge (dz) among texels b, or nan
+        zs = np.arange(lo - 1, hi + 1 + 1e-6, 0.25)
+        pl = np.array([np.median(lum[b & (np.abs(dz - z) < 0.25)]) if (b & (np.abs(dz - z) < 0.25)).sum() >= 4
+                       else np.nan for z in zs])
+        if not np.isfinite(pl).all():
+            return np.nan
+        hp = pl - np.convolve(pl, np.ones(9) / 9, "same")
+        k = np.arange(4, len(zs) - 4)
+        return float(zs[k[np.argmin(hp[k])]])
+
+    ends = []
+    for side, sectors in (("front", np.arange(-180.0, 0.0, HEM_BIN)), ("back", np.arange(180.0 - HEM_BIN, -1e-6, -HEM_BIN))):
+        for t0 in sectors:                                    # from the inner side outwards: the first well seen
+            b = near & (th >= t0) & (th < t0 + HEM_BIN)
+            n = np.bincount(bi[b], minlength=len(bins))
+            if (n >= 6).all():
+                prof = np.array([np.median(col[b & (bi == k)], 0) for k in range(len(bins))])
+                prof = (np.roll(prof, 1, 0) + 2 * prof + np.roll(prof, -1, 0)) / 4
+                prof[0], prof[-1] = prof[1], prof[-2]
+                line = dark_line(b)
+                # where the photo's hem ends (the innermost 5 deg it still sees): the drawn hem starts at its height
+                fine = np.arange(-180.0, 0.0, 5.0) if side == "front" else np.arange(175.0, -1e-6, -5.0)
+                start = np.nan
+                for f0 in fine:
+                    start = dark_line(near & (th >= f0) & (th < f0 + 5))
+                    if np.isfinite(start):
+                        break
+                if not np.isfinite(line) or not np.isfinite(start):
+                    line = start = 0.0
+                ends.append((t0 + HEM_BIN / 2, prof, line, start))
+                print(f"   inner-thigh hem: {side} profile from the sector at {t0 + HEM_BIN / 2:+.1f} deg (hem edge "
+                      f"{line:+.2f} cm), the photo's hem ends at {start:+.2f} cm", flush=True)
+                break
+    if len(ends) < 2:
+        print("   inner-thigh hem: the front / back photos' hem not seen, none drawn", flush=True)
+        return None
+    (tf, pf, lf, sf), (tb, pb, lb, sb) = ends
+    arc = (tf - tb) % 360                                     # from the front end through the inner side (180)
+    a = (tf - th) % 360
+    a = np.where(a > 180 + arc / 2, a - 360, a)               # beyond the front end: negative
+    u = np.clip(a / arc, 0, 1)[:, None]
+    L = sf * (1 - u[:, 0]) + sb * u[:, 0]                   # the drawn hem's height, from one photo's to the other's
+    at = lambda l: np.clip(np.round((dz - L + l - bins[0]) / 0.1).astype(int), 0, len(bins) - 1)
+    c = pf[at(lf)] * (1 - u) + pb[at(lb)] * u
+    ang = np.clip(1 - np.maximum(-a, a - arc) / HEM_ARC, 0, 1)
+    zw = np.clip(np.minimum(dz - HEM_SPAN[0], HEM_SPAN[1] - dz) / HEM_EDGE + 1, 0, 1)
+    dw = np.clip((dz - HEM_DETAIL) / HEM_EDGE + 1, 0, 1)
+    return ang * zw * leg, c, ang * np.minimum(zw, dw) * leg, leg & (zw > 0)
 
 
 def angle_shading(v, P, N, c, w, label):
@@ -1543,12 +1617,12 @@ def build(sex):
             print(f"   {v.name}: arm mask {100 * (v.build_arm_mask(m) > 0.5).mean():.1f}% of the photo", flush=True)
     for v in views[:n_main]:
         prepare(v)
-    shifted = register_hem(m, views[:n_main])
+    shifted, hem = register_hem(m, views[:n_main])
     for v in views[:n_main]:
         if v.name in shifted:                                      # projection changed: depth and masks again
             prepare(v)
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
-    texels, islands = {}, {}
+    texels, islands, points = {}, {}, {}
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
@@ -1588,6 +1662,7 @@ def build(sex):
                 c, w, zf = samples[k]
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
         texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None, (tri_id[sel], bary[sel]))
+        points[name] = (P, arm)
         islands[name] = uv_islands(m, si, tri_id)
         if name == "Head":
             shade = nostril_shade(m, P, N, face)
@@ -1725,8 +1800,15 @@ def build(sex):
         tmp, w = seen_col[name], seen_w[name]
         fill = (fill_v[m["tris"][t]] * bary[:, :, None]).sum(1)
         col = np.zeros((RES, RES, 3))
-        col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         plain = np.zeros((RES, RES))
+        hemw = np.zeros((RES, RES))
+        hemx = np.zeros((RES, RES), bool)
+        if name == "Body" and hem is not None:                # the hem round the inner thighs (hem_fill)
+            hf = hem_fill(*points[name], tmp, w, hem)
+            if hf is not None:
+                hemw[sel], hemx[sel] = hf[2], hf[3]
+                fill = fill * (1 - hf[0][:, None]) + hf[1] * hf[0][:, None]
+        col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)
             ps, pc = foot_plain(m, t, bary, col[sel])
             col[sel] = col[sel] * (1 - ps[:, None]) + pc * ps[:, None]
@@ -1735,8 +1817,10 @@ def build(sex):
         if DETAIL:
             seen_img = np.zeros((RES, RES, 3)); seen_img[sel] = tmp
             w_img = np.zeros((RES, RES)); w_img[sel] = w
-            det, n_det = fill_detail(seen_img, w_img, islands[name], texel_density(m, SETS.index(name), RES))
-            out = out * (det * (1 - plain[..., None]) + plain[..., None])
+            det, n_det = fill_detail(seen_img, w_img, islands[name], texel_density(m, SETS.index(name), RES),
+                                     hemx)
+            keep = np.maximum(plain, hemw)[..., None]        # the plain feet, the drawn hem: no detail
+            out = out * (det * (1 - keep) + keep)
             if DEBUG_SEEN:
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
