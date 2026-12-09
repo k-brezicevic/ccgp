@@ -1282,13 +1282,13 @@ def hem_fill(P, arm, col, w, hem):
     lum = col @ np.array([0.3, 0.59, 0.11])
 
     def dark_line(b, lo=-2.0, hi=2.0):                       # the hem's dark edge (dz) among texels b, or nan
-        zs = np.arange(lo - 1, hi + 1 + 1e-6, 0.25)
-        pl = np.array([np.median(lum[b & (np.abs(dz - z) < 0.25)]) if (b & (np.abs(dz - z) < 0.25)).sum() >= 4
+        zs = np.arange(lo - 1, hi + 1 + 1e-6, 0.1)
+        pl = np.array([np.median(lum[b & (np.abs(dz - z) < 0.15)]) if (b & (np.abs(dz - z) < 0.15)).sum() >= 3
                        else np.nan for z in zs])
         if not np.isfinite(pl).all():
             return np.nan
-        hp = pl - np.convolve(pl, np.ones(9) / 9, "same")
-        k = np.arange(4, len(zs) - 4)
+        hp = pl - np.convolve(pl, np.ones(21) / 21, "same")
+        k = np.arange(10, len(zs) - 10)
         return float(zs[k[np.argmin(hp[k])]])
 
     ends = []
@@ -1303,16 +1303,29 @@ def hem_fill(P, arm, col, w, hem):
                 line = dark_line(b)
                 # where the photo's hem ends (the innermost 5 deg it still sees): the drawn hem starts at its height
                 fine = np.arange(-180.0, 0.0, 5.0) if side == "front" else np.arange(175.0, -1e-6, -5.0)
-                start = np.nan
+                start, at0 = np.nan, t0 + HEM_BIN / 2
                 for f0 in fine:
                     start = dark_line(near & (th >= f0) & (th < f0 + 5))
                     if np.isfinite(start):
+                        at0 = f0 + 2.5
                         break
+                # the colours across the hem from right where the photo's hem ends, if it sees enough there (the
+                # band's stitching sits a little differently further out: it would not line up)
+                tj = th - at0 if side == "front" else at0 - th      # towards the photo positive
+                bj = near & (tj > -3) & (tj < 12)
+                src = f"the sector at {t0 + HEM_BIN / 2:+.1f} deg"
+                if np.isfinite(start) and (np.bincount(bi[bj], minlength=len(bins)) >= 3).all():
+                    pj = np.array([np.median(col[bj & (bi == k)], 0) for k in range(len(bins))])
+                    pj = (np.roll(pj, 1, 0) + 2 * pj + np.roll(pj, -1, 0)) / 4
+                    pj[0], pj[-1] = pj[1], pj[-2]
+                    lj = dark_line(bj)
+                    if np.isfinite(lj):
+                        prof, line, src = pj, lj, "where its hem ends"
                 if not np.isfinite(line) or not np.isfinite(start):
                     line = start = 0.0
-                ends.append((t0 + HEM_BIN / 2, prof, line, start))
-                print(f"   inner-thigh hem: {side} profile from the sector at {t0 + HEM_BIN / 2:+.1f} deg (hem edge "
-                      f"{line:+.2f} cm), the photo's hem ends at {start:+.2f} cm", flush=True)
+                ends.append((at0, prof, line, start))
+                print(f"   inner-thigh hem: {side} profile from {src} (hem edge "
+                      f"{line:+.2f} cm), the photo's hem ends at {at0:+.1f} deg, {start:+.2f} cm", flush=True)
                 break
     if len(ends) < 2:
         print("   inner-thigh hem: the front / back photos' hem not seen, none drawn", flush=True)
