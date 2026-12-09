@@ -225,7 +225,10 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
 onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose (`side_skin_t.png`: the flank, the
 side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
-camera, so the rows of the shoulder are left out), the bald head close-ups and the hand close-ups (the back of the
+camera, so the rows of the shoulder are left out; it blends with the front / back shots by viewing angle; it is
+shifted in height so the underwear's leg hem meets the front shot's: the shots are separate shoots, the male's hem
+~3 cm apart, and the shift is measured around the front shot's hem and fades out 8 cm above and below it, none when
+there is no horizontal hem, as on the female's briefs: `register_hem`), the bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
 differently from the mesh's) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
