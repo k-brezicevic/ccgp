@@ -100,11 +100,24 @@ CROTCH_EXTEND = 0.6
 # the front photo on the strip's front and the gap's top corners, which face mostly down (facing^3 < the seen
 # threshold left them to the fill): facing^1 inside this box (|x| cm, z cm)
 CROTCH_FACING = {"female": (3.0, 78.5, 81.0)}
-# the strip between the legs (crotch_strip; build_crotch.py makes it ~2.3 cm wide): no photo sees it, and the fill drew
-# it as skin. |x| (cm) inside STRIP[0] (fading over the next STRIP[1]), below STRIP[2] cm (fading over 1.5 cm) and
-# above STRIP[3] cm (the leg creases, fading over 0.4 cm below: not on the inner thighs): the briefs' fabric, its
-# colour from the photos' gusset at the front and the back end, blended along it
-STRIP = {"female": (1.1, 0.3, 80.5, 79.0)}
+# the strip between the legs (crotch_strip): the gap's ceiling, 2.4-3.8 cm wide (build_crotch.py), which no photo
+# sees and the fill drew as skin. Texels facing down (normal z below -STRIP[1], full at -STRIP[2]) within |x| <
+# STRIP[0] cm, between STRIP[3] and STRIP[4] cm high, get the briefs lofted from the photos' ends of the strip: the
+# cross-section of the front photo's gusset just above the gap (z within STRIP_FRONT cm) and of the back photo's
+# briefs just above the gap (STRIP_BACK), each from crease to crease (the darkest bins beside the middle; +-1.5 cm
+# where there are none, as at the back), stretched
+# across the ceiling's width and blended along it, so its fabric and the shadowed creases at its edges run on from
+# the front into the back
+STRIP = {"female": (3.0, 0.3, 0.6, 78.6, 81.0)}
+STRIP_FRONT = (79.5, 80.3)
+STRIP_BACK = (79.3, 80.1)
+# the inner thighs' fill (no photo sees them; the mirrored detail was streaky, and off deep in the gap): the skin grain
+# of the inner thighs by the crotch in <name>.png (a view from below the feet, the thighs pressed together: it does not
+# see the gap, so it is not projected), its high-pass over BOTTOM_DETAIL_BLUR px, tiled (mirrored) over the texels' y
+# and z at (cm per px across, along the leg; the view foreshortens the thighs along them), between BOTTOM_DETAIL_Z cm
+BOTTOM_DETAIL = {"female": ("bottom_skin", [(400, 505, 490, 640), (532, 512, 645, 640)], (0.12, 0.2))}
+BOTTOM_DETAIL_BLUR = 4
+BOTTOM_DETAIL_Z = (58.0, 81.0)
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
@@ -533,27 +546,94 @@ def crotch_photo(sex, img, sil, valid, rv, extend):
     return img, np.maximum(valid, box * inner)
 
 
-def crotch_strip(sex, P, col, w):
-    """the fabric strip under the female crotch (STRIP), which no photo sees -> (weight, colour) per texel, or None"""
-    sx, soft, ztop, zbot = STRIP[sex]
-    x, y, z = np.abs(P[:, 0]), P[:, 1], P[:, 2]
+def crotch_strip(sex, P, N, col, w):
+    """the fabric strip under the female crotch (STRIP), which no photo sees -> (weight, colour, no-detail) per texel,
+    or None"""
+    sx, n0, n1, zlo, zhi = STRIP[sex]
+    xs, y, z = P[:, 0], P[:, 1], P[:, 2]
+    x = np.abs(xs)
     seen = w > 0.8
-    front = seen & (x < 1.0) & (z > ztop - 1.0) & (z < ztop + 0.5) & (y < 0)
-    back = seen & (x < 1.5) & (z > ztop - 2.5) & (z < ztop + 1.5) & (y > 5) & (y < 16)
-    if front.sum() < 20 or back.sum() < 20:
+    zone = (x < sx) * np.clip((z - zlo) / 0.3, 0, 1) * np.clip((zhi - z) / 0.3, 0, 1)
+    down = np.clip((-N[:, 2] - n0) / (n1 - n0), 0, 1)
+    ceil = (zone * down > 0.5) & ~seen
+    if ceil.sum() < 100:
         return None
-    cf, cb = np.median(col[front], 0), np.median(col[back], 0)
-    yf, yb = y[front].mean(), y[back].mean()
-    t = np.clip((y - yf) / (yb - yf), 0, 1)[:, None]
-    wgt = (np.clip((sx + soft - x) / soft, 0, 1) * np.clip((ztop - z) / 1.5, 0, 1) * np.clip((z - zbot + 0.4) / 0.4, 0, 1)
-           * (y > yf - 2) * (y < yb + 2))
-    print("   crotch strip: fabric from the front (y %.1f) to the back (y %.1f), %d texels" % (yf, yb, (wgt > 0).sum()),
+    ya, yb = np.percentile(y[ceil], [3, 97])
+
+    def profile(m, name):
+        """median colour per 0.1 cm of x over the seen texels m, between the creases -> (x of the bins, colours)"""
+        bins = np.arange(-3.0, 3.01, 0.1)
+        k = np.round((xs[m] + 3.0) / 0.1).astype(int)
+        prof = np.full((len(bins), 3), np.nan)
+        for i in np.unique(k):
+            if (k == i).sum() >= 3:
+                prof[i] = np.median(col[m][k == i], 0)
+        ok = ~np.isnan(prof[:, 0])
+        if ok.sum() < 20:
+            return None
+        prof = np.stack([np.interp(bins, bins[ok], prof[ok, c]) for c in range(3)], 1)
+        prof = np.stack([np.convolve(np.pad(prof[:, c], 1, mode="edge"), np.ones(3) / 3, "valid") for c in range(3)], 1)
+        lum = prof @ np.array([0.3, 0.59, 0.11])
+        side = lambda lo, hi: np.argmin(np.where((bins > lo) & (bins < hi), lum, np.inf))
+        il, ir = side(-2.5, -0.4), side(0.4, 2.5)
+        mid = np.median(lum[np.abs(bins) < 0.35])
+        if min(lum[il], lum[ir]) > 0.8 * mid:            # no creases (the back's briefs at the gap): +-1.5 cm
+            il, ir = np.argmin(np.abs(bins + 1.5)), np.argmin(np.abs(bins - 1.5))
+        print("   crotch strip %s: creases at x %.1f / %.1f cm" % (name, bins[il], bins[ir]), flush=True)
+        return bins[il:ir + 1], prof[il:ir + 1]
+
+    pf = profile(seen & (y < -3) & (z > STRIP_FRONT[0]) & (z < STRIP_FRONT[1]) & (x < 3), "front")
+    pb = profile(seen & (y > 5) & (y < 16) & (z > STRIP_BACK[0]) & (z < STRIP_BACK[1]) & (x < 3), "back")
+    if pf is None or pb is None:
+        return None
+    # the ceiling's half width per 0.25 cm along y (its outermost texel facing down), smoothed along y
+    c2 = zone * down > 0.5
+    yy = np.arange(ya - 2, yb + 2.25, 0.25)
+    k = np.clip(np.round((y[c2] - yy[0]) / 0.25).astype(int), 0, len(yy) - 1)
+    edge = np.full(len(yy), np.nan)
+    for i in np.unique(k):
+        edge[i] = np.percentile(x[c2][k == i], 98)
+    ok = ~np.isnan(edge)
+    edge = np.interp(yy, yy[ok], edge[ok])
+    edge = np.convolve(np.pad(edge, 4, mode="edge"), np.ones(9) / 9, "valid")
+    s_ = np.clip(xs / np.maximum(np.interp(y, yy, edge), 0.3), -1, 1)       # -1 .. 1 across the ceiling
+
+    def at(pr):
+        bx, pc = pr
+        u = (s_ + 1) / 2 * (bx[-1] - bx[0]) + bx[0]
+        return np.stack([np.interp(u, bx, pc[:, c]) for c in range(3)], 1)
+
+    t = np.clip((y - ya) / (yb - ya), 0, 1)
+    t = (t * t * (3 - 2 * t))[:, None]
+    colour = at(pf) * (1 - t) + at(pb) * t
+    wgt = (zone * down * np.clip((y - ya + 1.0 - 2.5 * np.clip((x - 1.1) / 0.4, 0, 1)) / 1.0, 0, 1)
+           * np.clip((yb + 1.0 - y) / 1.0, 0, 1))      # (beside the gusset starting 2.5 cm further back: the wall tops
+    # at the gap's front corners, which face forward-down, stay skin)
+    print("   crotch strip: lofted from the front (y %.1f) to the back (y %.1f), %d texels" % (ya, yb, (wgt > 0.05).sum()),
           flush=True)
     # the inner-thigh walls deep in the gap (fill, beside the strip): no mirrored skin detail either (its nearest
     # sources are the photos' stair-stepped gap edge, which CROTCH_BOX counts)
-    walls = (np.clip((2.0 - x) / 0.5, 0, 1) * np.clip((z - 73.0) / 1.0, 0, 1) * np.clip((ztop - z) / 1.0, 0, 1)
-             * (y > yf - 2) * (y < yb + 2) * (w < 0.5))
-    return wgt, cf * (1 - t) + cb * t, np.maximum(wgt, walls)
+    walls = (np.clip((2.0 - x) / 0.5, 0, 1) * np.clip((z - 73.0) / 1.0, 0, 1) * np.clip((zhi - z) / 1.0, 0, 1)
+             * (y > ya - 3) * (y < yb + 3) * (w < 0.5)) * (1 - down)
+    return wgt, colour, np.maximum(wgt, walls)
+
+
+def bottom_detail(sex):
+    """BOTTOM_DETAIL: the inner thighs' skin grain from the view from below -> list of (h, w) multipliers, or None"""
+    name, boxes, _ = BOTTOM_DETAIL[sex]
+    p = os.path.join(C.REF, sex, name + ".png")
+    if not os.path.exists(p):
+        return None
+    img = srgb_to_lin(iu.load_rgb(p))
+    L = img @ np.array([0.3, 0.59, 0.11])
+    out = []
+    for x0, y0, x1, y1 in boxes:
+        a = L[y0:y1, x0:x1].astype(np.float32)
+        b = a
+        for _ in range(2):
+            b = iu.box_blur(b, BOTTOM_DETAIL_BLUR)
+        out.append(np.clip(a / np.maximum(b, 1e-6), 0.75, 1.3))
+    return out
 
 
 def views_for(sex, z_neck, nape=None):
@@ -1954,7 +2034,7 @@ def build(sex):
         if v.name in shifted:                                      # projection changed: depth and masks again
             prepare(v)
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
-    texels, islands, points = {}, {}, {}
+    texels, islands, points, normals = {}, {}, {}, {}
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES)
         sel, P, N, arm = texel_points(m, tri_id, bary)
@@ -1995,6 +2075,7 @@ def build(sex):
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
         texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None, (tri_id[sel], bary[sel]))
         points[name] = (P, arm)
+        normals[name] = N
         islands[name] = uv_islands(m, si, tri_id)
         if name == "Head":
             shade = nostril_shade(m, P, N, face)
@@ -2169,11 +2250,33 @@ def build(sex):
                 c = hf[1] * (1 - hf[6][:, None]) + hf[1] * fill / np.maximum(hf[5], 1e-6) * hf[6][:, None]
                 fill = fill * (1 - hf[0][:, None]) + c * hf[0][:, None]
                 fill = fill * (1 + (hf[2] - 1) * hf[3][:, None])
+        cs = None
         if name == "Body" and sex in STRIP:                   # the fabric strip between the legs (crotch_strip)
-            cs = crotch_strip(sex, points[name][0], tmp, w)
+            cs = crotch_strip(sex, points[name][0], normals[name], tmp, w)
             if cs is not None:
                 fill = fill * (1 - cs[0][:, None]) + cs[1] * cs[0][:, None]
                 hemw[sel] = np.maximum(hemw[sel], cs[2])      # fabric, deep walls: no mirrored skin detail
+        grain = None
+        if name == "Body" and sex in BOTTOM_DETAIL:          # the inner thighs' fill: the view from below's grain
+            ex = bottom_detail(sex)
+            if ex is not None:
+                P_, N_ = points[name][0], normals[name]
+                sy, sz = BOTTOM_DETAIL[sex][2]
+                z0, z1 = BOTTOM_DETAIL_Z
+                inner = np.clip((-N_[:, 0] * np.sign(P_[:, 0]) - 0.2) / 0.3, 0, 1)    # facing the other thigh
+                ww = (inner * np.clip((0.6 - w) / 0.3, 0, 1) * np.clip((P_[:, 2] - z0) / 3.0, 0, 1)
+                      * np.clip((z1 - P_[:, 2]) / 1.0, 0, 1) * (np.abs(P_[:, 0]) < 12))
+                if cs is not None:
+                    ww = ww * (1 - cs[0])                     # (not the strip's fabric)
+                mi = lambda t, n: np.where(np.mod(t, 2 * n) < n, np.mod(t, 2 * n), 2 * n - 1 - np.mod(t, 2 * n)).astype(int)
+                r = np.ones(len(P_))
+                for k, e in enumerate(ex):                    # (left / right thigh: its own in the photo)
+                    h_, w_ = e.shape
+                    v = e[mi((84.0 - P_[:, 2]) / sz, h_), mi((P_[:, 1] + 10.0) / sy, w_)]
+                    r = np.where((P_[:, 0] > 0) if k == 0 else (P_[:, 0] <= 0), v, r)
+                grain = np.ones((RES, RES)); grain[sel] = 1 + (r - 1) * ww
+                hemw[sel] = np.maximum(hemw[sel], ww)         # (instead of the mirrored detail)
+                print(f"   bottom view: inner-thigh grain on {(ww > 0.05).sum()} texels", flush=True)
         col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)
             ps, pc = foot_plain(m, t, bary, col[sel])
@@ -2187,6 +2290,8 @@ def build(sex):
                                      hemx)
             keep = np.maximum(plain, hemw)[..., None]        # the plain feet, the drawn hem: no detail
             out = out * (det * (1 - keep) + keep)
+        if grain is not None:
+            out = out * grain[..., None]
             if DEBUG_SEEN:
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))

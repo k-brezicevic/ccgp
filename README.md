@@ -270,8 +270,12 @@ and back photos away 3-4 cm around the gap: there they count wherever inside the
 briefs reach down to the gap as in the photos (eroded only 1 px there, `CROTCH_ERODE`; the front photo also counts
 on the mostly downward-facing strip front, `CROTCH_FACING`, and its colour is carried 0.6 cm down into the gap's top
 corners, which sit lower on the mesh, `CROTCH_EXTEND`: the shadowed creases meet at the gap with no smeared fill). The strip between her legs, which no photo sees, is drawn as the
-briefs' fabric, its colour blended from the photos' gusset at the front to the back (`STRIP`); the inner-thigh walls
-deep in the gap get no mirrored skin detail. The back photo also
+briefs' fabric, lofted from the photos' ends of it: the front photo's gusset just above the gap (its fabric and the
+two shadowed creases) and the back photo's briefs just above the gap, each a cross-section stretched across the gap's
+downward-facing ceiling and blended along it, so the gusset and its creases run on into the back (`STRIP*`); the inner-thigh walls
+deep in the gap get no mirrored skin detail. Instead the inner thighs' fill (crotch to mid-thigh) gets the skin grain
+of the inner thighs in `bottom_skin.png`, a view up from below the feet (its high-pass, tiled; the thighs are pressed
+together there, so it is not projected: `BOTTOM_DETAIL`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
