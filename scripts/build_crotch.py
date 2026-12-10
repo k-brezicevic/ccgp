@@ -18,7 +18,14 @@ is not changed):
     ROUND_FADE (z) from the lower thighs, where the gap opens anyway. Walls only move outward.
   - the top row of the walls up toward the strip by up to LIFT (cm), over LIFT_Z: the strip's edges become the
     leg creases, so the underside between the legs is a narrow strip (~2.3 cm wide), rounded into the thighs.
-  - the thigh beyond the wall follows with a falloff (FALLOFF cm in x), so the thigh stays smooth.
+  - the strip between the legs and the walls' top raised by RAISE (cm; growing over the walls' height and fading
+    above the strip, RAISE_Z): in the front photo the gap ends at ~79.5 cm, where the shadowed creases of the leg
+    openings meet, not at the hull's ~78.4 (whose underside then showed under the creases). The renders are
+    orthographic, so the gap seen from the front ends at the strip's lowest point: the whole strip is raised (the
+    back photo's gap ends ~1 cm lower; there the notch is a little taller).
+  - the thighs' front-inner corners (CORNER) raised with the strip and a little more, so the thigh below the
+    crease faces forward up to the front photo's shadow line.
+  - the thigh beyond the walls follows with a falloff (FALLOFF cm in x), so the thigh stays smooth.
 female_base: every shape key gets the same offsets (the Basis and the expressions); base_shared: Body_Sex. The
 offsets of the last run are kept (point attribute "crotch_d", cm), so a rerun replaces them instead of adding up.
 The FBX files are re-exported.
@@ -34,12 +41,18 @@ import common as C  # noqa: E402
 from fbx_export import export_ue_fbx  # noqa: E402
 
 ZONE_Y = (-9.0, 12.5)            # cm: the crotch's depth (front of the thighs .. the gluteal folds)
+ZONE_Y_SOFT = 1.5                # cm: the raise fades out over this beyond ZONE_Y
 WALL_X = 1.6                     # cm: vertices nearer the midline than this (and off it) are the inner-thigh walls
 WALL_Z = (69.0, 78.0)            # cm: the walls' height range (the strip, at ~78.4, stays)
 ROUND_YC = 1.0                   # cm: the thighs come closest here (the middle of the walls' depth)
 ROUND = (10.0, 3.5)              # cm: semi-axes of the round inner thigh in plan (along y, along x)
 ROUND_FADE = (70.0, 73.0)        # cm: the roundness fades in over this (z)
 LIFT, LIFT_Z = 0.45, (76.5, 77.7)   # cm: the walls' top row is lifted toward the strip by up to this, over this z
+RAISE = 1.05                     # cm: the strip and the walls' top raised by this: the front photo's gap ends at ~79.5
+RAISE_Z = (72.5, 77.7, 78.6, 82.5)   # cm: the raise grows from 0 to full over the first two, fades over the last two
+CORNER = (-4.5, 3.3, 0.8, (76.5, 78.0))   # the thighs' front-inner corner and the walls' front column (y < [0], |x| < [1] cm): raised with the
+                                 # strip, and by [2] cm more over the z range [3], so the thigh below the crease faces
+                                 # forward up to the front photo's shadow line (not a downward ledge beside the gap)
 FALLOFF = 4.0                    # cm: the push fades out over this distance outward from the wall
 SIGMA = 1.5                      # cm: spreading the walls' push to the thigh beyond (in y, z)
 
@@ -54,34 +67,47 @@ def gap(z):
     return 0.72 + 0.43 * smooth(75.5, 77.7, z)
 
 
+def raise_z(z):
+    """the raise (cm) of the strip and the inner-thigh walls by height"""
+    a, b, c, d = RAISE_Z
+    return RAISE * np.where(z < c, smooth(a, b, z), 1 - smooth(c, d, z))
+
+
 def offsets(P):
     """per-vertex offsets (cm) for the female positions P (cm)"""
     x, y, z = P[:, 0], P[:, 1], P[:, 2]
     ax = np.abs(x)
-    zone = (y > ZONE_Y[0]) & (y < ZONE_Y[1]) & (z > WALL_Z[0] - 3) & (z < WALL_Z[1] + 1) & (ax < 8)
-    wall = zone & (ax > 0.3) & (ax < WALL_X) & (z > WALL_Z[0]) & (z < WALL_Z[1])
+    wy = np.clip((y - ZONE_Y[0]) / ZONE_Y_SOFT + 1, 0, 1) * np.clip((ZONE_Y[1] - y) / ZONE_Y_SOFT + 1, 0, 1)
+    zone = (wy > 0) & (z > WALL_Z[0] - 3) & (z < RAISE_Z[3]) & (ax < 8)
+    wall = zone & (ax > 0.3) & (ax < WALL_X) & (z > WALL_Z[0]) & (z < WALL_Z[1]) & (y > ZONE_Y[0]) & (y < ZONE_Y[1])
+    corner = zone & (y < CORNER[0]) & (ax > 0.3) & (ax < CORNER[1]) & (z > WALL_Z[0]) & (z < RAISE_Z[2])
+    core = (zone & (ax < WALL_X) & (z > WALL_Z[0])) | corner     # the walls, the strip between them, the corners
     dy = np.clip((y - ROUND_YC) / ROUND[0], -1, 1)
     xt = gap(z) + ROUND[1] * (1 - np.sqrt(1 - dy ** 2)) * smooth(*ROUND_FADE, z)
     push = np.where(wall, np.maximum(xt - ax, 0), 0)
-    lift = np.where(wall, LIFT * smooth(*LIFT_Z, z), 0)
+    up = (np.where(core, raise_z(z) * wy, 0) + np.where(wall, LIFT * smooth(*LIFT_Z, z), 0)
+          + np.where(corner, CORNER[2] * smooth(*CORNER[3], z), 0))
     D = np.zeros_like(P)
-    iw = np.nonzero(wall)[0]
+    iw, ic = np.nonzero(wall)[0], np.nonzero(core)[0]
     D[iw, 0] = np.sign(x[iw]) * push[iw]
-    D[iw, 2] = lift[iw]
-    # the thigh beyond each wall: the walls' push, spread in (y, z) and fading outward
-    io = np.nonzero(zone & ~wall & (ax > 0.3))[0]
+    D[ic, 2] = up[ic]
+    # the thigh beyond: the walls' push and the raise, spread in (y, z) and fading outward
+    io = np.nonzero(zone & ~core)[0]
     if len(io) and len(iw):
         d2 = (y[io, None] - y[None, iw]) ** 2 + (z[io, None] - z[None, iw]) ** 2
         same = np.sign(x[io, None]) == np.sign(x[None, iw])
         g = np.exp(-d2 / (2 * SIGMA ** 2)) * same
         gs = np.maximum(g.sum(1), 1e-9)
-        p_o = g @ push[iw] / gs
-        l_o = g @ lift[iw] / gs
         xw = g @ ax[iw] / gs
         near = np.clip(g.sum(1) / 0.5, 0, 1)         # fades where no wall vertex is near in (y, z)
-        f = np.clip(1 - (ax[io] - xw) / FALLOFF, 0, 1) * near
-        D[io, 0] = np.sign(x[io]) * p_o * f
-        D[io, 2] = l_o * f
+        D[io, 0] = np.sign(x[io]) * (g @ push[iw] / gs) * np.clip(1 - (ax[io] - xw) / FALLOFF, 0, 1) * near
+    if len(io) and len(ic):
+        d2 = (y[io, None] - y[None, ic]) ** 2 + (z[io, None] - z[None, ic]) ** 2
+        g = np.exp(-d2 / (2 * SIGMA ** 2))
+        gs = np.maximum(g.sum(1), 1e-9)
+        xc = g @ ax[ic] / gs
+        near = np.clip(g.sum(1) / 0.5, 0, 1)
+        D[io, 2] = (g @ up[ic] / gs) * np.clip(1 - (ax[io] - xc) / FALLOFF, 0, 1) * near
     return D
 
 

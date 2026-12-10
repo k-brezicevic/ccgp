@@ -97,7 +97,7 @@ CROTCH_BOX_SOFT = 0.8
 # it as skin. |x| (cm) inside STRIP[0] (fading over the next STRIP[1]), below STRIP[2] cm (fading over 1.5 cm) and
 # above STRIP[3] cm (the leg creases, fading over 0.4 cm below: not on the inner thighs): the briefs' fabric, its
 # colour from the photos' gusset at the front and the back end, blended along it
-STRIP = {"female": (1.3, 0.4, 79.5, 77.8)}
+STRIP = {"female": (1.1, 0.3, 80.5, 79.0)}
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
