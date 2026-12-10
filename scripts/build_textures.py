@@ -87,6 +87,17 @@ SHADOW_ZONE = (-10.0, 8.0)   # SHADOW_EDGE cm of the fill, the fill takes over (
                           # of the pouch onto the thighs). Only between the thighs' axes, this far below / above the hem
 SHADOW_HEM = (-1.5, 0.5)  # cm from the hem: its dark line is no shadow, so there shading counts only over 1.2 cm (not
                           # the 0.3 cm elsewhere, which leaves out the hairs), fading back over 0.7 cm beyond
+# the female crotch in the front and back photos (crotch_photo): the briefs' gusset meets the leg gap there, and its
+# shadowed creases, the shadowed inner thighs and the dark gap fail the skin test and the fabric margin, which threw
+# the photos away 3-4 cm around the gap (the fill then drew light skin there: a web between the thighs). In this box
+# (|x| cm, z cm; feathered inwards over CROTCH_BOX_SOFT cm) the photos count wherever they are inside the silhouette
+CROTCH_BOX = {"female": (3.5, 74.0, 83.0)}
+CROTCH_BOX_SOFT = 0.8
+# the strip between the legs (crotch_strip; build_crotch.py makes it ~2.3 cm wide): no photo sees it, and the fill drew
+# it as skin. |x| (cm) inside STRIP[0] (fading over the next STRIP[1]), below STRIP[2] cm (fading over 1.5 cm) and
+# above STRIP[3] cm (the leg creases, fading over 0.4 cm below: not on the inner thighs): the briefs' fabric, its
+# colour from the photos' gusset at the front and the back end, blended along it
+STRIP = {"female": (1.3, 0.4, 79.5, 77.8)}
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
@@ -486,6 +497,41 @@ def skin_median(img_lin, valid):
     return np.median(img_lin[valid > 0.99], 0)
 
 
+def crotch_photo(sex, sil, valid, rv):
+    """the front / back photo's valid weights at the female crotch (CROTCH_BOX): counted wherever inside the
+    silhouette"""
+    bx, bz0, bz1 = CROTCH_BOX[sex]
+    rr, cc = np.mgrid[0:valid.shape[0], 0:valid.shape[1]].astype(np.float64)
+    x, z = np.abs(rv.u_of_col(cc)), rv.z_of_row(rr)
+    box = (np.clip((bx - x) / CROTCH_BOX_SOFT, 0, 1) * np.clip((z - bz0) / CROTCH_BOX_SOFT, 0, 1)
+           * np.clip((bz1 - z) / CROTCH_BOX_SOFT, 0, 1))
+    inner = (iu.box_blur(sil.astype(np.float32), 4) > 0.99).astype(np.float32)    # (as skin_valid's erode)
+    return np.maximum(valid, box * inner)
+
+
+def crotch_strip(sex, P, col, w):
+    """the fabric strip under the female crotch (STRIP), which no photo sees -> (weight, colour) per texel, or None"""
+    sx, soft, ztop, zbot = STRIP[sex]
+    x, y, z = np.abs(P[:, 0]), P[:, 1], P[:, 2]
+    seen = w > 0.8
+    front = seen & (x < 1.0) & (z > ztop - 1.0) & (z < ztop + 0.5) & (y < 0)
+    back = seen & (x < 1.5) & (z > ztop - 2.5) & (z < ztop + 1.5) & (y > 5) & (y < 16)
+    if front.sum() < 20 or back.sum() < 20:
+        return None
+    cf, cb = np.median(col[front], 0), np.median(col[back], 0)
+    yf, yb = y[front].mean(), y[back].mean()
+    t = np.clip((y - yf) / (yb - yf), 0, 1)[:, None]
+    wgt = (np.clip((sx + soft - x) / soft, 0, 1) * np.clip((ztop - z) / 1.5, 0, 1) * np.clip((z - zbot + 0.4) / 0.4, 0, 1)
+           * (y > yf - 2) * (y < yb + 2))
+    print("   crotch strip: fabric from the front (y %.1f) to the back (y %.1f), %d texels" % (yf, yb, (wgt > 0).sum()),
+          flush=True)
+    # the inner-thigh walls deep in the gap (fill, beside the strip): no mirrored skin detail either (its nearest
+    # sources are the photos' stair-stepped gap edge, which CROTCH_BOX counts)
+    walls = (np.clip((2.0 - x) / 0.5, 0, 1) * np.clip((z - 73.0) / 1.0, 0, 1) * np.clip((ztop - z) / 1.0, 0, 1)
+             * (y > yf - 2) * (y < yb + 2) * (w < 0.5))
+    return wgt, cf * (1 - t) + cb * t, np.maximum(wgt, walls)
+
+
 def views_for(sex, z_neck, nape=None):
     out = []
     for name, d, mirror in (("front", (0, 1, 0), 0), ("back", (0, -1, 0), 0), ("side", (-1, 0, 0), -1)):
@@ -502,8 +548,10 @@ def views_for(sex, z_neck, nape=None):
         zl = (z_neck + 1, z_neck - 3)
         if name == "back" and nape is not None and nape - NAPE_MARGIN > zl[0]:
             zl = (nape - NAPE_MARGIN, nape - NAPE_MARGIN - 3)
-        out.append(View(name, srgb_to_lin(img), f, d, skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10),
-                        mirror, 1.0, zl))
+        valid = skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10)
+        if name in ("front", "back") and sex in CROTCH_BOX:
+            valid = crotch_photo(sex, sil, valid, rv)
+        out.append(View(name, srgb_to_lin(img), f, d, valid, mirror, 1.0, zl))
         out[-1].sil = sil
     # the side re-shoot in a T pose: the flank, the side of the torso and the outer thigh, which the hanging arm hides
     # in the side photo (see View.build_t_arm_mask)
@@ -2095,6 +2143,11 @@ def build(sex):
                 c = hf[1] * (1 - hf[6][:, None]) + hf[1] * fill / np.maximum(hf[5], 1e-6) * hf[6][:, None]
                 fill = fill * (1 - hf[0][:, None]) + c * hf[0][:, None]
                 fill = fill * (1 + (hf[2] - 1) * hf[3][:, None])
+        if name == "Body" and sex in STRIP:                   # the fabric strip between the legs (crotch_strip)
+            cs = crotch_strip(sex, points[name][0], tmp, w)
+            if cs is not None:
+                fill = fill * (1 - cs[0][:, None]) + cs[1] * cs[0][:, None]
+                hemw[sel] = np.maximum(hemw[sel], cs[2])      # fabric, deep walls: no mirrored skin detail
         col[sel] = tmp * w[:, None] + fill * (1 - w[:, None])
         if name == "Body":                                    # the front of the feet: plain skin (FOOT_PLAIN)
             ps, pc = foot_plain(m, t, bary, col[sel])

@@ -264,7 +264,12 @@ ends (nearer, they see the skin edge-on: blurred), by height relative to the hem
 lines up with the drawn hem: only the variation round the thigh, the shading across the hem staying the drawn
 colour's, with the bright specks capped (repeated, they stand out) (`HEM_TEX`). In the groin the photos are shadowed next to what they do not see (the pouch, whose
 seams fail the skin test, and the inner thighs): skin there darker than its surroundings is left to the fill, or it
-showed as two dark streaks down the sides of the pouch onto the thighs (`SHADOW_*`). The back photo also
+showed as two dark streaks down the sides of the pouch onto the thighs (`SHADOW_*`). At the female crotch the
+gusset's shadowed creases, the shadowed inner thighs and the dark leg gap fail the skin test, which threw the front
+and back photos away 3-4 cm around the gap: there they count wherever inside the silhouette (`CROTCH_BOX`), so the
+briefs reach down to the gap as in the photos. The strip between her legs, which no photo sees, is drawn as the
+briefs' fabric, its colour blended from the photos' gusset at the front to the back (`STRIP`); the inner-thigh walls
+deep in the gap get no mirrored skin detail. The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
@@ -500,7 +505,7 @@ Actions > Export > FBX; Epic content, not in this repo). From Git Bash:
 B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 "$B" -b --factory-startup -P scripts/extract_masks.py          # silhouettes -> work/masks
 "$B" -b --factory-startup --python-expr "import sys; sys.argv=['x']; sys.path.insert(0,'scripts'); import runpy; runpy.run_path('scripts/hand_measure.py', run_name='__main__')"
-bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> parameters -> skin -> long hair -> renders
+bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> crotch -> parameters -> skin -> long hair -> renders
 ```
 
 | script | what it does |
@@ -526,6 +531,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
 | `build_expressions.py` | expression morph targets: ARKit's 52 blend shapes, by their names and in their order, and `CCGP_tongueLift` for the UE face guard (after the mouth, before the parameters) |
+| `build_crotch.py` | female crotch: round inner thighs that meet only along a ~2.3 cm strip under the briefs, the top of the leg gap an arch (the hull's slot left two flat walls ~1.1 cm apart and a sharp V: a skin web between the thighs). Moves the female's vertices only (`female_base`, `base_shared`'s `Body_Sex`); a rerun replaces its offsets (after the expressions, before the parameters) |
 | `build_params.py` | body parameters on `base_shared`: `Body_Height` (joints and joint-compensated morph, `output/ccgp_joint_offsets.json` for UE), `Body_Heavy`, `Body_Thin`, `Body_Muscle` (after the expressions, before the textures; `PARAMS_PREVIEW=<name>`: renders only, `PARAMS_FOCUS=<z>,<size>` for close-ups) |
 | `hair.py` | the scalp hair in the close-ups with / without hair: coverage, thickness, colour (hair shell and hair texture) |
 | `fbx_export.py` | FBX export in the Mannequin conventions (rig, eye, brow, lash, hair, ears, mouth and expressions steps) |

@@ -65,6 +65,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
     timeout 900 "$B" -b --factory-startup -P scripts/build_mouth.py 2>&1 | grep -E "mouth:|verts,|Error|Traceback"
     echo "== expressions (morph targets: eyeBlinkLeft / Right, jawOpen, mouthSmileLeft / Right)"
     timeout 900 "$B" -b --factory-startup -P scripts/build_expressions.py 2>&1 | grep -E "^(male|female):|morph targets|Error|Traceback"
+    echo "== female crotch (round inner thighs, a narrow strip between the legs)"
+    timeout 600 "$B" -b --factory-startup -P scripts/build_crotch.py 2>&1 | grep -E "crotch:|saved|Error|Traceback"
     echo "== body parameters (base_shared: Body_Height, Body_Heavy, Body_Thin, Body_Muscle)"
     timeout 1800 "$B" -b --factory-startup -P scripts/build_params.py 2>&1 | grep -E "Body_|untangle|saved|Error|Traceback"
     echo "== expression wrinkle maps (normal maps + masks in the head UVs, weighted by the expression morph targets)"
