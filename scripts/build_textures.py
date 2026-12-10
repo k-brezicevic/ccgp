@@ -93,6 +93,13 @@ SHADOW_HEM = (-1.5, 0.5)  # cm from the hem: its dark line is no shadow, so ther
 # (|x| cm, z cm; feathered inwards over CROTCH_BOX_SOFT cm) the photos count wherever they are inside the silhouette
 CROTCH_BOX = {"female": (3.5, 74.0, 83.0)}
 CROTCH_BOX_SOFT = 0.8
+# ... eroding the silhouette only this many px there (4 dropped the 0.5 cm above the gap where the shadowed creases
+# meet: fill smeared there)
+CROTCH_ERODE = 1
+CROTCH_EXTEND = 0.6
+# the front photo on the strip's front and the gap's top corners, which face mostly down (facing^3 < the seen
+# threshold left them to the fill): facing^1 inside this box (|x| cm, z cm)
+CROTCH_FACING = {"female": (3.0, 78.5, 81.0)}
 # the strip between the legs (crotch_strip; build_crotch.py makes it ~2.3 cm wide): no photo sees it, and the fill drew
 # it as skin. |x| (cm) inside STRIP[0] (fading over the next STRIP[1]), below STRIP[2] cm (fading over 1.5 cm) and
 # above STRIP[3] cm (the leg creases, fading over 0.4 cm below: not on the inner thighs): the briefs' fabric, its
@@ -238,6 +245,7 @@ class View:
         self.d = np.array(d, float)
         self.valid, self.mirror_sign, self.weight = valid, mirror_sign, weight
         self.zbuf = None
+        self.crotch = None            # (|x|, z0, z1) cm: facing^1 there, not ^3 (CROTCH_FACING)
         self.arm_mask = None          # photo area that only arm texels may use (0..1)
         self.no_arm = False           # arm texels take nothing from this photo (side_t: the arm is raised)
         self.hand_only = False        # only hand texels take from this photo (the hand close-ups)
@@ -344,7 +352,13 @@ class View:
         ci = np.clip(np.round(col).astype(int), 0, w - 1)
         ri = np.clip(np.round(row).astype(int), 0, h - 1)
         vis = (P @ self.d) <= self.zbuf[ri, ci] + tol
-        facing = np.clip(-(N @ self.d), 0, 1) ** 3
+        facing = np.clip(-(N @ self.d), 0, 1)
+        if self.crotch is not None:
+            bx, z0, z1 = self.crotch
+            box = (np.abs(P[:, 0]) < bx) & (P[:, 2] > z0) & (P[:, 2] < z1)
+            facing = np.where(box, facing, facing ** 3)
+        else:
+            facing = facing ** 3
         wgt = facing * vis * inside * self.valid[ri, ci] * self.weight
         if self.arm_mask is not None and arm is not None:
             wgt = wgt * np.where(arm, 1.0, 1.0 - self.arm_mask[ri, ci])
@@ -497,7 +511,7 @@ def skin_median(img_lin, valid):
     return np.median(img_lin[valid > 0.99], 0)
 
 
-def crotch_photo(sex, sil, valid, rv):
+def crotch_photo(sex, img, sil, valid, rv, extend):
     """the front / back photo's valid weights at the female crotch (CROTCH_BOX): counted wherever inside the
     silhouette"""
     bx, bz0, bz1 = CROTCH_BOX[sex]
@@ -505,8 +519,18 @@ def crotch_photo(sex, sil, valid, rv):
     x, z = np.abs(rv.u_of_col(cc)), rv.z_of_row(rr)
     box = (np.clip((bx - x) / CROTCH_BOX_SOFT, 0, 1) * np.clip((z - bz0) / CROTCH_BOX_SOFT, 0, 1)
            * np.clip((bz1 - z) / CROTCH_BOX_SOFT, 0, 1))
-    inner = (iu.box_blur(sil.astype(np.float32), 4) > 0.99).astype(np.float32)    # (as skin_valid's erode)
-    return np.maximum(valid, box * inner)
+    inner = iu.box_blur(sil.astype(np.float32), CROTCH_ERODE) > 0.99
+    if extend:
+        # the gap's top corners sit lower on the mesh than in the photo (its flat top, ~2 cm wide): each column's
+        # photo colour carried down CROTCH_EXTEND cm into the gap (the shadowed creases there, not fill)
+        # (from 3 px inside the edge: the edge pixels blend into the grey backdrop)
+        img, src = img.copy(), iu.box_blur(sil.astype(np.float32), 3) > 0.99
+        for _ in range(3 + int(round(CROTCH_EXTEND / rv.s))):
+            m = ~src[1:] & src[:-1] & (box[1:] > 0)
+            img[1:][m] = img[:-1][m]
+            src[1:] |= m
+        inner |= src
+    return img, np.maximum(valid, box * inner)
 
 
 def crotch_strip(sex, P, col, w):
@@ -550,9 +574,11 @@ def views_for(sex, z_neck, nape=None):
             zl = (nape - NAPE_MARGIN, nape - NAPE_MARGIN - 3)
         valid = skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10)
         if name in ("front", "back") and sex in CROTCH_BOX:
-            valid = crotch_photo(sex, sil, valid, rv)
+            img, valid = crotch_photo(sex, img, sil, valid, rv, name == "front")
         out.append(View(name, srgb_to_lin(img), f, d, valid, mirror, 1.0, zl))
         out[-1].sil = sil
+        if name == "front" and sex in CROTCH_FACING:
+            out[-1].crotch = CROTCH_FACING[sex]
     # the side re-shoot in a T pose: the flank, the side of the torso and the outer thigh, which the hanging arm hides
     # in the side photo (see View.build_t_arm_mask)
     img, sil = load_photo(sex, "side", "_skin_t")

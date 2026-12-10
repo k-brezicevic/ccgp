@@ -267,7 +267,9 @@ seams fail the skin test, and the inner thighs): skin there darker than its surr
 showed as two dark streaks down the sides of the pouch onto the thighs (`SHADOW_*`). At the female crotch the
 gusset's shadowed creases, the shadowed inner thighs and the dark leg gap fail the skin test, which threw the front
 and back photos away 3-4 cm around the gap: there they count wherever inside the silhouette (`CROTCH_BOX`), so the
-briefs reach down to the gap as in the photos. The strip between her legs, which no photo sees, is drawn as the
+briefs reach down to the gap as in the photos (eroded only 1 px there, `CROTCH_ERODE`; the front photo also counts
+on the mostly downward-facing strip front, `CROTCH_FACING`, and its colour is carried 0.6 cm down into the gap's top
+corners, which sit lower on the mesh, `CROTCH_EXTEND`: the shadowed creases meet at the gap with no smeared fill). The strip between her legs, which no photo sees, is drawn as the
 briefs' fabric, its colour blended from the photos' gusset at the front to the back (`STRIP`); the inner-thigh walls
 deep in the gap get no mirrored skin detail. The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
