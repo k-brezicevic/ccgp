@@ -267,6 +267,7 @@ class View:
                                       # in front of the palm, the nail to the camera)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
+        self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
         self.hem_clear = None         # P -> z (cm): the underwear hem, which this photo is not registered to
                                       # (register_hem): it takes nothing within HEM_CLEAR of it
 
@@ -321,6 +322,8 @@ class View:
 
     def arm_mask_at(self, P, N, arm):
         """per texel: how much of it lies under the arm mask (0 for arm texels)"""
+        if self.turn is not None:
+            P = self.turn(P)
         P, N = self.mirrored(P, N)
         col, row = self.to_px(P)
         h, w = self.img.shape[:2]
@@ -331,7 +334,7 @@ class View:
     def build_zbuffer(self, m, tris=None, store=True):
         h, w = self.img.shape[:2]
         z = np.full((h, w), np.inf, np.float32)
-        col, row = self.to_px(m["P"])
+        col, row = self.to_px(m["P"] if self.turn is None else self.turn(m["P"]))
         dep = m["P"] @ self.d
         for tri in (m["tris"] if tris is None else tris):
             x, y, dz = col[tri], row[tri], dep[tri]
@@ -358,6 +361,8 @@ class View:
 
     def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None):
         """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
+        if self.turn is not None:
+            P = self.turn(P)
         P, N = self.mirrored(P, N)
         col, row = self.to_px(P)
         h, w = self.img.shape[:2]
@@ -1422,6 +1427,124 @@ def register_waist(m, views):
     return done
 
 
+HIP_Z = (81.0, 98.0)      # cm: the briefs' band (waistband and leg openings at the side) where the side photos are
+HIP_FADE = 5.0            # matched round the hip to the front / back ones; the turn fades out over this above / below
+HIP_TURN = 12.0           # deg: the largest turn searched
+HIP_CORR = 0.4            # a sector's match counts from this correlation
+
+
+def register_hips(m, views):
+    """the briefs (no horizontal leg hem to register, register_hem): the side photos are separate shoots whose
+    briefs sit a few degrees round the hip from where the front and back photos put them (the T-pose side photo's
+    ~5 deg forward of the back photo's, ~3 deg behind the front photo's), so where they blend the waistband and the
+    leg openings doubled and broke off at the sides. Per hip (the mirrored side photos meet the front and back
+    photos' other half there), each side photo's texels are laid out round the hip axis (angle x height),
+    high-passed along the height, and matched per 10 deg sector to the front photo's (only where it still sees the
+    side well, -60..-45 deg) and the back photo's where both see the band (turn round the axis, a little height
+    play); the medians of the sectors that match (the front's and the back's) set the turn, interpolated by angle
+    between them and fading out HIP_FADE cm above and below the band. Skin outside the torso's outline at that angle (the hanging hand of the
+    side photo) is not turned
+    -> names of the changed views"""
+    byname = {v.name: v for v in views}
+    movers = [n for n in ("side_t", "side") if n in byname]
+    if "front" not in byname or "back" not in byname or not movers:
+        return set()
+    V = m["P"]
+    mid = (m["arm"] < 0.5) & (np.abs(V[:, 2] - sum(HIP_Z) / 2) < 1)
+    cy = (V[mid, 1].min() + V[mid, 1].max()) / 2
+    tri_id, bary = rasterize_uv(m, SETS.index("Body"), 2048)
+    _, P0, N0, arm0 = texel_points(m, tri_id, bary)
+    TH = np.arange(-100.0, 100.01, 0.5)
+    Z = np.arange(HIP_Z[0] - 10, HIP_Z[1] + 8, 0.1)
+    ri = np.where((Z >= HIP_Z[0]) & (Z < HIP_Z[1]))[0]
+    nt = int(round(HIP_TURN / 0.5))
+    tb = np.arange(-180.0, 181.0, 5.0)
+    turns = {n: {} for n in movers}    # per side (+1 / -1: the mirrored side photos meet the front / back
+    for side in (1, -1):               # photos' other half there): (torso radius by angle, angles, turns)
+        torso = ((m["arm"] < 0.5) & (V[:, 0] * side > 0) & (V[:, 2] > HIP_Z[0] - HIP_FADE)
+                 & (V[:, 2] < HIP_Z[1] + HIP_FADE))
+        tv = np.degrees(np.arctan2(V[torso, 1] - cy, np.abs(V[torso, 0])))
+        rv = np.hypot(V[torso, 0], V[torso, 1] - cy)
+        rmax = np.array([rv[np.abs(tv - t) < 5].max() if (np.abs(tv - t) < 5).any() else 0 for t in tb])
+        k = ~arm0 & (P0[:, 0] * side > 0) & (P0[:, 2] > Z[0]) & (P0[:, 2] < Z[-1])
+        P, N, arm = P0[k], N0[k], arm0[k]
+        ti = np.clip(np.round((np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]))) - TH[0]) / 0.5).astype(int),
+                     0, len(TH) - 1)
+        zi = np.clip(np.round((P[:, 2] - Z[0]) / 0.1).astype(int), 0, len(Z) - 1)
+
+        def unwrap(v):                 # luminance high-passed along the height (3 cm), and the photo's weight (the
+            valid = v.valid            # whole silhouette: the briefs are what is matched)
+            v.valid = v.sil.astype(np.float32)
+            c, w, _ = v.sample(P, N, tol=1.0, arm=arm)
+            v.valid = valid
+            g = w > 0.05
+            acc, cnt, ws = np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH)))
+            np.add.at(acc, (zi[g], ti[g]), c[g].mean(1))
+            np.add.at(cnt, (zi[g], ti[g]), 1)
+            np.add.at(ws, (zi[g], ti[g]), w[g])
+            out = np.full(acc.shape, np.nan)
+            for j in range(len(TH)):
+                ok = cnt[:, j] > 0
+                if ok.sum() < 50:
+                    continue
+                col = np.interp(np.arange(len(Z)), np.where(ok)[0], acc[ok, j] / cnt[ok, j])
+                b = np.convolve(np.pad(col, 15, mode="edge"), np.ones(31) / 31, "valid")
+                sm = np.convolve(np.pad(col, 2, mode="edge"), np.ones(5) / 5, "valid")
+                out[:, j] = np.where(ok, sm / b - 1, np.nan)
+            return out, ws / np.maximum(cnt, 1)
+        ref = {n: unwrap(byname[n]) for n in ("front", "back")}
+        for name in movers:
+            M, Wm = unwrap(byname[name])
+            ends = []
+            for rn, sectors in (("front", range(-60, -44, 5)), ("back", range(15, 51, 5))):
+                R, Wr = ref[rn]
+                found = []
+                for t0 in sectors:
+                    cs = np.where((TH >= t0 - 5) & (TH < t0 + 5))[0]
+                    best = None
+                    for dt in range(-nt, nt + 1):
+                        if cs[0] + dt < 0 or cs[-1] + dt >= len(TH):
+                            continue
+                        for dz in (-10, -5, 0, 5, 10):
+                            a, b = R[np.ix_(ri, cs)], M[np.ix_(ri + dz, cs + dt)]
+                            ok = (~np.isnan(a) & ~np.isnan(b) & (Wr[np.ix_(ri, cs)] > 0.05)
+                                  & (Wm[np.ix_(ri + dz, cs + dt)] > 0.05))
+                            if ok.sum() < 800:
+                                continue
+                            c = np.corrcoef(a[ok], b[ok])[0, 1]
+                            if best is None or c > best[0]:
+                                best = (c, dt * 0.5)
+                    if best is not None and best[0] > HIP_CORR and abs(best[1]) < HIP_TURN - 1:
+                        found.append((t0, best[1]))
+                if len(found) >= 2:
+                    f = np.array(found)
+                    ends.append((float(np.median(f[:, 0])), float(np.median(f[:, 1]))))
+                    print(f"   hips {name} -> {rn} ({'left' if side > 0 else 'right'}): turn {ends[-1][1]:+.1f} deg "
+                          f"at {ends[-1][0]:+.0f} deg (" + " ".join(f"{t:+.0f}:{d:+.1f}" for t, d in found) + ")",
+                          flush=True)
+            if ends:
+                turns[name][side] = (rmax, [e[0] for e in ends], [e[1] for e in ends])
+    done = set()
+    for name in movers:
+        if not turns[name]:
+            continue
+
+        def turn(Q, tr=turns[name]):
+            Q = Q.copy()
+            for side, (rmax, ta, da) in tr.items():
+                s = Q[:, 0] * side > 0
+                x, y = np.abs(Q[s, 0]), Q[s, 1] - cy
+                t = np.degrees(np.arctan2(y, x))
+                r = np.hypot(x, y)
+                fade = np.clip(1 + np.minimum(Q[s, 2] - HIP_Z[0], HIP_Z[1] - Q[s, 2]) / HIP_FADE, 0, 1)
+                fade = fade * np.clip(np.interp(t, tb, rmax) + 1.5 - r, 0, 1)      # not the hanging hand
+                Q[s, 1] = cy + r * np.sin(np.radians(t + np.interp(t, ta, da) * fade))
+            return Q
+        byname[name].turn = turn
+        done.add(name)
+    return done
+
+
 def hem_fill(P, arm, col, w, hem):
     """the inner thighs: no photo sees them (the front / back ones only edge-on), so the fill there had no hem and
     the front and back hems ended in mid-air. The hem is drawn on round the inner thigh at its registered height:
@@ -2030,6 +2153,8 @@ def build(sex):
     shifted, hem = register_hem(m, views[:n_main])
     if hem is not None:                                            # the boxers' waistband likewise
         shifted |= register_waist(m, views[:n_main])
+    else:                                                          # the briefs: round the hip
+        shifted |= register_hips(m, views[:n_main])
     for v in views[:n_main]:
         if v.name in shifted:                                      # projection changed: depth and masks again
             prepare(v)

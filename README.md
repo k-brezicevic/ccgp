@@ -254,7 +254,12 @@ wavy); a photo whose hem is hidden (the
 side photo's, behind the hand) is left out near it, and nothing changes without a horizontal hem, as on the
 female's briefs (`register_hem`). The waistband's upper edge likewise: the front photo's band (dipping ~1.7 cm
 in the middle) on the front, the back photo's (nearly level) on the back, and the T-pose side photo's band, ~3 cm
-higher over the hip, fitted across its columns and moved onto them (`register_waist`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
+higher over the hip, fitted across its columns and moved onto them (`register_waist`). The female's briefs instead
+sit a few degrees round the hip apart in the side photos (the T-pose one's ~5° forward of the back photo's), so
+their waistband and leg openings doubled and broke off at the sides: per hip, each side photo is matched to the
+front and the back photo in the briefs' band (laid out by angle round the hip and height, correlated per 10°
+sector) and turned round the hip axis by the measured amount, interpolated between the two and fading out 5 cm
+above and below the band (`register_hips`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
 colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
 one to the other and starting at each photo's own hem height where it ends (`hem_fill`); below the hem's dark edge
 only as shading on the skin colour around (its colour where the photo's hem ends is not the skin's further round:
