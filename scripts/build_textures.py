@@ -1441,6 +1441,8 @@ HIP_SEAM_BACK = (15.0, 40.0)
 HIP_SEAM_NEAR = 1.0       # cm: the reference photo's edge line is looked for up to this far above the side photo's
                           # (the front photo's lit band edge has a dark line below it too)
 SEAMS = {}                # side (+1 / -1) -> (cy, edge z fit in angle, front seam, back seam)
+HIP_DROP = (78.0, 100.0, 3.0)  # cm: the briefs, where the side photo gives way to the T-pose one (fading over the
+                          # third; hip_seams)
 
 
 def register_hips(m, views):
@@ -1649,7 +1651,9 @@ def register_hips(m, views):
 def hip_seams(P, arm, views, samples):
     """the waistband's upper edge (register_hips): within HIP_SEAM_BAND of it the front photo, the T-pose side
     photo and the back photo each take it over a narrow angle (the seams +- HIP_SEAM_W), not the wide blends that
-    faded one photo's line into the other's; the side photo (its hanging arm's outline) left out there
+    faded one photo's line into the other's; the side photo (its hanging arm's outline) left out there. And over
+    the briefs (HIP_DROP) the side photo gives way to the T-pose one where that sees them: its fabric, lit a little
+    differently, left a vertical brightness step on the back of the hip where it blended in (the skin matches)
     -> samples"""
     if not SEAMS:
         return samples
@@ -1668,10 +1672,15 @@ def hip_seams(P, arm, views, samples):
             "back": sm(np.clip((t - tb + HIP_SEAM_W) / (2 * HIP_SEAM_W), 0, 1))}
     keep["side_t"] = (1 - keep["front"]) * (1 - keep["back"])
     keep["side"] = np.zeros(len(P))
+    z0, z1, fz = HIP_DROP
+    drop = (np.clip(1 + np.minimum(P[:, 2] - z0, z1 - P[:, 2]) / fz, 0, 1) * ~arm
+            * np.clip(samples[names.index("side_t")][1] / 0.15, 0, 1))
     out = []
     for v, (c, w, zf) in zip(views, samples):
         if v.name in keep:
             w = w * (1 - band + band * keep[v.name])
+        if v.name == "side":
+            w = w * (1 - drop)
         out.append((c, w, zf))
     print(f"   hip seams: the waistband's edge on {(band > 0.5).sum()} texels", flush=True)
     return out
