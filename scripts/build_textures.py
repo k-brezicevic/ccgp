@@ -1431,6 +1431,16 @@ HIP_Z = (81.0, 98.0)      # cm: the briefs' band (waistband and leg openings at 
 HIP_FADE = 5.0            # matched round the hip to the front / back ones; the turn fades out over this above / below
 HIP_TURN = 12.0           # deg: the largest turn searched
 HIP_CORR = 0.4            # a sector's match counts from this correlation
+HIP_SEAM_W = 3.0          # deg: the waistband's upper edge passes from one photo to the next over +- this
+HIP_SEAM_BAND = (1.5, 1.0)  # cm: within this of the edge (fading out over the second; clear of the leg opening)
+HIP_SEAM_LIFT = (25.0, 20.0)  # deg: the T-pose side photo's edge moved onto the front / back photo's at the seam,
+                          # fading out over this towards the side
+HIP_SEAM_FRONT = (-38.0, -26.0)  # deg: the front seam is looked for here (further front the front photo, seeing the
+                          # hip edge-on, lets the edge climb too fast), the back seam here
+HIP_SEAM_BACK = (15.0, 40.0)
+HIP_SEAM_NEAR = 1.0       # cm: the reference photo's edge line is looked for up to this far above the side photo's
+                          # (the front photo's lit band edge has a dark line below it too)
+SEAMS = {}                # side (+1 / -1) -> (cy, edge z fit in angle, front seam, back seam)
 
 
 def register_hips(m, views):
@@ -1442,11 +1452,19 @@ def register_hips(m, views):
     high-passed along the height, and matched per 10 deg sector to the front photo's (only where it still sees the
     side well, -60..-45 deg) and the back photo's where both see the band (turn round the axis, a little height
     play); the medians of the sectors that match (the front's and the back's) set the turn, interpolated by angle
-    between them and fading out HIP_FADE cm above and below the band. Skin outside the torso's outline at that angle (the hanging hand of the
-    side photo) is not turned
+    between them and fading out HIP_FADE cm above and below the band. Skin outside the torso's outline at that
+    angle (the hanging hand of the side photo) is not turned.
+    Then the waistband's upper edge (its dark line), which still faded from one photo's into the other's over the
+    wide blends (the photos draw it differently: the front photo's lit band edge, the side photo's crease above it;
+    the front photo, seeing the hip edge-on, lets it climb too fast): the T-pose side photo's edge line is followed
+    round the hip from the side; the seams with the front and back photos go where their own edge line (the
+    highest clear dark line from 0.3 cm below the side photo's to HIP_SEAM_NEAR above) is clearest, within
+    HIP_SEAM_FRONT / HIP_SEAM_BACK; the side photo is moved in height near its edge onto theirs there, fading out
+    over HIP_SEAM_LIFT towards the side (SEAMS: the photos then pass the band over at the seams, hip_seams)
     -> names of the changed views"""
     byname = {v.name: v for v in views}
     movers = [n for n in ("side_t", "side") if n in byname]
+    SEAMS.clear()
     if "front" not in byname or "back" not in byname or not movers:
         return set()
     V = m["P"]
@@ -1458,43 +1476,46 @@ def register_hips(m, views):
     Z = np.arange(HIP_Z[0] - 10, HIP_Z[1] + 8, 0.1)
     ri = np.where((Z >= HIP_Z[0]) & (Z < HIP_Z[1]))[0]
     nt = int(round(HIP_TURN / 0.5))
-    tb = np.arange(-180.0, 181.0, 5.0)
-    turns = {n: {} for n in movers}    # per side (+1 / -1: the mirrored side photos meet the front / back
-    for side in (1, -1):               # photos' other half there): (torso radius by angle, angles, turns)
+    tbins = np.arange(-180.0, 181.0, 5.0)
+    sides = {}
+    for side in (1, -1):
         torso = ((m["arm"] < 0.5) & (V[:, 0] * side > 0) & (V[:, 2] > HIP_Z[0] - HIP_FADE)
                  & (V[:, 2] < HIP_Z[1] + HIP_FADE))
         tv = np.degrees(np.arctan2(V[torso, 1] - cy, np.abs(V[torso, 0])))
         rv = np.hypot(V[torso, 0], V[torso, 1] - cy)
-        rmax = np.array([rv[np.abs(tv - t) < 5].max() if (np.abs(tv - t) < 5).any() else 0 for t in tb])
+        rmax = np.array([rv[np.abs(tv - t) < 5].max() if (np.abs(tv - t) < 5).any() else 0 for t in tbins])
         k = ~arm0 & (P0[:, 0] * side > 0) & (P0[:, 2] > Z[0]) & (P0[:, 2] < Z[-1])
-        P, N, arm = P0[k], N0[k], arm0[k]
-        ti = np.clip(np.round((np.degrees(np.arctan2(P[:, 1] - cy, np.abs(P[:, 0]))) - TH[0]) / 0.5).astype(int),
+        ti = np.clip(np.round((np.degrees(np.arctan2(P0[k, 1] - cy, np.abs(P0[k, 0]))) - TH[0]) / 0.5).astype(int),
                      0, len(TH) - 1)
-        zi = np.clip(np.round((P[:, 2] - Z[0]) / 0.1).astype(int), 0, len(Z) - 1)
+        zi = np.clip(np.round((P0[k, 2] - Z[0]) / 0.1).astype(int), 0, len(Z) - 1)
+        sides[side] = (rmax, P0[k], N0[k], arm0[k], ti, zi)
 
-        def unwrap(v):                 # luminance high-passed along the height (3 cm), and the photo's weight (the
-            valid = v.valid            # whole silhouette: the briefs are what is matched)
-            v.valid = v.sil.astype(np.float32)
-            c, w, _ = v.sample(P, N, tol=1.0, arm=arm)
-            v.valid = valid
-            g = w > 0.05
-            acc, cnt, ws = np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH)))
-            np.add.at(acc, (zi[g], ti[g]), c[g].mean(1))
-            np.add.at(cnt, (zi[g], ti[g]), 1)
-            np.add.at(ws, (zi[g], ti[g]), w[g])
-            out = np.full(acc.shape, np.nan)
-            for j in range(len(TH)):
-                ok = cnt[:, j] > 0
-                if ok.sum() < 50:
-                    continue
-                col = np.interp(np.arange(len(Z)), np.where(ok)[0], acc[ok, j] / cnt[ok, j])
-                b = np.convolve(np.pad(col, 15, mode="edge"), np.ones(31) / 31, "valid")
-                sm = np.convolve(np.pad(col, 2, mode="edge"), np.ones(5) / 5, "valid")
-                out[:, j] = np.where(ok, sm / b - 1, np.nan)
-            return out, ws / np.maximum(cnt, 1)
-        ref = {n: unwrap(byname[n]) for n in ("front", "back")}
+    def unwrap(v, side):               # luminance high-passed along the height (3 cm), and the photo's weight (the
+        _, P, N, arm, ti, zi = sides[side]       # whole silhouette: the briefs are what is matched)
+        valid = v.valid
+        v.valid = v.sil.astype(np.float32)
+        c, w, _ = v.sample(P, N, tol=1.0, arm=arm)
+        v.valid = valid
+        g = w > 0.05
+        acc, cnt, ws = np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH))), np.zeros((len(Z), len(TH)))
+        np.add.at(acc, (zi[g], ti[g]), c[g].mean(1))
+        np.add.at(cnt, (zi[g], ti[g]), 1)
+        np.add.at(ws, (zi[g], ti[g]), w[g])
+        out = np.full(acc.shape, np.nan)
+        for j in range(len(TH)):
+            ok = cnt[:, j] > 0
+            if ok.sum() < 50:
+                continue
+            col = np.interp(np.arange(len(Z)), np.where(ok)[0], acc[ok, j] / cnt[ok, j])
+            b = np.convolve(np.pad(col, 15, mode="edge"), np.ones(31) / 31, "valid")
+            sm = np.convolve(np.pad(col, 2, mode="edge"), np.ones(5) / 5, "valid")
+            out[:, j] = np.where(ok, sm / b - 1, np.nan)
+        return out, ws / np.maximum(cnt, 1)
+    turns = {n: {} for n in movers}    # per side: (torso radius by angle, angles, turns)
+    for side in (1, -1):
+        ref = {n: unwrap(byname[n], side) for n in ("front", "back")}
         for name in movers:
-            M, Wm = unwrap(byname[name])
+            M, Wm = unwrap(byname[name], side)
             ends = []
             for rn, sectors in (("front", range(-60, -44, 5)), ("back", range(15, 51, 5))):
                 R, Wr = ref[rn]
@@ -1523,26 +1544,137 @@ def register_hips(m, views):
                           f"at {ends[-1][0]:+.0f} deg (" + " ".join(f"{t:+.0f}:{d:+.1f}" for t, d in found) + ")",
                           flush=True)
             if ends:
-                turns[name][side] = (rmax, [e[0] for e in ends], [e[1] for e in ends])
-    done = set()
-    for name in movers:
-        if not turns[name]:
-            continue
+                turns[name][side] = [sides[side][0], [e[0] for e in ends], [e[1] for e in ends], None]
 
-        def turn(Q, tr=turns[name]):
+    def make_turn(tr):
+        def turn(Q):
             Q = Q.copy()
-            for side, (rmax, ta, da) in tr.items():
+            for side, (rmax, ta, da, lift) in tr.items():
                 s = Q[:, 0] * side > 0
                 x, y = np.abs(Q[s, 0]), Q[s, 1] - cy
                 t = np.degrees(np.arctan2(y, x))
                 r = np.hypot(x, y)
                 fade = np.clip(1 + np.minimum(Q[s, 2] - HIP_Z[0], HIP_Z[1] - Q[s, 2]) / HIP_FADE, 0, 1)
-                fade = fade * np.clip(np.interp(t, tb, rmax) + 1.5 - r, 0, 1)      # not the hanging hand
+                fade = fade * np.clip(np.interp(t, tbins, rmax) + 1.5 - r, 0, 1)      # not the hanging hand
+                if lift is not None:          # the waistband's edge onto the front / back photos' at the seams
+                    zw, la, ld = lift
+                    near = np.clip(1 + (HIP_SEAM_BAND[0] + 1 - np.abs(Q[s, 2] - np.polyval(zw, t)))
+                                   / (HIP_SEAM_BAND[1] + 1), 0, 1)
+                    Q[s, 2] = Q[s, 2] - np.interp(t, la, ld) * near * fade
                 Q[s, 1] = cy + r * np.sin(np.radians(t + np.interp(t, ta, da) * fade))
             return Q
-        byname[name].turn = turn
-        done.add(name)
+        return turn
+    done = set()
+    for name in movers:
+        if turns[name]:
+            byname[name].turn = make_turn(turns[name])
+            done.add(name)
+    # the waistband's upper edge: the T-pose side photo's (turned), fitted round the hip; the front / back photos'
+    # heights at the seams
+    if "side_t" not in turns or not turns["side_t"]:
+        return done
+    for side in (1, -1):
+        if side not in turns["side_t"]:
+            continue
+        uw = {n: unwrap(byname[n], side) for n in ("side_t", "front", "back")}
+        H = {n: u[0] for n, u in uw.items()}
+        W = {n: u[1] for n, u in uw.items()}
+
+        def trace(n, t0, zr, t1):      # the edge's dark line followed round the hip from where the photo sees it
+            out, z, miss = {}, None, 0  # best (t -> z), +- 0.35 cm per 0.5 deg step (bridging up to 8 deg where
+            step = 0.5 if t1 > t0 else -0.5    # it is faint), until the photo no longer sees it
+            for t in np.arange(t0, t1 + step / 2, step):
+                j = np.where(np.abs(TH - t) <= 1.0)[0]
+                c = np.nanmean(H[n][:, j], 1)
+                w = np.nan_to_num(np.nanmean(W[n][:, j], 1))
+                r = ((Z >= zr[0]) & (Z <= zr[1])) if z is None else (np.abs(Z - z) <= 0.35 + 0.05 * miss)
+                r &= ~np.isnan(c) & (w > 0.02)
+                if r.sum() < 3:
+                    break
+                i = np.where(r)[0][np.argmin(c[r])]
+                if c[i] > -0.006:
+                    miss += 1
+                    if miss > 16 or z is None:
+                        break
+                    continue
+                miss = 0
+                z = float(Z[i])
+                out[round(float(t), 1)] = z
+            return out
+        st = {**trace("side_t", 0.0, (90.8, 94.0), -60.0), **trace("side_t", 0.0, (90.8, 94.0), 60.0)}
+        if len(st) < 20:
+            continue
+        ts = np.array(sorted(st))
+        zt = np.array([st[t] for t in ts])
+
+        def seam(n, t0, t1):           # where the reference photo's own edge line is clearest: the highest
+            best = None                # clear dark line (only skin above the band) from 0.3 cm below the side
+            for t in np.arange(t0, t1 + 0.1, 1.0):     # photo's to HIP_SEAM_NEAR above -> (angle, its offset)
+                t = round(float(t), 1)
+                if t not in st:
+                    continue
+                j = np.where(np.abs(TH - t) <= 1.5)[0]
+                c = np.nanmean(H[n][:, j], 1)
+                w = np.nan_to_num(np.nanmean(W[n][:, j], 1))
+                r = np.where((Z >= st[t] - 0.3) & (Z <= st[t] + HIP_SEAM_NEAR) & ~np.isnan(c) & (w > 0.05))[0]
+                if len(r) < 5:
+                    continue
+                mins = [i for i in r[1:-1] if c[i] <= c[i - 1] and c[i] <= c[i + 1] and c[i] < -0.02]
+                if not mins:
+                    continue
+                i = max(mins)                          # the highest
+                if best is None or c[i] < best[0]:
+                    best = (float(c[i]), t, float(Z[i]) - st[t])
+            return None if best is None else best[1:]
+        sf, sb = seam("front", *HIP_SEAM_FRONT), seam("back", *HIP_SEAM_BACK)
+        if sf is None or sb is None:
+            continue
+        (tf, df), (tb, db) = sf, sb
+        df, db = float(np.clip(df, -2.0, 2.0)), float(np.clip(db, -2.0, 2.0))
+        la = [tf, tf + HIP_SEAM_LIFT[0], tb - HIP_SEAM_LIFT[1], tb]
+        ld = [df, 0.0, 0.0, db]
+        if la[1] > la[2]:
+            la[1] = la[2] = (tf + tb) / 2
+        zl = zt + np.interp(ts, la, ld)                    # the edge where it ends up
+        zw = np.polyfit(ts, zl, 3)
+        turns["side_t"][side][3] = (zw, la, ld)
+        SEAMS[side] = (cy, zw, tf, tb)
+        print(f"   hips waistband ({'left' if side > 0 else 'right'}): edge z {np.polyval(zw, tf):.1f} .. "
+              f"{np.polyval(zw, 0):.1f} .. {np.polyval(zw, tb):.1f} cm; seams at {tf:+.1f} / {tb:+.1f} deg, the side "
+              f"photo's edge moved {df:+.1f} / {db:+.1f} cm there", flush=True)
+    byname["side_t"].turn = make_turn(turns["side_t"])
     return done
+
+
+def hip_seams(P, arm, views, samples):
+    """the waistband's upper edge (register_hips): within HIP_SEAM_BAND of it the front photo, the T-pose side
+    photo and the back photo each take it over a narrow angle (the seams +- HIP_SEAM_W), not the wide blends that
+    faded one photo's line into the other's; the side photo (its hanging arm's outline) left out there
+    -> samples"""
+    if not SEAMS:
+        return samples
+    names = [v.name for v in views]
+    if not {"front", "back", "side_t"} <= set(names):
+        return samples
+    band, t, tf, tb = np.zeros(len(P)), np.zeros(len(P)), np.zeros(len(P)), np.zeros(len(P))
+    for side, (cy, zw, f, b) in SEAMS.items():
+        s = (P[:, 0] * side > 0) & ~arm
+        t[s] = np.degrees(np.arctan2(P[s, 1] - cy, np.abs(P[s, 0])))
+        tf[s], tb[s] = f, b
+        band[s] = np.clip(1 + (HIP_SEAM_BAND[0] - np.abs(P[s, 2] - np.polyval(zw, t[s]))) / HIP_SEAM_BAND[1], 0, 1)
+        band[s] *= np.clip((t[s] - f + 25) / 10, 0, 1) * np.clip((b + 25 - t[s]) / 10, 0, 1)
+    sm = lambda x: x * x * (3 - 2 * x)
+    keep = {"front": sm(np.clip((tf + HIP_SEAM_W - t) / (2 * HIP_SEAM_W), 0, 1)),
+            "back": sm(np.clip((t - tb + HIP_SEAM_W) / (2 * HIP_SEAM_W), 0, 1))}
+    keep["side_t"] = (1 - keep["front"]) * (1 - keep["back"])
+    keep["side"] = np.zeros(len(P))
+    out = []
+    for v, (c, w, zf) in zip(views, samples):
+        if v.name in keep:
+            w = w * (1 - band + band * keep[v.name])
+        out.append((c, w, zf))
+    print(f"   hip seams: the waistband's edge on {(band > 0.5).sum()} texels", flush=True)
+    return out
 
 
 def hem_fill(P, arm, col, w, hem):
@@ -2189,6 +2321,8 @@ def build(sex):
             hidden = hidden * (1 - np.clip(samples[names.index("side_t")][1] / 0.1, 0, 1))
         samples = [(c, w * (1 - hidden) if v.weight == 1 and v.name != "side_t" else w, zf)
                    for v, (c, w, zf) in zip(views, samples)]
+        if name == "Body":
+            samples = hip_seams(P, arm, views, samples)
         mz = mouth_zone(face, P)
         samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
