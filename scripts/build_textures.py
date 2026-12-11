@@ -1431,7 +1431,9 @@ HIP_Z = (81.0, 98.0)      # cm: the briefs' band (waistband and leg openings at 
 HIP_FADE = 5.0            # matched round the hip to the front / back ones; the turn fades out over this above / below
 HIP_TURN = 12.0           # deg: the largest turn searched
 HIP_CORR = 0.4            # a sector's match counts from this correlation
-HIP_SEAM_W = 3.0          # deg: the waistband's upper edge passes from one photo to the next over +- this
+HIP_SEAM_W = (6.0, 3.0)   # deg: the waistband's upper edge passes from one photo to the next over +- this (front
+                          # seam, back seam; less where both photos see it over less): the front photo's lit edge
+                          # stopped dead over a narrow one
 HIP_SEAM_BAND = (1.5, 1.0)  # cm: within this of the edge (fading out over the second; clear of the leg opening)
 HIP_SEAM_LIFT = (25.0, 20.0)  # deg: the T-pose side photo's edge moved onto the front / back photo's at the seam,
                           # fading out over this towards the side
@@ -1611,9 +1613,13 @@ def register_hips(m, views):
 
         def seam(n, t0, t1):           # where the reference photo's own edge line is clearest: the highest
             best = None                # clear dark line (only skin above the band) from 0.3 cm below the side
-            for t in np.arange(t0, t1 + 0.1, 1.0):     # photo's to HIP_SEAM_NEAR above -> (angle, its offset)
+            for t in np.arange(t0, t1 + 0.1, 1.0):     # photo's to HIP_SEAM_NEAR above, both photos seeing the
+
                 t = round(float(t), 1)
                 if t not in st:
+                    continue
+                cov = np.ix_(np.abs(Z - st[t]) <= 1.0, np.abs(TH - t) <= 3.0)    # edge round it -> (angle, offset)
+                if min((np.nan_to_num(W[u][cov]) > 0.02).mean() for u in (n, "side_t")) < 0.95:
                     continue
                 j = np.where(np.abs(TH - t) <= 1.5)[0]
                 c = np.nanmean(H[n][:, j], 1)
@@ -1651,7 +1657,10 @@ def register_hips(m, views):
 def hip_seams(P, arm, views, samples):
     """the waistband's upper edge (register_hips): within HIP_SEAM_BAND of it the front photo, the T-pose side
     photo and the back photo each take it over a narrow angle (the seams +- HIP_SEAM_W), not the wide blends that
-    faded one photo's line into the other's; the side photo (its hanging arm's outline) left out there. And over
+    faded one photo's line into the other's; the side photo (its hanging arm's outline) left out there. Each
+    photo's share there follows the seam's ramp whatever its facing, and the seams fit where both photos they join
+    see the edge (the front photo's lit edge, outweighed or cut off by the T-pose photo's view starting, stopped
+    dead). And over
     the briefs (HIP_DROP) the side photo gives way to the T-pose one where that sees them: its fabric, lit a little
     differently, left a vertical brightness step on the back of the hip where it blended in (the skin matches)
     -> samples"""
@@ -1668,17 +1677,58 @@ def hip_seams(P, arm, views, samples):
         band[s] = np.clip(1 + (HIP_SEAM_BAND[0] - np.abs(P[s, 2] - np.polyval(zw, t[s]))) / HIP_SEAM_BAND[1], 0, 1)
         band[s] *= np.clip((t[s] - f + 25) / 10, 0, 1) * np.clip((b + 25 - t[s]) / 10, 0, 1)
     sm = lambda x: x * x * (3 - 2 * x)
-    keep = {"front": sm(np.clip((tf + HIP_SEAM_W - t) / (2 * HIP_SEAM_W), 0, 1)),
-            "back": sm(np.clip((t - tb + HIP_SEAM_W) / (2 * HIP_SEAM_W), 0, 1))}
+    wf, wb = HIP_SEAM_W
+    # each seam fits where both photos it joins see the band: the front / back photo's lit edge stopped dead where the
+    # T-pose side photo's view of the band began (on the right hip a few degrees past the measured seam) or would stop
+    # where its own ends; narrower where the room is short
+    wts = {n: samples[names.index(n)][1] for n in ("front", "back", "side_t")}
+    WF, WB = np.full(len(P), float(wf)), np.full(len(P), float(wb))
+
+    def reach(sel, w, rng):                    # the last angle along rng where w sees the band
+        last = rng[0] - (rng[1] - rng[0])
+        for a in rng:
+            k = sel & (np.abs(t - a) < 0.5)
+            if k.sum() > 10 and (w[k] > 0.02).mean() < 0.95:
+                break
+            last = a
+        return last
+    for side in SEAMS:
+        hs = P[:, 0] * side > 0
+        s = hs & ~arm & (band > 0.5)
+        f0, b0 = tf[s][0], tb[s][0]
+        res = []
+        for n, s0, w0, d in (("front", f0, wf, 1), ("back", b0, wb, -1)):
+            hi = reach(s, wts[n], np.arange(s0 - 15 * d, s0 + 25.1 * d, d))      # the front / back photo, sideways
+            lo = reach(s, wts["side_t"], np.arange(s0 + 25 * d, s0 - 15.1 * d, -d)) # the side photo, away from the side
+            lo, hi = (lo + d, hi - d)
+            if (hi - lo) * d >= 2 * w0:
+                c, w1 = (np.clip(s0, lo + w0, hi - w0) if d > 0 else np.clip(s0, hi + w0, lo - w0)), w0
+            else:
+                c, w1 = (lo + hi) / 2, max(abs(hi - lo) / 2, 1.0)
+            res.append((c, w1, lo, hi))
+        (f1, w_f, lf, hf), (b1, w_b, lb, hb) = res
+        tf[hs], tb[hs], WF[hs], WB[hs] = f1, b1, w_f, w_b
+        print(f"   hip seams ({'left' if side > 0 else 'right'}): both photos see the band over {lf:+.0f} .. {hf:+.0f}"
+              f" / {hb:+.0f} .. {lb:+.0f} deg; seams at {f1:+.1f} +- {w_f:.1f} / {b1:+.1f} +- {w_b:.1f}", flush=True)
+    keep = {"front": sm(np.clip((tf + WF - t) / (2 * WF), 0, 1)),
+            "back": sm(np.clip((t - tb + WB) / (2 * WB), 0, 1))}
     keep["side_t"] = (1 - keep["front"]) * (1 - keep["back"])
     keep["side"] = np.zeros(len(P))
     z0, z1, fz = HIP_DROP
     drop = (np.clip(1 + np.minimum(P[:, 2] - z0, z1 - P[:, 2]) / fz, 0, 1) * ~arm
             * np.clip(samples[names.index("side_t")][1] / 0.15, 0, 1))
+    # within the band each photo's share is its keep (where it sees the texel), whatever its facing: weighted by
+    # facing, the photo seen obliquely there (the front one, a few degrees in front of the side) was outweighed
+    # and its lit edge still stopped short over a wide blend
+    raw = {v.name: w for v, (c, w, zf) in zip(views, samples) if v.name in keep}
+    tot = sum(raw.values())
+    share = {n: keep[n] * np.clip(raw[n] / 0.02, 0, 1) for n in raw}
+    norm = sum(share.values())
     out = []
     for v, (c, w, zf) in zip(views, samples):
         if v.name in keep:
-            w = w * (1 - band + band * keep[v.name])
+            w = (1 - band) * w + band * np.where(norm > 1e-6, share[v.name] / np.maximum(norm, 1e-6) * tot,
+                                                 w * keep[v.name])
         if v.name == "side":
             w = w * (1 - drop)
         out.append((c, w, zf))

@@ -264,7 +264,10 @@ the other's over the wide blends (the front photo draws it as a lit band edge, t
 it), so within 1.5 cm of it each photo takes it over a narrow angle: the side photo's edge line is followed round
 the hip, the seams go where the front / back photo's own line is clearest (26-38° in front of the side and
 15-40° behind it), and the side photo is moved in height near its edge onto theirs there, fading out over 20-25°
-towards the side. Over the briefs (78-100 cm) the hanging-arm side photo also gives way to the T-pose one
+towards the side. Within that 1.5 cm each photo's share follows the seam's ramp rather than how squarely it
+faces the surface, and each seam fits where both photos it joins see the edge (on the right hip the T-pose
+photo's view starts only about 33° in front of the side), so the front photo's lit edge fades out over ±6°
+(±5° on the right) instead of stopping dead. Over the briefs (78-100 cm) the hanging-arm side photo also gives way to the T-pose one
 wherever that sees them: its fabric is lit a little differently and left a vertical brightness step on the back
 of the hip where the two blended (`hip_seams`). No photo sees the inner thighs, so the hem is drawn on round them: the photos'
 colour across the hem, taken where the front and the back photo still see it nearest the inner side, blended from
