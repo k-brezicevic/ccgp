@@ -229,7 +229,10 @@ camera, so the rows of the shoulder are left out; it blends with the front / bac
 bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge, its thumb cut off as it is posed
-differently from the mesh's) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
+differently from the mesh's; that thumb, below the web, with its nail to the camera and the IP joint's creases, is
+projected separately onto the mesh thumb face-on to its nail, 45° from the back of the hand towards the thumb side
+(`THUMB_NAIL`), and has the thumb to itself where it sees it: the other photos, seeing the thumb obliquely, each put
+its nail somewhere else on it) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
 the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes, with its relief's light and shadow at 0.8-4 cm
 flattened (the outer ankle bone's lit bump would otherwise land as a bright patch below and behind the inner one,
 which sits higher and further forward: `FLAT_SCALE`); its dark pixels are left out only within 1.5 cm of the sole

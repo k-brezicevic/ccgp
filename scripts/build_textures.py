@@ -62,6 +62,10 @@ SETS = ("Head", "Body")                  # material index 0, 1
 TEX_DIR = os.path.join(C.OUTPUT, "textures")
 os.makedirs(TEX_DIR, exist_ok=True)
 CLOSEUP_WEIGHT = 16.0
+THUMB_NAIL = 45.0         # deg: the mesh thumb's nail faces this far from the back of the hand towards the thumb side
+                          # (hand_thumb: the hand_side photo's thumb, nail to the camera, projected along it)
+THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
+                          # it (their nails, seen obliquely, sat elsewhere on it)
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
 FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
 FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
@@ -265,6 +269,7 @@ class View:
         self.arm_only = False         # only arm texels (the palm close-up: the hand and the inner forearm)
         self.no_thumb = False         # thumb texels take nothing (hand_side: the photo's thumb is posed differently:
                                       # in front of the palm, the nail to the camera)
+        self.thumb_only = False       # only the free thumb's texels (hand_thumb)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
@@ -388,6 +393,8 @@ class View:
             wgt = wgt * (np.clip((hand - 0.3) / 0.4, 0, 1) if hand is not None else 0.0)
         if self.no_thumb and thumb is not None:
             wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
+        if self.thumb_only:
+            wgt = wgt * (np.clip((thumb - 0.3) / 0.4, 0, 1) if thumb is not None else 0.0)
         if self.foot_only:
             wgt = wgt * (np.clip((foot - 0.3) / 0.4, 0, 1) if foot is not None else 0.0)
         if self.no_toes and ball is not None:
@@ -892,6 +899,7 @@ def hand_views(sex, m):
     if os.path.exists(p):
         img = iu.load_rgb(p)[:, ::-1].copy()
         msk = C.load_mask(sex, "hand_side")[:, ::-1].copy()
+        img0, msk0 = img.copy(), msk.copy()
         Hp, Wp = msk.shape
         ys = np.nonzero(msk.any(1))[0]
         width = msk.sum(1)
@@ -938,7 +946,52 @@ def hand_views(sex, m):
         if DEBUG_ALIGN:
             iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_side.png"),
                         iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
+        if split:
+            out.append(thumb_view(m, img0, msk0, split, wrist, Lw, W, T, cpp))
     return out
+
+
+def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp):
+    """the free thumb (hand_thumb): the hand_side photo's thumb below the web (posed in front of the palm, the nail
+    to the camera, the IP joint's creases above it), projected onto the mesh thumb face-on to its nail (THUMB_NAIL
+    from the back of the hand towards the thumb side), the thumb at the photo's scale and tip and the same length
+    from the tip, warped onto its outline. The other photos saw the thumb obliquely (the back of the hand, the
+    full-body shots) and each put its nail somewhere else on it"""
+    tv = (m["thumb"] > 0.5) & (m["P"][:, 0] > 0)
+    Pt = m["P"][tv]
+    c = Pt.mean(0)
+    a = np.linalg.svd(Pt - c)[2][0]                       # the thumb's axis, to the tip
+    tip = Pt[np.argmax((Pt - wrist) @ Lw)]
+    if (tip - c) @ a < 0:
+        a = -a
+
+    def perp(u):
+        u = u - a * (u @ a)
+        return u / np.linalg.norm(u)
+    t = np.radians(THUMB_NAIL)
+    n = perp(np.cos(t) * perp(T) + np.sin(t) * perp(W))  # the nail's normal
+    d = -n
+    down = a - d * (a @ d)
+    down /= np.linalg.norm(down)
+    right = np.cross(down, d)                             # the hand to the right of the thumb, as in the photo
+    tm = np.zeros_like(msk)
+    for y, end, _ in split:
+        tm[y, :end] = msk[y, :end]
+    tx = float(np.mean([np.nonzero(tm[y])[0].mean() for y, _, _ in split[-20:] if tm[y].any()]))
+    ty = split[-1][0]
+    f = lambda P: (tx + (P - tip) @ right / cpp, ty + (P - tip) @ down / cpp)
+    v = View("hand_thumb", None, f, d, None, -1, CLOSEUP_WEIGHT)
+    v.img = np.zeros(img.shape)
+    th_tris = m["tris"][(m["thumb"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))]
+    sil = np.isfinite(v.build_zbuffer(m, th_tris, store=False))
+    rows = np.nonzero(sil.any(1))[0]
+    sil[:rows.max() - (split[-1][0] - split[0][0])] = False   # as long as the photo's free thumb
+    img, wm = align_to(img, tm, sil, loose=True)
+    v.img = srgb_to_lin(img)
+    v.valid = skin_valid(img, sil & (wm > 0.5), 16, 10)     # wide: its outline, seen edge-on, is stretched
+    v.thumb_only = True
+    v.build_zbuffer(m, th_tris)
+    return v
 
 
 # ------------------------------------------------------------------ fill
@@ -2382,6 +2435,9 @@ def build(sex):
                    for v, (c, w, zf) in zip(views, samples)]
         if name == "Body":
             samples = hip_seams(P, arm, views, samples)
+        if "hand_thumb" in names:                                  # the thumb photo has the thumb to itself
+            own = np.clip(samples[names.index("hand_thumb")][1] / (THUMB_OWN * CLOSEUP_WEIGHT), 0, 1)
+            samples = [(c, w if v.name == "hand_thumb" else w * (1 - own), zf) for v, (c, w, zf) in zip(views, samples)]
         mz = mouth_zone(face, P)
         samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
@@ -2456,6 +2512,8 @@ def build(sex):
             if len(ca) > 200 and (best is None or len(ca) > best[0]):
                 best = (len(ca), b, np.median(cb, 0) / np.maximum(np.median(ca, 0), 1e-6) * gains[b])
         gains["hand_side"] = best[2] if best else gains["hand_back"]
+        if "hand_thumb" in idx:                                    # the same photo
+            gains["hand_thumb"] = gains["hand_side"]
         print(f"   colour match hand_side -> {best[1] if best else 'hand_back'}: {best[0] if best else 0} texels", flush=True)
     # the foot close-up: to the full-body side photo (which sees the outer side too); the inner side, same photo
     if "foot_side" in idx:
