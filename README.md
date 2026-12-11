@@ -232,7 +232,9 @@ likewise warped, for the side of the index finger and the hand's radial edge, it
 differently from the mesh's; that thumb, below the web, with its nail to the camera and the IP joint's creases, is
 projected separately onto the mesh thumb face-on to its nail, 45° from the back of the hand towards the thumb side
 (`THUMB_NAIL`), and has the thumb to itself where it sees it: the other photos, seeing the thumb obliquely, each put
-its nail somewhere else on it) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
+its nail somewhere else on it. Its outline is left out, but the photo's thumb goes onto the mesh thumb's outline
+widened by as much, so what is kept still reaches the thumb's sides: a strip there that no photo saw was filled, and
+the fill's soft edge, worked out per UV island, stepped where the thumb's UV seam crosses the nail) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
 the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes, with its relief's light and shadow at 0.8-4 cm
 flattened (the outer ankle bone's lit bump would otherwise land as a bright patch below and behind the inner one,
 which sits higher and further forward: `FLAT_SCALE`); its dark pixels are left out only within 1.5 cm of the sole
@@ -298,7 +300,9 @@ colours the back of the neck up to just below the hairline. About 17% of the ski
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
 from the nearest well-photographed skin of the same UV island, so no area is smooth; `TEX_SEEN_DEBUG=1` writes the
-coverage maps (`work/renders/<sex>_<Head|Body>_seen.png`). The nostrils are shaded in around the mesh openings at the
+coverage maps (`work/renders/<sex>_<Head|Body>_seen.png`). The texels just outside each UV island (within 1.5
+texels, `UV_MARGIN`) are sampled from the photos too, on their triangle's plane extended, rather than padded: texture
+filtering mixes them in along the seams, where padding showed as a line through sharp detail. The nostrils are shaded in around the mesh openings at the
 photos' size, the openings being smaller. The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:

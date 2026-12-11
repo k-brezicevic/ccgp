@@ -54,6 +54,8 @@ import head as HEAD  # noqa: E402
 import imgutil as iu  # noqa: E402
 
 RES = int(os.environ.get("TEX_RES", "2048"))
+UV_MARGIN = 1.5          # texels: the islands' edge texels just outside their triangles are sampled too (rasterize_uv):
+                          # texture filtering mixes them in along the UV seams
 PREVIEW = os.environ.get("TEX_PREVIEW", "0") != "0"
 DEBUG_ALIGN = os.environ.get("TEX_ALIGN_DEBUG", "0") != "0"
 DEBUG_SEEN = os.environ.get("TEX_SEEN_DEBUG", "0") != "0"
@@ -64,6 +66,7 @@ os.makedirs(TEX_DIR, exist_ok=True)
 CLOSEUP_WEIGHT = 16.0
 THUMB_NAIL = 45.0         # deg: the mesh thumb's nail faces this far from the back of the hand towards the thumb side
                           # (hand_thumb: the hand_side photo's thumb, nail to the camera, projected along it)
+THUMB_ERODE = 10          # px (the hand_side photo): the thumb photo's outline left out
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
@@ -195,8 +198,10 @@ def load_mesh(sex):
     return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, foot=foot, ball=ball, nostril=nostril, nape=nape)
 
 
-def rasterize_uv(m, set_index, res):
-    """texel -> (triangle, barycentrics) for the triangles of one material set"""
+def rasterize_uv(m, set_index, res, margin=0.0):
+    """texel -> (triangle, barycentrics) for the triangles of one material set. margin (texels): texels whose centre
+    lies outside every triangle but within this of one take that triangle's plane extended (barycentrics beyond it),
+    so the islands' edge texels, which texture filtering mixes in along the seams, are real samples, not padding"""
     tri_id = np.full((res, res), -1, np.int32)
     bary = np.zeros((res, res, 3), np.float32)
     for t in np.where(m["mat"] == set_index)[0]:
@@ -222,6 +227,44 @@ def rasterize_uv(m, set_index, res):
         ri, ci = np.nonzero(inside)
         tri_id[ri + r0, ci + c0] = t
         bary[ri + r0, ci + c0] = np.stack([l0[inside], l1[inside], l2[inside]], 1)
+    if margin <= 0:
+        return tri_id, bary
+    inner = tri_id >= 0
+    best = np.full((res, res), np.inf, np.float32)
+    ext_id = np.full((res, res), -1, np.int32)
+    ext_b = np.zeros((res, res, 3), np.float32)
+    g = int(np.ceil(margin))
+    for t in np.where(m["mat"] == set_index)[0]:
+        uv = m["uv"][t] * res
+        x = uv[:, 0]
+        y = res - uv[:, 1]
+        c0, c1 = max(int(np.floor(x.min())) - g, 0), min(int(np.ceil(x.max())) + g, res - 1)
+        r0, r1 = max(int(np.floor(y.min())) - g, 0), min(int(np.ceil(y.max())) + g, res - 1)
+        if c1 < c0 or r1 < r0:
+            continue
+        d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+        if abs(d) < 1e-12:
+            continue
+        cc, rr = np.meshgrid(np.arange(c0, c1 + 1) + 0.5, np.arange(r0, r1 + 1) + 0.5)
+        l0 = ((y[1] - y[2]) * (cc - x[2]) + (x[2] - x[1]) * (rr - y[2])) / d
+        l1 = ((y[2] - y[0]) * (cc - x[2]) + (x[0] - x[2]) * (rr - y[2])) / d
+        l2 = 1 - l0 - l1
+        # distance outside each edge (texels): -l_i x the triangle's height over the edge opposite vertex i
+        h = np.array([abs(d) / max(np.hypot(x[(i + 2) % 3] - x[(i + 1) % 3], y[(i + 2) % 3] - y[(i + 1) % 3]), 1e-9)
+                      for i in range(3)])
+        out = np.maximum(np.maximum(-l0 * h[0], -l1 * h[1]), -l2 * h[2])
+        sub_in = inner[r0:r1 + 1, c0:c1 + 1]
+        sub_best = best[r0:r1 + 1, c0:c1 + 1]
+        take = (out > 0) & (out <= margin) & ~sub_in & (out < sub_best)
+        if not take.any():
+            continue
+        ri, ci = np.nonzero(take)
+        sub_best[take] = out[take]
+        ext_id[ri + r0, ci + c0] = t
+        ext_b[ri + r0, ci + c0] = np.stack([l0[take], l1[take], l2[take]], 1)
+    e = ext_id >= 0
+    tri_id[e] = ext_id[e]
+    bary[e] = ext_b[e]
     return tri_id, bary
 
 
@@ -986,9 +1029,17 @@ def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp):
     sil = np.isfinite(v.build_zbuffer(m, th_tris, store=False))
     rows = np.nonzero(sil.any(1))[0]
     sil[:rows.max() - (split[-1][0] - split[0][0])] = False   # as long as the photo's free thumb
-    img, wm = align_to(img, tm, sil, loose=True)
+    # the photo's outline (dark, mixed with the background) is left out (THUMB_ERODE px): its thumb goes onto the
+    # mesh thumb's outline widened by as much, so what is kept still reaches the thumb's sides (else a strip there,
+    # between it and the palm photo, no photo saw: filled, and the fill's soft edge, worked out per UV island,
+    # stepped at the thumb's seam)
+    wide = sil.copy()
+    for k in range(1, THUMB_ERODE + 1):
+        wide[:, k:] |= sil[:, :-k]
+        wide[:, :-k] |= sil[:, k:]
+    img, wm = align_to(img, tm, wide, loose=True)
     v.img = srgb_to_lin(img)
-    v.valid = skin_valid(img, sil & (wm > 0.5), 16, 10)     # wide: its outline, seen edge-on, is stretched
+    v.valid = skin_valid(img, wide & (wm > 0.5), THUMB_ERODE + 6, THUMB_ERODE) * sil
     v.thumb_only = True
     v.build_zbuffer(m, th_tris)
     return v
@@ -2405,7 +2456,7 @@ def build(sex):
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
     texels, islands, points, normals = {}, {}, {}, {}
     for si, name in enumerate(SETS):
-        tri_id, bary = rasterize_uv(m, si, RES)
+        tri_id, bary = rasterize_uv(m, si, RES, margin=UV_MARGIN)
         sel, P, N, arm = texel_points(m, tri_id, bary)
         samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"],
                             foot=m["_foot_t"], ball=m["_ball_t"]) for v in views]
