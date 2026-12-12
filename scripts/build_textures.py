@@ -78,6 +78,13 @@ THUMB_NAIL_AT = 0.36
 # mesh (the skin above it squeezed to make room, within THUMB_NAIL_ROOM nail lengths from the tip)
 THUMB_NAIL_LEN = {"male": (103, 1.0), "female": (102, 1.25)}
 THUMB_NAIL_ROOM = 2.5
+# the hand_side photo's shadowed gaps between its overlapping fingers (the index finger in front of the middle one): pixels
+# darker than this x their surroundings (within the second, px) that run at least the third (px) along the fingers are
+# painted over with the skin round them (warped onto the mesh's outline, the gap lay along the index finger's side, on
+# its UV seam: a dark line down it)
+FINGER_GAPS = (0.9, 8, 15)
+FINGER_SHADOW = 0.75      # also any pixel darker than this x its surroundings (the shadows where the fingertips overlap:
+                          # a dark spot on the middle fingertip, which only this photo sees)
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
 THUMB_MATCH = (0.4, 1.0)  # cm: the thumb photo's colour matched to the photos it meets, measured within the first of
@@ -193,6 +200,8 @@ def load_mesh(sex):
     hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
     thumb_g = {i for i, n in enumerate(names) if n.startswith(("thumb_02", "thumb_03"))}   # the free thumb
     thumb = np.array([sum(g.weight for g in v.groups if g.group in thumb_g) for v in me.vertices])
+    outer_g = {i for i, n in enumerate(names) if n.startswith(("middle_", "ring_", "pinky_"))}  # behind the index finger
+    outer = np.array([sum(g.weight for g in v.groups if g.group in outer_g) for v in me.vertices])
     ball_g = {i for i, n in enumerate(names) if n.startswith("ball_")}                     # the toes
     foot_g = ball_g | {i for i, n in enumerate(names) if n.startswith("foot_")}
     foot = np.array([sum(g.weight for g in v.groups if g.group in foot_g) for v in me.vertices])
@@ -209,7 +218,7 @@ def load_mesh(sex):
     hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
     hv = hv[P[hv, 1] > 0] if len(hv) else hv
     nape = float(P[hv, 2].min()) if len(hv) else None
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, foot=foot, ball=ball, nostril=nostril, nape=nape)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, outer=outer, foot=foot, ball=ball, nostril=nostril, nape=nape)
 
 
 def rasterize_uv(m, set_index, res, margin=0.0):
@@ -306,6 +315,7 @@ def texel_points(m, tri_id, bary):
     m["_thumb_t"] = (m["thumb"][vi] * b).sum(1)
     m["_foot_t"] = (m["foot"][vi] * b).sum(1)
     m["_ball_t"] = (m["ball"][vi] * b).sum(1)
+    m["_outer_t"] = (m["outer"][vi] * b).sum(1)
     m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)
     return sel, P, N, arm
 
@@ -327,6 +337,9 @@ class View:
         self.no_thumb = False         # thumb texels take nothing (hand_side: the photo's thumb is posed differently:
                                       # in front of the palm, the nail to the camera)
         self.thumb_only = False       # only the free thumb's texels (hand_thumb)
+        self.no_outer = False         # the middle, ring and little fingers' texels take nothing (hand_side: the
+                                      # index finger hides them; the mesh's, not quite in the photo's pose, showed
+                                      # through: a dark spot on the middle fingertip from the shadow round the index's)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
@@ -421,7 +434,7 @@ class View:
             self.zbuf = z
         return z
 
-    def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None):
+    def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None, outer=None):
         """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
         if self.turn is not None:
             P = self.turn(P)
@@ -450,6 +463,8 @@ class View:
             wgt = wgt * (np.clip((hand - 0.3) / 0.4, 0, 1) if hand is not None else 0.0)
         if self.no_thumb and thumb is not None:
             wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
+        if self.no_outer and outer is not None:
+            wgt = wgt * np.clip((0.7 - outer) / 0.4, 0, 1)
         if self.thumb_only:
             wgt = wgt * (np.clip((thumb - 0.3) / 0.4, 0, 1) if thumb is not None else 0.0)
         if self.foot_only:
@@ -499,6 +514,23 @@ def skin_valid(img_srgb, silhouette, feather=6, erode=4, dark=0.0, sat=0.0, fabr
     v[:m], v[-m:], v[:, :m], v[:, -m:] = 0, 0, 0, 0
     v = np.clip((iu.box_blur(v, feather) - 0.5) * 2, 0, 1)
     return v
+
+
+def finger_gaps(img_srgb, valid):
+    """the photo's long thin dark lines along the fingers (image columns): the shadowed gaps between overlapping
+    fingers (FINGER_GAPS), and its deep shadows (FINGER_SHADOW); feathered mask 0..1"""
+    k, r, run = FINGER_GAPS
+    lum = img_srgb @ np.array([0.3, 0.59, 0.11])
+    sil = (valid > 0).astype(np.float64)
+    ref = iu.box_blur(lum * sil, r) / np.maximum(iu.box_blur(sil, r), 1e-6)
+    dark = (lum < k * ref) & (sil > 0)
+    wide = iu.box_blur(dark.astype(np.float64), 1) > 0.2
+    c = np.cumsum(np.pad(wide.astype(np.float64), ((run // 2 + 1, run // 2), (0, 0))), 0)
+    along = (c[run:] - c[:-run]) / run > 0.7                  # a run down the column (creases and pores: not)
+    along = iu.box_blur(along.astype(np.float64), run // 2) > 0
+    deep = (lum < FINGER_SHADOW * ref) & (sil > 0)
+    gap = iu.box_blur(((dark & along) | deep).astype(np.float64), 2) > 0.1
+    return np.clip(iu.box_blur(gap.astype(np.float64), 1) * 2, 0, 1)
 
 
 def silhouette_runs(row, min_gap=3, min_len=4):
@@ -948,7 +980,7 @@ def hand_views(sex, m):
         iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_palm.png"),
                     iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
     # thumb side (hand_side: the hand hanging, forearm at the top, the back of the hand on the image left): the side
-    # of the index finger (and what shows of the others) and the hand's radial edge. Flipped so the back of the hand is on the right,
+    # of the index finger and the hand's radial edge. Flipped so the back of the hand is on the right,
     # as a camera looking along -W (from the thumb side, fingers down) sees the left hand. The mesh's wrist goes to
     # the photo's narrowest forearm row and its fingertips to the photo's lowest row; then the photo is warped onto
     # the mesh's outline in that view (the fingers are flexed in the photo)
@@ -997,7 +1029,13 @@ def hand_views(sex, m):
         img, wm = align_to(img, msk, sil, loose=True)
         v.img = srgb_to_lin(img)
         v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4)
-        v.hand_only = v.no_thumb = True
+        # its gaps painted over with the skin round them (left out instead, the back and palm photos met there and
+        # did not match: a line all the same)
+        gaps = finger_gaps(img, v.valid)
+        skin = pull_push(v.img, v.valid * (gaps == 0))
+        v.img = v.img * (1 - gaps[..., None]) + skin * gaps[..., None]
+        print(f"   hand_side: {int((gaps > 0.5).sum())} px of gaps between the fingers painted over", flush=True)
+        v.hand_only = v.no_thumb = v.no_outer = True
         v.build_zbuffer(m, hand_tris[no_th[hand_sel]])
         out.append(v)
         if DEBUG_ALIGN:
@@ -2607,7 +2645,7 @@ def build(sex):
         tri_id, bary = rasterize_uv(m, si, RES, margin=UV_MARGIN)
         sel, P, N, arm = texel_points(m, tri_id, bary)
         samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"],
-                            foot=m["_foot_t"], ball=m["_ball_t"]) for v in views]
+                            foot=m["_foot_t"], ball=m["_ball_t"], outer=m["_outer_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))
