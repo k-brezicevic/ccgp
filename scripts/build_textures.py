@@ -67,8 +67,22 @@ CLOSEUP_WEIGHT = 16.0
 THUMB_NAIL = 45.0         # deg: the mesh thumb's nail faces this far from the back of the hand towards the thumb side
                           # (hand_thumb: the hand_side photo's thumb, nail to the camera, projected along it)
 THUMB_ERODE = 10          # px (the hand_side photo): the thumb photo's outline left out
+# the nail across the hand_side photo's thumb (fractions of its width; the nail at its outer edge, the photo's thumb
+# turned a little): put on the mesh thumb at the photo's size, its centre THUMB_NAIL_AT across the mesh thumb's outline
+# (from the outer side: where the photo, stretched to the outline, had it), the skin either side stretched to the
+# outline, the outer side (next to none in the photo) the inner side's skin mirrored. Stretched with the skin, the
+# nail came out too wide and its inner edge ran along the thumb's UV seam
+THUMB_NAIL_SPAN = {"male": (0.04, 0.67), "female": (0.045, 0.63)}
+THUMB_NAIL_AT = 0.36
+# the nail's length in the hand_side photo (px from the thumb's tip to the cuticle) and how much longer it is put on the
+# mesh (the skin above it squeezed to make room, within THUMB_NAIL_ROOM nail lengths from the tip)
+THUMB_NAIL_LEN = {"male": (103, 1.0), "female": (102, 1.25)}
+THUMB_NAIL_ROOM = 2.5
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
+THUMB_MATCH = (0.4, 1.0)  # cm: the thumb photo's colour matched to the photos it meets, measured within the first of
+                          # this along its edge, the match fading out over the second into the thumb (the photo darkens
+                          # towards the thumb's sides, which turn away from its camera)
 FOOT_TOP_CUT = 0.6         # foot_top: used up to this fraction of the foot length behind the toe tips
 FOOT_TOP_Z = 12.0          # foot_top: the mesh below this height (cm) only
 FOOT_TOP_FADE = 3.0        # foot_top: fades in over this many cm from the cut
@@ -990,11 +1004,77 @@ def hand_views(sex, m):
             iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_align_hand_side.png"),
                         iu.downscale(np.concatenate([img, np.stack([sil, wm > 0.5, sil], 2).astype(np.float32)], 1), 2))
         if split:
-            out.append(thumb_view(m, img0, msk0, split, wrist, Lw, W, T, cpp))
+            out.append(thumb_view(m, img0, msk0, split, wrist, Lw, W, T, cpp, THUMB_NAIL_SPAN[sex], THUMB_NAIL_LEN[sex]))
     return out
 
 
-def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp):
+def centre_nail(img, wm, tm, wide, sil, span):
+    """the aligned thumb photo (img, wm: in wide's frame, its rows linear to tm's) with the nail (span: fractions of
+    the photo thumb's width) at the photo's size, THUMB_NAIL_AT across the outline, row by row; the skin either side
+    stretched to the outline, the side with less room in the photo the other side mirrored"""
+    a0, a1 = span
+    ys, yp = np.nonzero(wide.any(1))[0], np.nonzero(tm.any(1))[0]
+    ot, ob, nt, nb = ys.min(), ys.max(), yp.min(), yp.max()
+    src = np.concatenate([img, wm[..., None]], 2)
+    out = src.copy()
+    mirror_left = a0 < 1 - a1
+    n = 0
+    for y in range(ot, ob + 1):
+        ro, rs = silhouette_runs(wide[y]), silhouette_runs(sil[y])
+        rp = silhouette_runs(tm[int(round(nt + (y - ot) * (nb - nt) / max(ob - ot, 1)))])
+        if len(ro) != 1 or len(rs) != 1 or len(rp) != 1:
+            continue
+        A, B = ro[0][0], ro[0][1] - 1
+        if B - A < 8:
+            continue
+        oc = A + THUMB_NAIL_AT * (B - A)
+        nw = min((a1 - a0) * (rp[0][1] - rp[0][0]), 0.8 * (B - A))     # the photo's size
+        nl, nr = max(oc - nw / 2, A + 2), min(oc + nw / 2, B - 2)
+        x = np.arange(A, B + 1, dtype=np.float64)
+        u = np.where(x < nl, (x - A) / (nl - A) * a0, np.where(x > nr, a1 + (x - nr) / (B - nr) * (1 - a1),
+                                                                a0 + (x - nl) / (nr - nl) * (a1 - a0)))
+        # mirrored: the other side's skin, cross-fading into the photo's own over fw outside the nail's edge (the nail
+        # itself all the photo's)
+        fw = 0.3 * (nr - nl)
+        if mirror_left:
+            um = np.where(x < nl, a1 + (nl - x) / (nl - A) * (1 - a1), u)
+            t = np.clip((nl - x) / fw, 0, 1)
+        else:
+            um = np.where(x > nr, a0 - (x - nr) / (B - nr) * a0, u)
+            t = np.clip((x - nr) / fw, 0, 1)
+        t = t * t * (3 - 2 * t)
+        for k in range(src.shape[2]):
+            row = src[y, :, k]
+            xp = np.arange(src.shape[1])
+            out[y, A:B + 1, k] = (np.interp(A + u * (B - A), xp, row) * (1 - t) +
+                                  np.interp(A + um * (B - A), xp, row) * t)
+        n += 1
+    print(f"  thumb nail centred on {n} rows", flush=True)
+    return out[..., :3], out[..., 3]
+
+
+def lengthen_nail(img, wm, tm, wide, length):
+    """the aligned thumb photo with the nail (length: its length in the photo, px from the tip, and the factor) made
+    longer towards the knuckle, the skin above it squeezed within THUMB_NAIL_ROOM nail lengths from the tip"""
+    lp, f = length
+    if f == 1.0:
+        return img, wm
+    ys, yp = np.nonzero(wide.any(1))[0], np.nonzero(tm.any(1))[0]
+    ot, ob = ys.min(), ys.max()
+    L = lp * (ob - ot) / max(yp.max() - yp.min(), 1)                  # in the aligned frame
+    R = min(THUMB_NAIL_ROOM * L, ob - ot)
+    r = ob - np.arange(img.shape[0], dtype=np.float64)                 # rows above the tip
+    rs = np.where(r < L * f, r / f, np.where(r < R, L + (r - L * f) * (R - L) / (R - L * f), r))
+    y = np.clip(ob - rs, 0, img.shape[0] - 1.001)
+    y0 = np.floor(y).astype(int)
+    fy = (y - y0)[:, None]
+    src = np.concatenate([img, wm[..., None]], 2)
+    out = src[y0] * (1 - fy[..., None]) + src[y0 + 1] * fy[..., None]
+    print(f"  thumb nail {f:.2f}x longer ({L:.0f} -> {L * f:.0f} px)", flush=True)
+    return out[..., :3], out[..., 3]
+
+
+def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp, span, length):
     """the free thumb (hand_thumb): the hand_side photo's thumb below the web (posed in front of the palm, the nail
     to the camera, the IP joint's creases above it), projected onto the mesh thumb face-on to its nail (THUMB_NAIL
     from the back of the hand towards the thumb side), the thumb at the photo's scale and tip and the same length
@@ -1037,7 +1117,12 @@ def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp):
     for k in range(1, THUMB_ERODE + 1):
         wide[:, k:] |= sil[:, :-k]
         wide[:, :-k] |= sil[:, k:]
+    w0 = wide.copy()                                      # and past the tip (the nail's free edge: the photo's too)
+    for k in range(1, THUMB_ERODE + 1):
+        wide[k:] |= w0[:-k]
     img, wm = align_to(img, tm, wide, loose=True)
+    img, wm = centre_nail(img, wm, tm, wide, sil, span)
+    img, wm = lengthen_nail(img, wm, tm, wide, length)
     v.img = srgb_to_lin(img)
     v.valid = skin_valid(img, wide & (wm > 0.5), THUMB_ERODE + 6, THUMB_ERODE) * sil
     v.thumb_only = True
@@ -1982,6 +2067,69 @@ def hem_fill(P, arm, col, w, hem):
     return ang * zw * leg, c, det, tw, leg & (zw > 0), cref, rs
 
 
+def thumb_match(P, views, samples, gains, label):
+    """per texel: the factor for the thumb photo's colour that meets the other photos' colour along its edge
+    (THUMB_MATCH), 1 elsewhere"""
+    from mathutils.kdtree import KDTree
+    names = [v.name for v in views]
+    it = names.index("hand_thumb")
+    ct, wt, zt = samples[it]
+    wt = wt * zt
+    acc, wo = np.zeros((len(P), 3)), np.zeros(len(P))
+    for v, (c, w, zf) in zip(views, samples):
+        if v.name != "hand_thumb":
+            acc += c * gains[v.name] * (w * zf)[:, None]
+            wo += w * zf
+    corr = np.ones((len(P), 3))
+    share = wt / np.maximum(wt + wo, 1e-9)
+    A = np.nonzero((share > 0.9) & (wt > 1e-4))[0]             # the thumb photo's
+    B = np.nonzero((share < 0.1) & (wo > 0.05))[0]             # the others'
+    if len(A) < 50 or len(B) < 50:
+        return corr
+    rad, fade = THUMB_MATCH
+
+    def tree(ix):
+        kd = KDTree(len(ix))
+        for i, k in enumerate(ix):
+            kd.insert(P[k], i)
+        kd.balance()
+        return kd
+    ka, kb = tree(A), tree(B)
+    near = A[np.array([kb.find(P[k])[2] for k in A]) < fade]   # thumb texels near the others
+    if not len(near):
+        return corr
+    dB = np.array([kb.find(P[k])[2] for k in near])
+    E = near[dB < rad / 2]                                     # the edge
+    oc = acc[B] / wo[B, None]
+    tc = ct[A] * gains["hand_thumb"]
+    pts, rat = [], []
+    for k in E[::2]:
+        ia = [i for _, i, _ in ka.find_range(P[k], rad)]
+        ib = [i for _, i, _ in kb.find_range(P[k], rad)]
+        if len(ia) < 10 or len(ib) < 10:
+            continue
+        pts.append(k)
+        rat.append(np.median(oc[ib], 0) / np.maximum(np.median(tc[ia], 0), 1e-6))
+    if not pts:
+        return corr
+    rat = np.clip(np.array(rat), 0.6, 1.8)
+    ke = tree(np.array(pts))
+    allk = np.nonzero(wt > 1e-4)[0]
+    for k in allk:
+        hits = ke.find_range(P[k], fade)
+        if not hits:
+            continue
+        d = np.array([h[2] for h in hits])
+        wgt = np.exp(-((d - d.min()) / (rad / 2)) ** 2)            # the nearest stretch of the edge
+        r = (rat[[h[1] for h in hits]] * wgt[:, None]).sum(0) / wgt.sum()
+        f = 1 - d.min() / fade
+        corr[k] = 1 + (r - 1) * f * f * (3 - 2 * f)
+    lum = rat @ np.array([0.3, 0.59, 0.11])
+    print(f"   thumb match {label}: {len(pts)} edge points, ratio (others / thumb) median {np.median(lum):.2f} "
+          f"(5-95%: {np.percentile(lum, 5):.2f}-{np.percentile(lum, 95):.2f})", flush=True)
+    return corr
+
+
 def angle_shading(v, P, N, c, w, label):
     """per texel: the photo's median skin brightness at the texel's viewing angle / at facing the camera (<= 1)"""
     _, Nm = v.mirrored(P, N)
@@ -2599,6 +2747,12 @@ def build(sex):
         gains["foot_top"] = best[2] if best else gains["front"]
         print(f"   colour match foot_top -> {best[1] if best else 'front'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
+    if "hand_thumb" in idx:                                    # the thumb photo to the photos round it, at its edge
+        for name in SETS:
+            sel, samples = texels[name][:2]
+            if (samples[idx["hand_thumb"]][1] > 1e-4).any():
+                c, w, zf = samples[idx["hand_thumb"]]
+                samples[idx["hand_thumb"]] = (c * thumb_match(points[name][0], views, samples, gains, name), w, zf)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
     for name in SETS:

@@ -234,7 +234,18 @@ projected separately onto the mesh thumb face-on to its nail, 45° from the back
 (`THUMB_NAIL`), and has the thumb to itself where it sees it: the other photos, seeing the thumb obliquely, each put
 its nail somewhere else on it. Its outline is left out, but the photo's thumb goes onto the mesh thumb's outline
 widened by as much, so what is kept still reaches the thumb's sides: a strip there that no photo saw was filled, and
-the fill's soft edge, worked out per UV island, stepped where the thumb's UV seam crosses the nail) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
+the fill's soft edge, worked out per UV island, stepped where the thumb's UV seam crosses the nail. In the photo the
+thumb is turned a little, its nail at the outer edge: stretched with the skin onto the mesh thumb, the nail came out too
+wide (the female's especially) and its inner edge ran beside the thumb's UV seam. So the nail keeps the photo's size
+(`THUMB_NAIL_SPAN`: where it lies across the photo's thumb), placed where the stretched photo had it
+(`THUMB_NAIL_AT`); the skin either side is stretched to the outline, the outer side, of which the photo shows next to
+nothing, the inner side's skin mirrored, cross-fading into the photo's own just outside the nail (the nail itself is
+all the photo's). The female nail is made 1.25x longer towards the knuckle, the skin above it squeezed to make room
+(`THUMB_NAIL_LEN`). The thumb's outline is widened past the tip too, so the nail's free edge is the thumb photo's, not
+the full-body photos'. Its colour is
+matched to the photos it meets along its edge, point by point, fading out over 1 cm into the thumb (`THUMB_MATCH`):
+the thumb's sides turn away from its camera and came out darker than the palm photo next to them, a lighter strip
+along the index-finger side) and the foot side close-up (`foot_side.png`, the outer side of the foot, warped onto
 the mesh foot's outline; flipped, it also gives the inner side its skin detail, except on the toes, with its relief's light and shadow at 0.8-4 cm
 flattened (the outer ankle bone's lit bump would otherwise land as a bright patch below and behind the inner one,
 which sits higher and further forward: `FLAT_SCALE`); its dark pixels are left out only within 1.5 cm of the sole
@@ -616,6 +627,10 @@ The panel starts with a "Hair" section (the long hair's length, density, clumps,
 "Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties). Whenever a .blend file is
 opened, every 3D view shows its sidebar on the "CCGP" tab with the CCGP mesh active, so the parameters are always in
 view.
+
+**CCGP Screenshot** (Ctrl+Shift+F12, or the camera button in the panel header) saves the Blender window as
+`CCGP_<date>_<time>.png` in `work/CCGPScreenshots/` (local, not pushed). If the open .blend is not inside this repo,
+it goes to `ccgp_screenshots/` in Blender's user config folder.
 
 Install: Blender > Edit > Preferences > Get Extensions > drop-down (top right) > Install from Disk, pick the zip (or
 drag the zip into Blender). With a .blend inside this repo open, the panel reads `params/ccgp_params.json` directly,
