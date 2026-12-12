@@ -227,9 +227,11 @@ onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose
 side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
 camera, so the rows of the shoulder are left out; it blends with the front / back shots by viewing angle), the
 bald head close-ups and the hand close-ups (the back of the
-hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
+hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm, its skin fold at the thumb web,
+squeezed by the warp into a dark spot, lightened, `WEB_LIFT`; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge (not the middle, ring and little
-fingers, which the index hides in it, nor the index fingertip, below which the other fingers' nails show; its colour
+fingers, which the index hides in it, nor the index fingertip, below which the other fingers' nails show, nor the
+palm, `SIDE_OFF_PALM`: where the mesh's thumb web is deeper than the palm photo's it put a grey patch there; its colour
 matched locally to the back / palm photo where they overlap, `SIDE_MATCH`, as seen at a grazing angle it is darker
 and browner along the back of the finger; the shadowed gap between the index and middle fingers and the shadows round the
 overlapping fingertips are painted over with the skin round them, `FINGER_GAPS` / `FINGER_SHADOW`: warped onto the

@@ -87,6 +87,11 @@ FINGER_SHADOW = 0.75      # also any pixel darker than this x its surroundings (
                           # a dark spot on the middle fingertip, which only this photo sees)
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
+SIDE_OFF_PALM = (0.2, 0.5)  # the hand_side photo leaves the palm to the palm photo: texels facing the palm's way (normal
+                          # . palm normal) more than the first fade out, none past the second
+WEB_LIFT = (1.2, 1.0, 0.95, 0.9)  # the palm photo's skin fold at the thumb web (squeezed by the warp onto the mesh's web: a
+                          # dark spot): within the first cm of the mesh's web, fading out over the second, pixels darker
+                          # than the third x the skin round them (per channel) are lightened towards it by the fourth (in log)
 SIDE_MATCH = (0.4, 1.5)   # cm: the hand_side photo's colour matched locally to the back / palm photo where they overlap
                           # (measured within the first), the match fading out over the second (seen at a grazing
                           # angle, its view of the back of the fingers is darker and browner than the back photo's,
@@ -347,6 +352,9 @@ class View:
                                       # index finger hides them; the mesh's, not quite in the photo's pose, showed
                                       # through: a dark spot on the middle fingertip from the shadow round the index's),
                                       # nor the index fingertip's (the photo's other nails below it: pale spots on its pad)
+        self.off_palm = None          # (palm normal, a, b): texels facing it more than a fade out, none past b (hand_side:
+                                      # where the mesh's thumb web is deeper than the palm photo's, its shadowed view of
+                                      # the web put a grey patch on the palm)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
@@ -472,6 +480,9 @@ class View:
             wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
         if self.no_outer and outer is not None:
             wgt = wgt * np.clip((0.7 - outer) / 0.4, 0, 1)
+        if self.off_palm is not None:
+            pn, a, b = self.off_palm
+            wgt = wgt * np.clip((b - N @ pn) / (b - a), 0, 1)
         if self.thumb_only:
             wgt = wgt * (np.clip((thumb - 0.3) / 0.4, 0, 1) if thumb is not None else 0.0)
         if self.foot_only:
@@ -521,6 +532,35 @@ def skin_valid(img_srgb, silhouette, feather=6, erode=4, dark=0.0, sat=0.0, fabr
     v[:m], v[-m:], v[:, :m], v[:, -m:] = 0, 0, 0, 0
     v = np.clip((iu.box_blur(v, feather) - 0.5) * 2, 0, 1)
     return v
+
+
+def web_lift(v, sil, cpp):
+    """the palm view (thumb on the right): its dark pixels round the mesh's thumb web lightened (WEB_LIFT). The web:
+    going up from the wrist, the first row where the outline splits in two (the thumb)"""
+    H = sil.shape[0]
+    rows = np.nonzero(sil.any(1))[0]
+    web = None
+    for y in range(rows.max(), rows.min(), -1):
+        rr = silhouette_runs(sil[y])
+        if len(rr) >= 2:
+            web = (y, rr[-2][1])
+            break
+    if web is None:
+        print("   palm: no thumb web found", flush=True)
+        return
+    full, fade, level, k = WEB_LIFT
+    yy, xx = np.mgrid[0:H, 0:sil.shape[1]]
+    d = np.hypot(yy - web[0], xx - web[1]) * cpp
+    zone = np.clip(1 - (d - full) / fade, 0, 1) * v.valid
+    r = max(int(round(0.35 / cpp)), 2)
+    val = v.valid.astype(np.float64)
+    gain = np.ones_like(v.img)
+    for c in range(3):                      # per channel: the fold is redder as well as darker
+        ref = iu.box_blur(v.img[..., c] * val, r) / np.maximum(iu.box_blur(val, r), 1e-6)
+        gain[..., c] = np.maximum(level * ref / np.maximum(v.img[..., c], 1e-6), 1) ** k
+    v.img = v.img * (1 + (gain - 1) * zone[..., None])
+    print(f"   palm: thumb web at row {web[0]}, col {web[1]}: {int(((gain.max(2) > 1.05) & (zone > 0.5)).sum())} px "
+          f"lightened", flush=True)
 
 
 def finger_gaps(img_srgb, valid):
@@ -979,6 +1019,7 @@ def hand_views(sex, m):
     img, wm = align_to(img, msk, sil, loose=True)
     v.img = srgb_to_lin(img)
     v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4)
+    web_lift(v, sil, hl / L_px)
     v.arm_only = True                       # the palm and the inner forearm (which no other photo sees)
     out.append(v)
     out[0].build_zbuffer(m, hand_tris)
@@ -1043,6 +1084,7 @@ def hand_views(sex, m):
         v.img = v.img * (1 - gaps[..., None]) + skin * gaps[..., None]
         print(f"   hand_side: {int((gaps > 0.5).sum())} px of gaps between the fingers painted over", flush=True)
         v.hand_only = v.no_thumb = v.no_outer = True
+        v.off_palm = (-T, *SIDE_OFF_PALM)
         v.build_zbuffer(m, hand_tris[no_th[hand_sel]])
         out.append(v)
         if DEBUG_ALIGN:
