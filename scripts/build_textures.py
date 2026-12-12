@@ -87,6 +87,10 @@ FINGER_SHADOW = 0.75      # also any pixel darker than this x its surroundings (
                           # a dark spot on the middle fingertip, which only this photo sees)
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
+SIDE_MATCH = (0.4, 1.5)   # cm: the hand_side photo's colour matched locally to the back / palm photo where they overlap
+                          # (measured within the first), the match fading out over the second (seen at a grazing
+                          # angle, its view of the back of the fingers is darker and browner than the back photo's,
+                          # its view of the palm side redder: one gain for the photo left a light / dark edge)
 THUMB_MATCH = (0.4, 1.0)  # cm: the thumb photo's colour matched to the photos it meets, measured within the first of
                           # this along its edge, the match fading out over the second into the thumb (the photo darkens
                           # towards the thumb's sides, which turn away from its camera)
@@ -200,7 +204,9 @@ def load_mesh(sex):
     hand = np.array([sum(g.weight for g in v.groups if g.group in hand_g) for v in me.vertices])
     thumb_g = {i for i, n in enumerate(names) if n.startswith(("thumb_02", "thumb_03"))}   # the free thumb
     thumb = np.array([sum(g.weight for g in v.groups if g.group in thumb_g) for v in me.vertices])
-    outer_g = {i for i, n in enumerate(names) if n.startswith(("middle_", "ring_", "pinky_"))}  # behind the index finger
+    # behind the index finger, and its tip (where the photo's index finger, flexed, ends the middle and ring
+    # fingers' nails show below it)
+    outer_g = {i for i, n in enumerate(names) if n.startswith(("middle_", "ring_", "pinky_", "index_03"))}
     outer = np.array([sum(g.weight for g in v.groups if g.group in outer_g) for v in me.vertices])
     ball_g = {i for i, n in enumerate(names) if n.startswith("ball_")}                     # the toes
     foot_g = ball_g | {i for i, n in enumerate(names) if n.startswith("foot_")}
@@ -339,7 +345,8 @@ class View:
         self.thumb_only = False       # only the free thumb's texels (hand_thumb)
         self.no_outer = False         # the middle, ring and little fingers' texels take nothing (hand_side: the
                                       # index finger hides them; the mesh's, not quite in the photo's pose, showed
-                                      # through: a dark spot on the middle fingertip from the shadow round the index's)
+                                      # through: a dark spot on the middle fingertip from the shadow round the index's),
+                                      # nor the index fingertip's (the photo's other nails below it: pale spots on its pad)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
@@ -2168,6 +2175,65 @@ def thumb_match(P, views, samples, gains, label):
     return corr
 
 
+def side_match(P, views, samples, gains, label):
+    """per texel: the factor for the hand_side photo's colour that meets the back / palm photo's colour where both
+    see the skin (SIDE_MATCH): from the nearest overlap with each, mixed by distance; 1 far from both"""
+    from mathutils.kdtree import KDTree
+    names = [v.name for v in views]
+    cs, ws, zs = samples[names.index("hand_side")]
+    ws = ws * zs
+    corr = np.ones((len(P), 3))
+    rad, fade = SIDE_MATCH
+    side = np.nonzero(ws > 1e-4)[0]
+    if not len(side):
+        return corr
+    num, den, strength = np.zeros((len(side), 3)), np.zeros(len(side)), np.zeros(len(side))
+    msg = []
+    for b in ("hand_back", "hand_palm"):
+        cb, wb, zb = samples[names.index(b)]
+        wb = wb * zb
+        both = np.nonzero((ws > 0.2 * CLOSEUP_WEIGHT) & (wb > 0.2 * CLOSEUP_WEIGHT))[0]
+        if len(both) < 50:
+            continue
+        rat = (cb[both] * gains[b]) / np.maximum(cs[both] * gains["hand_side"], 1e-6)
+        kd = KDTree(len(both))
+        for i, k in enumerate(both):
+            kd.insert(P[k], i)
+        kd.balance()
+        anc, ar = [], []                       # the ratio's local median round every other overlap texel
+        for i in range(0, len(both), 2):
+            ii = [j for _, j, _ in kd.find_range(P[both[i]], rad)]
+            if len(ii) >= 10:
+                anc.append(both[i]); ar.append(np.median(rat[ii], 0))
+        if not anc:
+            continue
+        ar = np.clip(np.array(ar), 0.6, 1.8)
+        ka = KDTree(len(anc))
+        for i, k in enumerate(anc):
+            ka.insert(P[k], i)
+        ka.balance()
+        for n, k in enumerate(side):
+            hits = ka.find_range(P[k], fade)
+            if not hits:
+                continue
+            d = np.array([h[2] for h in hits])
+            g = np.exp(-((d - d.min()) / (rad / 2)) ** 2)            # the nearest stretch of the overlap
+            r = (ar[[h[1] for h in hits]] * g[:, None]).sum(0) / g.sum()
+            f = 1 - d.min() / fade
+            f = f * f * (3 - 2 * f)
+            wi = f / (d.min() + 0.1)                                 # the nearer photo counts more
+            num[n] += r * wi
+            den[n] += wi
+            strength[n] = max(strength[n], f)
+        lum = ar @ np.array([0.3, 0.59, 0.11])
+        msg.append(f"{b} {len(anc)} points, ratio median {np.median(lum):.2f} "
+                   f"(5-95%: {np.percentile(lum, 5):.2f}-{np.percentile(lum, 95):.2f})")
+    ok = den > 1e-9
+    corr[side[ok]] = 1 + (num[ok] / den[ok, None] - 1) * strength[ok, None]
+    print(f"   side match {label}: " + "; ".join(msg), flush=True)
+    return corr
+
+
 def angle_shading(v, P, N, c, w, label):
     """per texel: the photo's median skin brightness at the texel's viewing angle / at facing the camera (<= 1)"""
     _, Nm = v.mirrored(P, N)
@@ -2785,6 +2851,12 @@ def build(sex):
         gains["foot_top"] = best[2] if best else gains["front"]
         print(f"   colour match foot_top -> {best[1] if best else 'front'}: {best[0] if best else 0} texels", flush=True)
     print("   gains: " + ", ".join(f"{n} {np.round(g, 2)}" for n, g in gains.items()), flush=True)
+    if "hand_side" in idx:                                     # the side photo to the back / palm photo, locally
+        for name in SETS:
+            sel, samples = texels[name][:2]
+            if (samples[idx["hand_side"]][1] > 1e-4).any():
+                c, w, zf = samples[idx["hand_side"]]
+                samples[idx["hand_side"]] = (c * side_match(points[name][0], views, samples, gains, name), w, zf)
     if "hand_thumb" in idx:                                    # the thumb photo to the photos round it, at its edge
         for name in SETS:
             sel, samples = texels[name][:2]

@@ -229,7 +229,9 @@ camera, so the rows of the shoulder are left out; it blends with the front / bac
 bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, also colours the inner forearm; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge (not the middle, ring and little
-fingers, which the index hides in it; the shadowed gap between the index and middle fingers and the shadows round the
+fingers, which the index hides in it, nor the index fingertip, below which the other fingers' nails show; its colour
+matched locally to the back / palm photo where they overlap, `SIDE_MATCH`, as seen at a grazing angle it is darker
+and browner along the back of the finger; the shadowed gap between the index and middle fingers and the shadows round the
 overlapping fingertips are painted over with the skin round them, `FINGER_GAPS` / `FINGER_SHADOW`: warped onto the
 mesh, the gap lay along the index finger's UV seam as a dark line), its thumb cut off as it is posed
 differently from the mesh's; that thumb, below the web, with its nail to the camera and the IP joint's creases, is
