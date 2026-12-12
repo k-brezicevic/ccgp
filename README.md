@@ -232,8 +232,8 @@ squeezed by the warp into a dark spot, lightened, `WEB_LIFT`; the thumb side, `h
 likewise warped, for the side of the index finger and the hand's radial edge (not the middle, ring and little
 fingers, which the index hides in it, nor the index fingertip, below which the other fingers' nails show, nor the
 palm, `SIDE_OFF_PALM`: where the mesh's thumb web is deeper than the palm photo's it put a grey patch there; its colour
-matched locally to the back / palm photo where they overlap, `SIDE_MATCH`, as seen at a grazing angle it is darker
-and browner along the back of the finger; the shadowed gap between the index and middle fingers and the shadows round the
+taken locally from the back / palm photo where they overlap, only its detail kept, `SIDE_MATCH`, as seen at a grazing
+angle it is darker and browner along the back of the finger, its creases toned down, `SIDE_DETAIL`; the shadowed gap between the index and middle fingers and the shadows round the
 overlapping fingertips are painted over with the skin round them, `FINGER_GAPS` / `FINGER_SHADOW`: warped onto the
 mesh, the gap lay along the index finger's UV seam as a dark line), its thumb cut off as it is posed
 differently from the mesh's; that thumb, below the web, with its nail to the camera and the IP joint's creases, is
@@ -265,7 +265,8 @@ re-shoot in skin-coloured underwear without straps exists (also `head_side_bald_
 onto the original photo's silhouette, which the mesh was fitted to: `TEX_ALIGN_DEBUG=1` writes
 `work/renders/<sex>_align_<view>.png`. Background, grey / white underwear and hair are masked out, and so is the
 hanging arm in the side photo for the body behind it; each photo is colour-matched, and its shading by viewing angle
-(skin turned away from the camera is darker) is divided out so the photos agree where they meet. The underwear's leg
+(skin turned away from the camera is darker) is divided out so the photos agree where they meet (the full-body photos
+and the back of the hand close-up, which left a dark band along the index finger's side). The underwear's leg
 hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
 looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo

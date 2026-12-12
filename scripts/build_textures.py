@@ -92,6 +92,8 @@ SIDE_OFF_PALM = (0.2, 0.5)  # the hand_side photo leaves the palm to the palm ph
 WEB_LIFT = (1.2, 1.0, 0.95, 0.9)  # the palm photo's skin fold at the thumb web (squeezed by the warp onto the mesh's web: a
                           # dark spot): within the first cm of the mesh's web, fading out over the second, pixels darker
                           # than the third x the skin round them (per channel) are lightened towards it by the fourth (in log)
+SIDE_DETAIL = (0.3, 0.5)  # the hand_side photo's detail below the first (cm) kept at the second of its contrast (lit at a
+                          # grazing angle, its creases on the side of the index finger were brown lines)
 SIDE_MATCH = (0.4, 1.5)   # cm: the hand_side photo's colour matched locally to the back / palm photo where they overlap
                           # (measured within the first), the match fading out over the second (seen at a grazing
                           # angle, its view of the back of the fingers is darker and browner than the back photo's,
@@ -354,12 +356,18 @@ class View:
                                       # nor the index fingertip's (the photo's other nails below it: pale spots on its pad)
         self.off_palm = None          # (palm normal, a, b): texels facing it more than a fade out, none past b (hand_side:
                                       # where the mesh's thumb web is deeper than the palm photo's, its shadowed view of
-                                      # the web put a grey patch on the palm)
+                                      # the web put a grey patch on the palm). Applied after side_match (off_palm_factor)
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
         self.hem_clear = None         # P -> z (cm): the underwear hem, which this photo is not registered to
                                       # (register_hem): it takes nothing within HEM_CLEAR of it
+
+    def off_palm_factor(self, P, N):
+        if self.off_palm is None:
+            return np.ones(len(P))
+        pn, a, b = self.off_palm
+        return np.clip((b - self.mirrored(P, N)[1] @ pn) / (b - a), 0, 1)
 
     def mirrored(self, P, N):
         """the side photos: texels on the unseen side use the mirror image of their point"""
@@ -480,9 +488,6 @@ class View:
             wgt = wgt * np.clip((0.7 - thumb) / 0.4, 0, 1)
         if self.no_outer and outer is not None:
             wgt = wgt * np.clip((0.7 - outer) / 0.4, 0, 1)
-        if self.off_palm is not None:
-            pn, a, b = self.off_palm
-            wgt = wgt * np.clip((b - N @ pn) / (b - a), 0, 1)
         if self.thumb_only:
             wgt = wgt * (np.clip((thumb - 0.3) / 0.4, 0, 1) if thumb is not None else 0.0)
         if self.foot_only:
@@ -1083,6 +1088,13 @@ def hand_views(sex, m):
         skin = pull_push(v.img, v.valid * (gaps == 0))
         v.img = v.img * (1 - gaps[..., None]) + skin * gaps[..., None]
         print(f"   hand_side: {int((gaps > 0.5).sum())} px of gaps between the fingers painted over", flush=True)
+        r, k = SIDE_DETAIL                   # its creases, lit from the side, toned down
+        rp = max(int(round(r / cpp)), 2)
+        val = v.valid.astype(np.float64)
+        low = np.stack([iu.box_blur(iu.box_blur(v.img[..., c] * val, rp), rp) for c in range(3)], 2)
+        low = low / np.maximum(iu.box_blur(iu.box_blur(val, rp), rp), 1e-6)[..., None]
+        v.img = np.where(val[..., None] > 0, low * (np.maximum(v.img, 1e-6) / np.maximum(low, 1e-6)) ** k, v.img)
+        v.low = low                          # (side_match: its colour replaced, its detail kept)
         v.hand_only = v.no_thumb = v.no_outer = True
         v.off_palm = (-T, *SIDE_OFF_PALM)
         v.build_zbuffer(m, hand_tris[no_th[hand_sel]])
@@ -2218,13 +2230,21 @@ def thumb_match(P, views, samples, gains, label):
 
 
 def side_match(P, views, samples, gains, label):
-    """per texel: the factor for the hand_side photo's colour that meets the back / palm photo's colour where both
-    see the skin (SIDE_MATCH): from the nearest overlap with each, mixed by distance; 1 far from both"""
+    """per texel: the factor that gives the hand_side photo's colour the back / palm photo's colour where both see the
+    skin (SIDE_MATCH), keeping only its detail: its own colour smoothed (v.low, SIDE_DETAIL's scale) is replaced by the
+    other photos' colour at the nearest overlap with each, mixed by distance (its shading across the side of the
+    finger, darker inside the strip than at its edges, went with a match at the edges only); 1 far from both"""
     from mathutils.kdtree import KDTree
     names = [v.name for v in views]
+    v = views[names.index("hand_side")]
     cs, ws, zs = samples[names.index("hand_side")]
     ws = ws * zs
     corr = np.ones((len(P), 3))
+    Pv = v.turn(P) if v.turn is not None else P
+    col, row = v.to_px(v.mirrored(Pv, np.zeros_like(Pv))[0])
+    h_, w_ = v.low.shape[:2]
+    low = v.low[np.clip(np.round(row).astype(int), 0, h_ - 1), np.clip(np.round(col).astype(int), 0, w_ - 1)]
+    low = np.maximum(low * gains["hand_side"], 1e-6)
     rad, fade = SIDE_MATCH
     side = np.nonzero(ws > 1e-4)[0]
     if not len(side):
@@ -2237,19 +2257,20 @@ def side_match(P, views, samples, gains, label):
         both = np.nonzero((ws > 0.2 * CLOSEUP_WEIGHT) & (wb > 0.2 * CLOSEUP_WEIGHT))[0]
         if len(both) < 50:
             continue
-        rat = (cb[both] * gains[b]) / np.maximum(cs[both] * gains["hand_side"], 1e-6)
+        oc = cb[both] * gains[b]
+        rat = oc / np.maximum(cs[both] * gains["hand_side"], 1e-6)
         kd = KDTree(len(both))
         for i, k in enumerate(both):
             kd.insert(P[k], i)
         kd.balance()
-        anc, ar = [], []                       # the ratio's local median round every other overlap texel
-        for i in range(0, len(both), 2):
+        anc, ac, ar = [], [], []               # the other photo's colour (and the ratio), local medians round every
+        for i in range(0, len(both), 2):       # other overlap texel
             ii = [j for _, j, _ in kd.find_range(P[both[i]], rad)]
             if len(ii) >= 10:
-                anc.append(both[i]); ar.append(np.median(rat[ii], 0))
+                anc.append(both[i]); ac.append(np.median(oc[ii], 0)); ar.append(np.median(rat[ii], 0))
         if not anc:
             continue
-        ar = np.clip(np.array(ar), 0.6, 1.8)
+        ac, ar = np.array(ac), np.array(ar)
         ka = KDTree(len(anc))
         for i, k in enumerate(anc):
             ka.insert(P[k], i)
@@ -2260,7 +2281,8 @@ def side_match(P, views, samples, gains, label):
                 continue
             d = np.array([h[2] for h in hits])
             g = np.exp(-((d - d.min()) / (rad / 2)) ** 2)            # the nearest stretch of the overlap
-            r = (ar[[h[1] for h in hits]] * g[:, None]).sum(0) / g.sum()
+            r = (ac[[h[1] for h in hits]] * g[:, None]).sum(0) / g.sum() / low[k]
+            r = np.clip(r, 0.5, 2.0)
             f = 1 - d.min() / fade
             f = f * f * (3 - 2 * f)
             wi = f / (d.min() + 0.1)                                 # the nearer photo counts more
@@ -2268,7 +2290,7 @@ def side_match(P, views, samples, gains, label):
             den[n] += wi
             strength[n] = max(strength[n], f)
         lum = ar @ np.array([0.3, 0.59, 0.11])
-        msg.append(f"{b} {len(anc)} points, ratio median {np.median(lum):.2f} "
+        msg.append(f"{b} {len(anc)} points, colour ratio there median {np.median(lum):.2f} "
                    f"(5-95%: {np.percentile(lum, 5):.2f}-{np.percentile(lum, 95):.2f})")
     ok = den > 1e-9
     corr[side[ok]] = 1 + (num[ok] / den[ok, None] - 1) * strength[ok, None]
@@ -2787,9 +2809,11 @@ def build(sex):
         samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
         # photo, the front of the torso in the side photo), so photos disagree where they meet. Per photo, divide out
-        # the median brightness by viewing angle, relative to skin facing the camera
+        # the median brightness by viewing angle, relative to skin facing the camera. Likewise the back of the hand
+        # close-up (darker towards the sides of the fingers, it left a dark band along the index finger's side where it
+        # blends with the thumb-side photo; not the palm's: its pads at the finger roots, turned away, came out pale)
         for k, v in enumerate(views):
-            if v.weight == 1:
+            if v.weight == 1 or v.name == "hand_back":
                 c, w, zf = samples[k]
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
         texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None, (tri_id[sel], bary[sel]))
@@ -2898,7 +2922,9 @@ def build(sex):
             sel, samples = texels[name][:2]
             if (samples[idx["hand_side"]][1] > 1e-4).any():
                 c, w, zf = samples[idx["hand_side"]]
-                samples[idx["hand_side"]] = (c * side_match(points[name][0], views, samples, gains, name), w, zf)
+                c = c * side_match(points[name][0], views, samples, gains, name)
+                w = w * views[idx["hand_side"]].off_palm_factor(points[name][0], normals[name])
+                samples[idx["hand_side"]] = (c, w, zf)
     if "hand_thumb" in idx:                                    # the thumb photo to the photos round it, at its edge
         for name in SETS:
             sel, samples = texels[name][:2]
