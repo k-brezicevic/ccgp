@@ -94,6 +94,8 @@ WEB_LIFT = (1.2, 1.0, 0.95, 0.9)  # the palm photo's skin fold at the thumb web 
                           # than the third x the skin round them (per channel) are lightened towards it by the fourth (in log)
 SIDE_DETAIL = (0.3, 0.5)  # the hand_side photo's detail below the first (cm) kept at the second of its contrast (lit at a
                           # grazing angle, its creases on the side of the index finger were brown lines)
+PALM_FINGER_MAX = 1.5     # the palm close-up's shading by viewing angle divided out on the fingers: at most this factor
+                          # (fully, the finger sides seen at a grazing angle came out pale)
 SIDE_MATCH = (0.4, 1.5)   # cm: the hand_side photo's colour matched locally to the back / palm photo where they overlap
                           # (measured within the first), the match fading out over the second (seen at a grazing
                           # angle, its view of the back of the fingers is darker and browner than the back photo's,
@@ -215,6 +217,8 @@ def load_mesh(sex):
     # fingers' nails show below it)
     outer_g = {i for i, n in enumerate(names) if n.startswith(("middle_", "ring_", "pinky_", "index_03"))}
     outer = np.array([sum(g.weight for g in v.groups if g.group in outer_g) for v in me.vertices])
+    fing_g = {i for i, n in enumerate(names) if n.startswith(("index_", "middle_", "ring_", "pinky_"))}  # the fingers
+    fingers = np.array([sum(g.weight for g in v.groups if g.group in fing_g) for v in me.vertices])
     ball_g = {i for i, n in enumerate(names) if n.startswith("ball_")}                     # the toes
     foot_g = ball_g | {i for i, n in enumerate(names) if n.startswith("foot_")}
     foot = np.array([sum(g.weight for g in v.groups if g.group in foot_g) for v in me.vertices])
@@ -231,7 +235,7 @@ def load_mesh(sex):
     hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
     hv = hv[P[hv, 1] > 0] if len(hv) else hv
     nape = float(P[hv, 2].min()) if len(hv) else None
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, outer=outer, foot=foot, ball=ball, nostril=nostril, nape=nape)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, outer=outer, fingers=fingers, foot=foot, ball=ball, nostril=nostril, nape=nape)
 
 
 def rasterize_uv(m, set_index, res, margin=0.0):
@@ -329,6 +333,7 @@ def texel_points(m, tri_id, bary):
     m["_foot_t"] = (m["foot"][vi] * b).sum(1)
     m["_ball_t"] = (m["ball"][vi] * b).sum(1)
     m["_outer_t"] = (m["outer"][vi] * b).sum(1)
+    m["_fingers_t"] = (m["fingers"][vi] * b).sum(1)
     m["_nostril_t"] = (m["nostril"][vi] * b).sum(1)
     return sel, P, N, arm
 
@@ -2298,12 +2303,15 @@ def side_match(P, views, samples, gains, label):
     return corr
 
 
-def angle_shading(v, P, N, c, w, label):
-    """per texel: the photo's median skin brightness at the texel's viewing angle / at facing the camera (<= 1)"""
+def angle_shading(v, P, N, c, w, label, only=None):
+    """per texel: the photo's median skin brightness at the texel's viewing angle / at facing the camera (<= 1);
+    only: measured on these texels only"""
     _, Nm = v.mirrored(P, N)
     cs = np.clip(-(Nm @ v.d), 0, 1)
     lum = c @ np.array([0.3, 0.59, 0.11])
     ok = w > 1e-4
+    if only is not None:
+        ok = ok & only
     ref = np.median(lum[ok & (cs > 0.85)])
     centres, ratio = [], []
     for lo in np.arange(0.1, 1.0, 0.1):
@@ -2811,11 +2819,19 @@ def build(sex):
         # photo, the front of the torso in the side photo), so photos disagree where they meet. Per photo, divide out
         # the median brightness by viewing angle, relative to skin facing the camera. Likewise the back of the hand
         # close-up (darker towards the sides of the fingers, it left a dark band along the index finger's side where it
-        # blends with the thumb-side photo; not the palm's: its pads at the finger roots, turned away, came out pale)
+        # blends with the thumb-side photo), and the palm close-up on the fingers only (darker towards their sides, an
+        # edge between the palm side and the sides of the fingers; on the palm, its pads at the finger roots, turned
+        # away, came out pale)
         for k, v in enumerate(views):
             if v.weight == 1 or v.name == "hand_back":
                 c, w, zf = samples[k]
                 samples[k] = (c / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name}")[:, None], w, zf)
+            elif v.name == "hand_palm" and name == "Body":
+                c, w, zf = samples[k]
+                fg = np.clip((m["_fingers_t"] - 0.3) / 0.4, 0, 1)
+                f = 1 / angle_shading(v, P, N, c, w, f"{sex} {name} {v.name} (fingers)", only=fg > 0.5)
+                f = np.minimum(f, PALM_FINGER_MAX)
+                samples[k] = (c * (1 + (f - 1) * fg)[:, None], w, zf)
         texels[name] = (sel, samples, nostril_ring(m, P) if name == "Head" else None, (tri_id[sel], bary[sel]))
         points[name] = (P, arm)
         normals[name] = N
