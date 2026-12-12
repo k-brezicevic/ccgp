@@ -12,9 +12,14 @@ HairMelanin, HairRedness, greyed out unless HairColor is Custom; HairLockColor, 
 
 Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
 tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
+
+CCGP Screenshot (Ctrl+Shift+F12, or the camera button on the panel) saves the Blender window as
+CCGP_<date>_<time>.png in <repo>/work/CCGPScreenshots (local, not pushed), or, if no CCGP repo is found above the open
+.blend, in the Blender user config folder's ccgp_screenshots.
 """
 import json
 import os
+import time
 
 import bpy
 from bpy.app.handlers import persistent
@@ -70,6 +75,45 @@ def shape_keys(ob):
     if ob is None or ob.type != "MESH" or ob.data.shape_keys is None:
         return None
     return ob.data.shape_keys
+
+
+def repo_dir():
+    """the CCGP repo holding the open .blend (has params/ccgp_params.json), or None"""
+    p = params_path()
+    if p and p.endswith(PARAMS_REL):
+        return os.path.dirname(os.path.dirname(p))
+    return None
+
+
+def screenshot_dir():
+    r = repo_dir()
+    if r:
+        return os.path.join(r, "work", "CCGPScreenshots")
+    return os.path.join(bpy.utils.user_resource("CONFIG"), "ccgp_screenshots")
+
+
+class CCGP_OT_screenshot(bpy.types.Operator):
+    """Save the Blender window as a PNG in the CCGP screenshot folder (Ctrl+Shift+F12)"""
+    bl_idname = "ccgp.screenshot"
+    bl_label = "CCGP Screenshot"
+
+    def execute(self, context):
+        d = screenshot_dir()
+        os.makedirs(d, exist_ok=True)
+        base = os.path.join(d, "CCGP_" + time.strftime("%Y-%m-%d_%H-%M-%S"))
+        f, n = base + ".png", 1
+        while os.path.exists(f):
+            f, n = f"{base}_{n}.png", n + 1
+        try:
+            r = bpy.ops.screen.screenshot("EXEC_DEFAULT", filepath=f, check_existing=False)
+        except RuntimeError as e:
+            self.report({"ERROR"}, f"CCGP Screenshot failed: {e}")
+            return {"CANCELLED"}
+        if "FINISHED" not in r or not os.path.isfile(f):
+            self.report({"ERROR"}, "CCGP Screenshot failed")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "CCGP Screenshot: " + f)
+        return {"FINISHED"}
 
 
 class CCGP_OT_reset_params(bpy.types.Operator):
@@ -222,6 +266,9 @@ class CCGP_PT_character(bpy.types.Panel):
     bl_region_type = "UI"
     bl_category = CATEGORY
 
+    def draw_header_preset(self, context):
+        self.layout.operator(CCGP_OT_screenshot.bl_idname, text="", icon="RESTRICT_RENDER_OFF", emboss=False)
+
     def draw(self, context):
         layout = self.layout
         ob = context.active_object
@@ -273,7 +320,8 @@ class CCGP_PT_character(bpy.types.Panel):
             sub.label(text="Parameters: " + ("repo file" if src.endswith(PARAMS_REL) else "bundled file"))
 
 
-classes = (CCGP_OT_reset_params, CCGP_OT_sync_ranges, CCGP_PT_character)
+classes = (CCGP_OT_screenshot, CCGP_OT_reset_params, CCGP_OT_sync_ranges, CCGP_PT_character)
+_keymaps = []
 
 
 def register():
@@ -281,11 +329,18 @@ def register():
         bpy.utils.register_class(c)
     if on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_load)
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc:                                # None in background mode
+        km = kc.keymaps.new(name="Window", space_type="EMPTY")
+        _keymaps.append((km, km.keymap_items.new(CCGP_OT_screenshot.bl_idname, "F12", "PRESS", ctrl=True, shift=True)))
     if not bpy.app.background:
         on_load(None)                     # the file Blender started with (or the one open when enabling)
 
 
 def unregister():
+    for km, kmi in _keymaps:
+        km.keymap_items.remove(kmi)
+    _keymaps.clear()
     if on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load)
     for c in reversed(classes):
