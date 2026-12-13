@@ -38,6 +38,7 @@ from the close-ups with hair, hair.py).
 Shared topology and UVs: every texture fits every
 mesh, so the sexes (and future subjects) can be blended.
 """
+import itertools
 import json
 import math
 import os
@@ -603,13 +604,92 @@ def silhouette_runs(row, min_gap=3, min_len=4):
     return [(a, b) for a, b in out if b - a >= min_len]
 
 
-def align_to(img, mask, ref_mask, smooth=4, loose=False):
+def finger_webs(mask, each=False, paths=None):
+    """the mean row of the webs between the four fingers (fingers up): from a row where the fingers are four
+    separate runs, down each gap, following its middle (the fingers are spread), to where it closes; None if not
+    found (each: the three webs' rows; paths: a list to get each gap's {row: middle column})"""
+    ys = np.nonzero(mask.any(1))[0]
+    four = [y for y in range(ys.min(), ys.max()) if len(silhouette_runs(mask[y])) == 4]
+    if not four:
+        return None
+    y4 = int(np.median(four))
+    rr = silhouette_runs(mask[y4])
+    webs = []
+    for (a, b), (c, d) in zip(rr[:-1], rr[1:]):
+        col = (b + c) // 2
+        path = {}
+        if paths is not None:
+            paths.append(path)
+        for y in range(y4, mask.shape[0]):
+            row = mask[y]
+            path[y] = col
+            if row[col]:
+                webs.append(y)
+                break
+            l, r = col, col
+            while l > 0 and not row[l - 1]:
+                l -= 1
+            while r < len(row) - 1 and not row[r + 1]:
+                r += 1
+            col = (l + r) // 2
+    if len(webs) != 3:
+        return None
+    return webs if each else float(np.mean(webs))
+
+
+def finger_span(mask):
+    """(first, last+1) column of the four fingers (fingers up) in a row where they are four separate runs; None"""
+    ys = np.nonzero(mask.any(1))[0]
+    four = [y for y in range(ys.min(), ys.max()) if len(silhouette_runs(mask[y])) == 4]
+    if not four:
+        return None
+    rr = silhouette_runs(mask[int(np.median(four))])
+    return rr[0][0], rr[-1][1]
+
+
+def finger_creases(lum, mask):
+    """the mean row of the creases at the four fingers' roots on the palm side (fingers up): down each finger's
+    middle from a row where the fingers are four separate runs, the darkest dip in the brightness profile (minus its
+    moving average) from about half a finger width above the finger's webs to just below them; None if not found"""
+    ys = np.nonzero(mask.any(1))[0]
+    four = [y for y in range(ys.min(), ys.max()) if len(silhouette_runs(mask[y])) == 4]
+    webs = finger_webs(mask, each=True)
+    if not four or webs is None:
+        return None
+    y4 = int(np.median(four))
+    rr = silhouette_runs(mask[y4])
+    out = []
+    for j, (a, b) in enumerate(rr):
+        fw = b - a
+        adj = [webs[i] for i in (j - 1, j) if 0 <= i < 3]
+        lo, hi = int(min(adj) - 0.6 * fw), int(max(adj) + 0.1 * fw)
+        cen, prof = (a + b) / 2, []
+        for y in range(y4, hi + 1):
+            run = [r for r in silhouette_runs(mask[y]) if r[0] <= cen < r[1]]
+            if run and run[0][1] - run[0][0] < 1.4 * fw:
+                cen = (run[0][0] + run[0][1]) / 2
+            q = int(0.2 * fw)
+            prof.append(lum[y, int(cen) - q:int(cen) + q + 1].mean())
+        p = np.array(prof)
+        k = max(int(0.3 * fw), 3)
+        d = p - np.convolve(np.pad(p, k, mode="edge"), np.ones(2 * k + 1) / (2 * k + 1), "valid")
+        i0 = max(lo - y4, 0)
+        out.append(y4 + i0 + int(np.argmin(d[i0:])))
+    print(f"  finger webs (photo rows) {[round(w) for w in webs]}, root creases {out}", flush=True)
+    return float(np.mean(out))
+
+
+def align_to(img, mask, ref_mask, smooth=4, loose=False, webs=False):
     """warp a photo (and its silhouette) onto another photo's silhouette of the same subject and view (a re-shoot:
     slightly different framing and pose). Rows map linearly between the silhouettes' top and bottom; within a row,
     each silhouette run (arm, torso, leg...) maps linearly onto the matching run when both rows have the same runs.
     Other rows take the displacement interpolated from the rows above and below; then smoothed.
     loose: rows with the same number of runs match whatever their centres and widths (the palm close-up: the
-    fingers spread differently from the mesh's)
+    fingers spread differently from the mesh's). webs: rows map piecewise linearly, the ref silhouette's finger webs
+    (finger_webs) onto the photo's creases at the finger roots (finger_creases) too (the palm: the photo's fingers are
+    longer for their hand than the mesh's, and its root creases landed up the mesh's fingers); where a ref row then
+    has fewer runs than the photo's (the photo's finger gaps below the root creases), the photo's runs across the
+    narrowest finger gaps go side by side onto one run, the gaps skipped
     -> image, silhouette (float) in ref_mask's frame"""
     H, W = ref_mask.shape
     h, w = mask.shape
@@ -621,18 +701,58 @@ def align_to(img, mask, ref_mask, smooth=4, loose=False):
     ot, ob, nt, nb = ys.min(), ys.max(), yn.min(), yn.max()
     rows = np.arange(H)
     ymap = nt + (rows - ot) * (nb - nt) / max(ob - ot, 1)
+    gaps, so, sn, wlow = [], None, None, -1
+    if webs:
+        so, sn = finger_span(ref_mask), finger_span(mask)
+        wlow = max(finger_webs(ref_mask, each=True) or [-1])
+        wo, wn = finger_webs(ref_mask), finger_creases(img.mean(2), mask)
+        finger_webs(mask, paths=gaps)
+        if wo is not None and wn is not None:
+            ymap = np.interp(rows, [ot, wo, ob], [nt, wn, nb])
+            print(f"  webs: row {wo:.0f} -> photo root creases row {wn:.0f} "
+                  f"(linear: {nt + (wo - ot) * (nb - nt) / max(ob - ot, 1):.0f})", flush=True)
     x = np.arange(W, dtype=np.float64)
     dx = np.zeros((H, W))
     ok = np.zeros(H, bool)
     for y in range(ot, ob + 1):
         ro = silhouette_runs(ref_mask[y])
-        rn = silhouette_runs(mask[int(np.clip(round(ymap[y]), 0, h - 1))])
-        if not ro or len(ro) != len(rn) or not loose and any(         # same runs: similar centre and width
+        yn_ = int(np.clip(round(ymap[y]), 0, h - 1))
+        rn = silhouette_runs(mask[yn_])
+        inf_ = lambda r, sp: r[0] < sp[1] and r[1] > sp[0]
+        if gaps and so and sn and y <= wlow and \
+                sum(not inf_(r, so) for r in ro) != sum(not inf_(r, sn) for r in rn):
+            ro = [r for r in ro if inf_(r, so)]   # above the webs: runs off the fingers' span (the thumb tip) left out
+            rn = [r for r in rn if inf_(r, sn)]
+        groups = [[r] for r in rn]
+        if gaps and so and sn and len(rn) > len(ro):    # close photo finger gaps: those that best match ro's runs
+            closable = [i for i in range(len(rn) - 1) if any(rn[i][1] <= p.get(yn_, -1) < rn[i + 1][0] for p in gaps)]
+            uo = lambda v: (v - so[0]) / (so[1] - so[0])
+            un = lambda v: (v - sn[0]) / (sn[1] - sn[0])
+            best = None
+            for cl in itertools.combinations(closable, len(rn) - len(ro)):
+                g = [[rn[0]]]
+                for i in range(1, len(rn)):
+                    if i - 1 in cl:
+                        g[-1].append(rn[i])
+                    else:
+                        g.append([rn[i]])
+                cost = sum(abs(uo(a) - un(q[0][0])) + abs(uo(b) - un(q[-1][1])) for (a, b), q in zip(ro, g))
+                if best is None or cost < best[0]:
+                    best = (cost, g)
+            if best:
+                groups = best[1]
+        if not ro or len(ro) != len(groups) or not loose and any(     # same runs: similar centre and width
                 abs((a + b) / 2 - gx((c + d) / 2)) > tol or not 0.6 < (b - a) / (gs * (d - c)) < 1.65
                 for (a, b), (c, d) in zip(rn, ro)):
             continue
-        ko = np.array(ro, np.float64).ravel()
-        kn = np.array(rn, np.float64).ravel()
+        ko, kn = [], []
+        for (a, b), g in zip(ro, groups):       # a merged group: its runs side by side over the run, gaps skipped
+            wd = np.array([d - c for c, d in g], np.float64)
+            cut = a + (b - a) * np.concatenate([[0], np.cumsum(wd)]) / wd.sum()
+            for i, (c, d) in enumerate(g):
+                ko += [cut[i] + (0.5 if i else 0), cut[i + 1]]
+                kn += [c, d]
+        ko, kn = np.array(ko, np.float64), np.array(kn, np.float64)
         ko = np.concatenate([[ko[0] - 1e4], ko, [ko[-1] + 1e4]])       # outside: shift with the nearest edge
         kn = np.concatenate([[kn[0] - 1e4], kn, [kn[-1] + 1e4]])
         dx[y] = np.interp(x, ko, kn) - x
@@ -1026,7 +1146,7 @@ def hand_views(sex, m):
     arm_sel = (m["arm"][m["tris"]].mean(1) > 0.5) & (m["mat"] < len(SETS))
     arm_tris = m["tris"][arm_sel]
     sil = np.isfinite(v.build_zbuffer(m, arm_tris, store=False))
-    img, wm = align_to(img, msk, sil, loose=True)
+    img, wm = align_to(img, msk, sil, loose=True, webs=True)
     v.img = srgb_to_lin(img)
     v.valid = skin_valid(img, sil & (wm > 0.5), 6, 4)
     web_lift(v, sil, hl / L_px)
