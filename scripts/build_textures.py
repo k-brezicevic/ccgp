@@ -96,6 +96,11 @@ WEB_LIFT = (1.2, 1.0, 0.95, 0.9)  # the palm photo's skin fold at the thumb web 
 SIDE_DETAIL = (0.3, 0.5)  # the hand_side photo's detail below the first (cm) kept at the second of its contrast (lit at a
                           # grazing angle, its creases on the side of the index finger were brown lines)
 JOINT_CREASE_SHIFT = 0.5  # the palm photo's DIP / PIP creases moved this part of the way onto the mesh's joints
+PALM_FOREARM = (0.05, 0.3)  # hand weight: the palm photo's forearm part below the first, faded out by the second (the
+                            # wrist): its shading by viewing angle divided out, its level matched to the outer forearm
+PALM_FOREARM_FADE = 5.0    # cm: on the forearm the palm photo's share fades in from its edge (towards the elbow and the
+                            # outer forearm) over this (its weight, 16x the full-body photos', made a sharp edge)
+SEEN_W = 0.05              # a texel's photo weight below which it blends into the fill
 PALM_FINGER_MAX = 1.5     # the palm close-up's shading by viewing angle divided out on the fingers: at most this factor
                           # (fully, the finger sides seen at a grazing angle came out pale)
 SIDE_MATCH = (0.4, 1.5)   # cm: the hand_side photo's colour matched locally to the back / palm photo where they overlap
@@ -3036,10 +3041,12 @@ def build(sex):
         if v.name in shifted:                                      # projection changed: depth and masks again
             prepare(v)
     print(f"{sex}: {len(views)} photos, z-buffers done", flush=True)
-    texels, islands, points, normals = {}, {}, {}, {}
+    texels, islands, points, normals, forearm = {}, {}, {}, {}, {}
     for si, name in enumerate(SETS):
         tri_id, bary = rasterize_uv(m, si, RES, margin=UV_MARGIN)
         sel, P, N, arm = texel_points(m, tri_id, bary)
+        a_, b_ = PALM_FOREARM
+        forearm[name] = arm * np.clip((b_ - m["_hand_t"]) / (b_ - a_), 0, 1)
         samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"],
                             foot=m["_foot_t"], ball=m["_ball_t"], outer=m["_outer_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
@@ -3079,7 +3086,7 @@ def build(sex):
         # close-up (darker towards the sides of the fingers, it left a dark band along the index finger's side where it
         # blends with the thumb-side photo), and the palm close-up on the fingers only (darker towards their sides, an
         # edge between the palm side and the sides of the fingers; on the palm, its pads at the finger roots, turned
-        # away, came out pale)
+        # away, came out pale); on the inner forearm too, after the colour matching (PALM_FOREARM)
         for k, v in enumerate(views):
             if v.weight == 1 or v.name == "hand_back":
                 c, w, zf = samples[k]
@@ -3205,6 +3212,47 @@ def build(sex):
             if (samples[idx["hand_thumb"]][1] > 1e-4).any():
                 c, w, zf = samples[idx["hand_thumb"]]
                 samples[idx["hand_thumb"]] = (c * thumb_match(points[name][0], views, samples, gains, name), w, zf)
+    # the inner forearm: the palm photo's shading by viewing angle divided out there, and its colour matched to the
+    # full-body photos' on the rest of the forearm (the palm's gain is matched at the forearm's and the hand's edges,
+    # where it is shaded darker: the middle of the inner forearm came out brighter than the outer forearm)
+    ip = idx["hand_palm"]
+    for name in SETS:
+        sel, samples = texels[name][:2]
+        fa = forearm[name]
+        c, w, zf = samples[ip]
+        if not (fa > 0.99).any() or not (w[fa > 0.99] > 1e-4).any():
+            continue
+        f = 1 / angle_shading(views[ip], points[name][0], normals[name], c, w, f"{sex} {name} hand_palm (forearm)",
+                              only=fa > 0.99)
+        c = c * (1 + (np.minimum(f, PALM_FINGER_MAX) - 1) * fa)[:, None]
+        wp = w * zf
+        wo = sum(samples[idx[n]][1] * samples[idx[n]][2] for n in ("front", "side", "back"))
+        own = (wp > 0.9 * (wp + wo)) & (wp > 1e-4) & (fa > 0.99)
+        if own.sum() < 200:
+            continue
+        P = points[name][0]
+        z0, z1 = np.percentile(P[own, 2], [5, 95])
+        acc = sum(samples[idx[n]][0] * gains[n] * (samples[idx[n]][1] * samples[idx[n]][2])[:, None]
+                  for n in ("front", "side", "back"))
+        oth = (wo > 0.05) & (wp < 0.1 * (wp + wo)) & (fa > 0.99) & (P[:, 2] > z0) & (P[:, 2] < z1)
+        if oth.sum() < 200:
+            continue
+        r = np.median(acc[oth] / wo[oth, None], 0) / np.maximum(np.median(c[own] * gains["hand_palm"], 0), 1e-6)
+        # its share of the colour: 0 at the edge of where it takes over, all of it PALM_FOREARM_FADE in (smoothed on the
+        # texture), against the full-body photos and, where they do not see the skin (most of the inner forearm), the
+        # fill (a photo weight below SEEN_W blends into it)
+        rb = max(int(round(PALM_FOREARM_FADE / 2 * texel_density(m, SETS.index(name), RES))), 1)
+        ins = sel.astype(np.float64)
+        img = np.zeros((RES, RES))
+        img[sel] = wp > wo
+        for _ in range(2):
+            img = iu.box_blur(img * ins, rb) / np.maximum(iu.box_blur(ins, rb), 1e-6)
+        t = np.clip(2 * img[sel] - 1, 0, 1)
+        t = 1 - (1 - t * t * (3 - 2 * t)) * fa
+        cap = np.maximum(wo * t / np.maximum(1 - t, 1e-3), SEEN_W * t)
+        w = np.where(wp > 1e-4, np.minimum(w, cap / np.maximum(zf, 1e-6)), w)
+        samples[ip] = (c * (1 + (r - 1) * fa[:, None]), w, zf)
+        print(f"   palm forearm match {name}: {own.sum()} / {oth.sum()} texels, ratio {np.round(r, 2)}", flush=True)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
     for name in SETS:
@@ -3217,7 +3265,7 @@ def build(sex):
         seen = wsum > 1e-4
         tmp = np.zeros((sel.sum(), 3))
         tmp[seen] = acc[seen] / wsum[seen, None]
-        w_t = np.clip(wsum / 0.05, 0, 1) * seen               # weakly seen texels blend into the fill
+        w_t = np.clip(wsum / SEEN_W, 0, 1) * seen             # weakly seen texels blend into the fill
         if name == "Head" and shade is not None:              # the nostrils at the photos' size (the cavities
             skin = np.median(tmp[ring & seen], 0)             # are tiny: kept out of the soft edge)
             dark = skin * np.array(NOSTRIL_DARK)
