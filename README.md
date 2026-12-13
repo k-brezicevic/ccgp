@@ -229,7 +229,8 @@ camera, so the rows of the shoulder are left out; it blends with the front / bac
 bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, its rows piecewise so that the creases at the photo's finger
 roots, found from its brightness down each finger, land on the mesh's finger webs (the photo's fingers are longer for
-their hand, and those creases sat up the mesh's fingers), the photo's finger gaps below them closed up, its fingers
+their hand, and those creases sat up the mesh's fingers; its little finger, set lower on its hand than the mesh's,
+first moved along itself, its own root crease onto the mesh's little finger web), the photo's finger gaps below them closed up, its fingers
 side by side, where the mesh's fingers have already joined, also colours the inner forearm, its skin fold at the thumb web,
 squeezed by the warp into a dark spot, lightened, `WEB_LIFT`; the thumb side, `hand_side.png`,
 likewise warped, for the side of the index finger and the hand's radial edge (not the middle, ring and little

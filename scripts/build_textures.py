@@ -647,10 +647,11 @@ def finger_span(mask):
     return rr[0][0], rr[-1][1]
 
 
-def finger_creases(lum, mask):
+def finger_creases(lum, mask, each=False):
     """the mean row of the creases at the four fingers' roots on the palm side (fingers up): down each finger's
     middle from a row where the fingers are four separate runs, the darkest dip in the brightness profile (minus its
-    moving average) from about half a finger width above the finger's webs to just below them; None if not found"""
+    moving average) from about half a finger width above the finger's webs to just below them; None if not found
+    (each: the four rows)"""
     ys = np.nonzero(mask.any(1))[0]
     four = [y for y in range(ys.min(), ys.max()) if len(silhouette_runs(mask[y])) == 4]
     webs = finger_webs(mask, each=True)
@@ -676,7 +677,44 @@ def finger_creases(lum, mask):
         i0 = max(lo - y4, 0)
         out.append(y4 + i0 + int(np.argmin(d[i0:])))
     print(f"  finger webs (photo rows) {[round(w) for w in webs]}, root creases {out}", flush=True)
-    return float(np.mean(out))
+    return out if each else float(np.mean(out))
+
+
+def move_pinky(img, mask, crease, target):
+    """move the little finger of a hand photo (fingers up; the outer finger with the lower web) along itself, its root
+    crease from row crease to row target, its tip kept, fading out over the palm below it -> image, mask"""
+    webs, paths = finger_webs(mask, each=True), []
+    finger_webs(mask, paths=paths)
+    ys = np.nonzero(mask.any(1))[0]
+    four = [y for y in range(ys.min(), ys.max()) if len(silhouette_runs(mask[y])) == 4]
+    y4 = int(np.median(four))
+    rr = silhouette_runs(mask[y4])
+    left = webs[0] > webs[-1]
+    (a, b), path = (rr[0], paths[0]) if left else (rr[-1], paths[-1])
+    fw = b - a
+    cen, tip = (a + b) / 2, y4                                  # its tip: up its middle
+    while tip > 0:
+        run = [r for r in silhouette_runs(mask[tip - 1]) if r[0] <= cen < r[1]]
+        if not run:
+            break
+        cen, tip = (run[0][0] + run[0][1]) / 2, tip - 1
+    if min(crease, target) <= tip + 0.1 * fw:
+        return img, mask
+    h, w = mask.shape
+    yy = np.arange(h, dtype=np.float64)
+    end = max(crease, target) + 2 * abs(crease - target)
+    src = np.interp(yy, [0, tip, target, end, max(h - 1, end + 1)], [0, tip, crease, end, max(h - 1, end + 1)])
+    pr = sorted(path)                                           # the gap beside it, down to its web; then straight on
+    col = np.interp(yy, pr, [path[r] for r in pr])
+    t = np.clip(0.5 + (col[:, None] - np.arange(w)[None, :]) / (0.6 * fw) * (1 if left else -1), 0, 1)
+    r = np.clip(yy[:, None] + t * (src - yy)[:, None], 0, h - 1.001)
+    r0 = np.floor(r).astype(int)
+    f = (r - r0)[..., None]
+    c = np.arange(w)[None, :]
+    stack = np.concatenate([img, mask[..., None].astype(img.dtype)], 2)
+    out = stack[r0, c] * (1 - f) + stack[r0 + 1, c] * f
+    print(f"  little finger: root crease row {crease:.0f} -> {target:.0f} (tip row {tip})", flush=True)
+    return out[..., :3], out[..., 3] > 0.5
 
 
 def align_to(img, mask, ref_mask, smooth=4, loose=False, webs=False):
@@ -689,7 +727,9 @@ def align_to(img, mask, ref_mask, smooth=4, loose=False, webs=False):
     (finger_webs) onto the photo's creases at the finger roots (finger_creases) too (the palm: the photo's fingers are
     longer for their hand than the mesh's, and its root creases landed up the mesh's fingers); where a ref row then
     has fewer runs than the photo's (the photo's finger gaps below the root creases), the photo's runs across the
-    narrowest finger gaps go side by side onto one run, the gaps skipped
+    narrowest finger gaps go side by side onto one run, the gaps skipped; and the photo's little finger is moved
+    along itself first (move_pinky), its own root crease onto the ref's little finger web (it sits lower on the
+    photo's hand than on the mesh's, and with the mean of the creases its creases landed towards the palm)
     -> image, silhouette (float) in ref_mask's frame"""
     H, W = ref_mask.shape
     h, w = mask.shape
@@ -705,12 +745,19 @@ def align_to(img, mask, ref_mask, smooth=4, loose=False, webs=False):
     if webs:
         so, sn = finger_span(ref_mask), finger_span(mask)
         wlow = max(finger_webs(ref_mask, each=True) or [-1])
-        wo, wn = finger_webs(ref_mask), finger_creases(img.mean(2), mask)
-        finger_webs(mask, paths=gaps)
-        if wo is not None and wn is not None:
+        wo, cr = finger_webs(ref_mask), finger_creases(img.mean(2), mask, each=True)
+        if wo is not None and cr is not None:
+            wn = float(np.mean(cr))
             ymap = np.interp(rows, [ot, wo, ob], [nt, wn, nb])
             print(f"  webs: row {wo:.0f} -> photo root creases row {wn:.0f} "
                   f"(linear: {nt + (wo - ot) * (nb - nt) / max(ob - ot, 1):.0f})", flush=True)
+            wr = finger_webs(ref_mask, each=True)
+            pw = wr[0] if wr[0] > wr[-1] else wr[-1]            # the little finger: its crease onto its own web
+            wp = finger_webs(mask, each=True)
+            img, mask = move_pinky(img, mask, cr[0] if wp[0] > wp[-1] else cr[-1], float(np.interp(pw, rows, ymap)))
+            h, w = mask.shape
+            sn = finger_span(mask)
+        finger_webs(mask, paths=gaps)
     x = np.arange(W, dtype=np.float64)
     dx = np.zeros((H, W))
     ok = np.zeros(H, bool)
