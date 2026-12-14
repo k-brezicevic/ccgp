@@ -301,8 +301,10 @@ there (`BORDER_LIFT`, `BORDER_LIFT_Z`, eased out at both ends), and where the ph
 (`BORDER_GRAZE`), the brightness between the two radii is evened out with the skin around it (lines along the border;
 finer skin detail kept). The jaw's underside the photos see edge-on too, their jaw outline and its shadow stretched over
 it (a darker orange-brown band sharp-edged against a lighter crescent from jaw to jaw, on the male the stubble in
-streaks): there the colour is smoothed over a few cm, its finer detail (the stubble) kept (`UNDER_JAW`; only the
-skin facing down, so the chin's front, its dimple and the jaw line keep their shape). The side photo's top, round the neck, is lit brighter than the rest: it fades out
+streaks): there the colour is smoothed over a few cm (`UNDER_JAW`; only the skin facing down, so the chin's front, its
+dimple and the jaw line keep their shape), and its fine detail, stretched into streaks, is replaced by the chin's front's:
+a small patch below the lips, seen squarely, tiled over it with cross-faded overlaps (`CHIN_GRAIN`; on the final
+texture, so also where only the fill reaches; the male's stubble contrast raised, the female's skin kept smoother). The side photo's top, round the neck, is lit brighter than the rest: it fades out
 below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across the side of the neck). The back photo's neck skin reaches the nape's hairline (`NAPE_MARGIN`: ending
 lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
 3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask

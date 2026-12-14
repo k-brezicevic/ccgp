@@ -150,6 +150,12 @@ BORDER_LIFT_MAX = 1.3       # at most this factor (either way)
 UNDER_JAW = (0.45, 0.7, 0.4, 2.0, 0.2)  # the jaw's underside (normals facing down from the first, fully past the
                             # second; next to where most of the skin within 1.5 cm faces down past their mean): the mean
                             # colour within the fourth cm, the detail finer than the third cm kept to +- the fifth
+CHIN_GRAIN = (2.4, 1.0, 0.3, 0.15, 0.35, {"male": 1.6, "female": 0.8})  # there the fine detail (stretched, edge-on: streaks) from the chin's front
+                            # instead: the skin in the first x second cm rectangle (in UV) nearest it, seen squarely, below
+                            # the lips, its detail finer than the fourth cm (to +- the fifth) tiled over it, the tiles
+                            # overlapping by the third cm (cross-faded, their contrast kept), its contrast times the
+                            # sixth's (the male stubble's coarser shading, beyond the fourth cm, not taken; the female
+                            # skin smoother there than on the chin)
 BACK_FEATHER = 1.5          # cm: the back photo eased in from its edge (over the skin) round the neck, between
 BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
@@ -1157,6 +1163,51 @@ def mask_to_bottom(msk, back=8):
     out = msk.copy()
     out[r:, cols[0]:cols[-1] + 1] = True
     return out
+
+
+def chin_grain(sex, sel, col, P, N, ok, lip_z, z_neck, dens, under):
+    """per Head texel: the fine detail (colour / its blur) of a CHIN_GRAIN square of the chin's front, seen squarely
+    below the lips, the nearest (in UV) to the jaw's underside (under > 0), mirror-tiled over the texture"""
+    sw, sh, ov, r_hp, mx, gain = CHIN_GRAIN
+    gain = gain[sex]
+    ins = sel.astype(np.float64)
+    r = max(int(round(r_hp * dens / 2)), 1)
+    nrm = iu.box_blur(iu.box_blur(ins, r), r)
+    ratio = np.ones((RES, RES, 3))
+    for c in range(3):
+        img = np.zeros((RES, RES)); img[sel] = col[:, c]
+        b = iu.box_blur(iu.box_blur(img, r), r) / np.maximum(nrm, 1e-6)
+        ratio[..., c] = np.where(sel, img / np.maximum(b, 1e-6), 1.0)
+    good = np.zeros((RES, RES))
+    good[sel] = (ok & (-N[:, 1] > 0.6) & (P[:, 2] < lip_z - 1.5) & (P[:, 2] > z_neck) & (under < 0.01))
+    W, H, O = (max(int(round(v * dens)), 4) for v in (sw, sh, ov))
+    cs = np.zeros((RES + 1, RES + 1)); cs[1:, 1:] = good.cumsum(0).cumsum(1)
+    box = cs[H:, W:] - cs[:-H, W:] - cs[H:, :-W] + cs[:-H, :-W]          # top-left (y, x) -> good texels in it
+    cy, cx = np.nonzero(box >= 0.97 * W * H)
+    if len(cy) == 0:
+        print(f"   Head: no chin grain rectangle ({box.max() / (W * H):.2f} at best)", flush=True)
+        return None
+    ys, xs = np.nonzero(sel)
+    wu = under / max(under.sum(), 1e-6)
+    uy, ux = (ys * wu).sum(), (xs * wu).sum()
+    k = np.argmin(np.hypot(cy + H / 2 - uy, cx + W / 2 - ux))
+    y0, x0 = cy[k], cx[k]
+    d = np.log(np.clip(ratio[y0:y0 + H, x0:x0 + W], 1 - mx, 1 + mx))
+
+    def tile(t, n):                         # period n - O: (index in the tile, the previous tile's, its weight)
+        u = np.mod(t, n - O)
+        a = np.clip(u / O, 0, 1)
+        return u, np.minimum(u + n - O, n - 1), a
+    uy_, py_, ay = tile(ys - y0, H)
+    ux_, px_, ax = tile(xs - x0, W)
+    acc, wsq = 0.0, 0.0
+    for iy, wy in ((uy_, ay), (py_, 1 - ay)):
+        for ix, wx in ((ux_, ax), (px_, 1 - ax)):
+            acc = acc + d[iy, ix] * (wy * wx)[:, None]
+            wsq = wsq + (wy * wx) ** 2
+    g = np.exp(gain * acc / np.sqrt(np.maximum(wsq, 1e-6))[:, None])
+    print(f"   Head: chin grain from the {W} x {H} texels at ({x0}, {y0}) (UV px)", flush=True)
+    return np.clip(g, 1 - mx, 1 + mx)
 
 
 def flatten_shading(img_lin, valid, px_cm):
@@ -3572,6 +3623,7 @@ def build(sex):
     # throat, from jaw to jaw): there the colour smoothed, its fine detail kept faint (UNDER_JAW)
     sub = {n: (points[n][0][:, 2] > z_neck - 4) & (points[n][0][:, 2] < z_neck + 14) & (points[n][0][:, 1] < 2)
            for n in SETS}
+    under_grain = None
     Ps = np.concatenate([points[n][0][sub[n]] for n in SETS])
     if len(Ps) > 100:
         Nz = np.concatenate([normals[n][:, 2][sub[n]] for n in SETS])
@@ -3583,12 +3635,26 @@ def build(sex):
         under = (-Nz > (a_ + b_) / 2).astype(np.float64)
         shelf = (vb(under, 1.5) > 0.6).astype(np.float64)              # the underside (not the lips' or the nose's)
         # only the skin facing down (the chin's front, the jaw line, the throat and its Adam's apple keep their shape)
-        mask = np.clip(4 * vb(shelf, 1.0), 0, 1) * np.clip((-Nz - a_) / (b_ - a_), 0, 1) * ok
+        mask_g = np.clip(4 * vb(shelf, 1.0), 0, 1) * np.clip((-Nz - a_) / (b_ - a_), 0, 1)
+        mask = mask_g * ok
         nf, nw = np.maximum(vb(ok, r_f), 1e-6), np.maximum(vb(ok, r_w), 1e-6)
-        new = np.empty_like(cols)
+        new, det = np.empty_like(cols), np.empty_like(cols)
         for c in range(3):
             fine = vb(cols[:, c] * ok, r_f) / nf
-            new[:, c] = vb(cols[:, c] * ok, r_w) / nw * np.clip(cols[:, c] / np.maximum(fine, 1e-6), 1 - mx, 1 + mx)
+            new[:, c] = vb(cols[:, c] * ok, r_w) / nw
+            det[:, c] = np.clip(cols[:, c] / np.maximum(fine, 1e-6), 1 - mx, 1 + mx)
+        if "Head" in SETS:                                             # the chin's grain instead (CHIN_GRAIN)
+            off = sum(sub[n].sum() for n in SETS[:SETS.index("Head")])
+            hsl = slice(off, off + sub["Head"].sum())
+            uh = np.zeros(texels["Head"][0].sum()); uh[sub["Head"]] = mask[hsl]
+            g = chin_grain(sex, texels["Head"][0], seen_col["Head"], points["Head"][0], normals["Head"],
+                           seen_frac["Head"][2] > 0.5, face["lip_line"], z_neck,
+                           texel_density(m, SETS.index("Head"), RES), uh)
+            if g is not None:                                         # (on the final texture: also where only
+                det[hsl] = 1.0                                        # the fill reaches)
+                mg = np.zeros(len(g)); mg[sub["Head"]] = mask_g[hsl]
+                under_grain = (1 + (g - 1) * mg[:, None], mg)
+        new *= det
         new = cols + (new - cols) * mask[:, None]
         for n, c_, n_ in zip(SETS, np.split(new, np.cumsum([sub[n].sum() for n in SETS])[:-1]),
                              np.split(mask, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
@@ -3621,6 +3687,9 @@ def build(sex):
                 fill = fill * (1 - cs[0][:, None]) + cs[1] * cs[0][:, None]
                 hemw[sel] = np.maximum(hemw[sel], cs[2])      # fabric, deep walls: no mirrored skin detail
         grain = None
+        if name == "Head" and under_grain is not None:       # the chin's grain under the jaw (CHIN_GRAIN)
+            grain = np.ones((RES, RES, 3)); grain[sel] = under_grain[0]
+            hemw[sel] = np.maximum(hemw[sel], under_grain[1])  # (instead of the mirrored detail)
         if name == "Body" and sex in BOTTOM_DETAIL:          # the inner thighs' fill: the view from below's grain
             ex = bottom_detail(sex)
             if ex is not None:
@@ -3655,7 +3724,7 @@ def build(sex):
             keep = np.maximum(plain, hemw)[..., None]        # the plain feet, the drawn hem: no detail
             out = out * (det * (1 - keep) + keep)
         if grain is not None:
-            out = out * grain[..., None]
+            out = out * (grain if grain.ndim == 3 else grain[..., None])
             if DEBUG_SEEN:
                 iu.save_rgb(os.path.join(C.WORK, "renders", f"{sex}_{name}_detail.png"),
                             iu.downscale(np.clip((det - 1) * 2 + 0.5, 0, 1), 2))
