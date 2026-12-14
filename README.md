@@ -294,7 +294,12 @@ the side close-up adds to the colour next to the full-body photos (at the sides 
 photo's eroded outline leaves a gap only it sees), its colour is matched to the full-body photos'
 nearby, in 3D: its own colour averaged finely (`EDGE_MATCH[0]`, so the side close-up's darkening towards the back of
 the neck is matched too), the others' next to it (`EDGE_MATCH[1]`; averaged wider, the darker neck above pulled it
-down), fading out over `EDGE_MATCH[2]` (on the body and the neck, up to `HEAD_FADE_TOP` above the neck seam). Round
+down), fading out over `EDGE_MATCH[2]` (on the body and the neck, up to `HEAD_FADE_TOP` above the neck seam). Under
+the jaw the side close-up sees the throat edge-on: its weight (about 8x the front close-up's there) ended within a few
+mm at its outline, a curved line from below the ear along the jaw's underside with the lighter front close-up inside
+it. There the front close-up's colour is matched to the side one's the same way (`SIDE_MATCH_Z`), and the side
+close-up's share of the two is smoothed over the skin and eased to nothing at its edge (and to all of it at the front
+close-up's), over about `SIDE_FEATHER` (`SIDE_FEATHER_Z`). Round
 the neck the back photo eases in over `BACK_FEATHER` from its edge (it ended within a few mm, a thin dark line down
 from the hair's corners and across the top of the trapezius), and along its border and the photos' edge to the fill
 there (`BORDER_LIFT`, `BORDER_LIFT_Z`, eased out at both ends), and where the photos see the skin only edge-on

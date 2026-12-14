@@ -162,6 +162,13 @@ UNDER_JAW_CREASE = (1.0, 0.1, 1.0, 0.3)  # next to it (within the first cm, on t
                             # the third taken (fully from the fourth's fraction darker; never darkened)
 BACK_FEATHER = 1.5          # cm: the back photo eased in from its edge (over the skin) round the neck, between
 BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
+SIDE_FEATHER = 1.5          # cm: under the jaw, the side close-up's share of the two close-ups' weight eased in from
+                            # its edge over about this (its outline of the throat, seen edge-on: its weight, ~8x the front
+                            # one's there, ended within 4 mm, a curved line from below the ear along the jaw's underside),
+SIDE_FEATHER_Z = (-1.0, 2.0)  # from this far above the neck seam to the second cm below the lip line (eased out over 2 cm)
+SIDE_MATCH_Z = (1.0, 2.0)   # cm: and the front close-up's colour matched to the side one's where they meet there (lighter
+                            # under the jaw: a shield), from this far above the neck seam to the second cm below the lip
+                            # line (eased in over 2 cm)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
 NAPE_MARGIN = 1.5         # cm: the back photo's neck skin fades out from this below the nape's hairline to this above it
                           # (ending lower, the back of the neck below the hairline, which no other photo sees, was left to
@@ -3500,6 +3507,39 @@ def build(sex):
         reg_b = {n: np.clip(np.minimum(pts[n][:, 2] - z_neck - a_, z_neck + b_ - pts[n][:, 2]) / 2, 0, 1) for n in SETS}
         new = feather_edge(pts, smp, idx["back"], reg_b, BACK_FEATHER, (m["P"].min(0), m["P"].max(0)))
         for n in SETS: c, w, zf = smp[n][idx["back"]]; smp[n][idx["back"]] = (c, new[n], zf)
+    if "head_side" in idx and "head_front" in idx:   # the side close-up's edge under the jaw eased in (SIDE_FEATHER)
+        z0, z1 = z_neck + SIDE_MATCH_Z[0], face["lip_line"] - SIDE_MATCH_Z[1]
+        reg_m = np.concatenate([np.clip(np.minimum(pts[n][:, 2] - z0, z1 - pts[n][:, 2]) / 2, 0, 1) for n in SETS])
+        corr = edge_match(pts, smp, idx["head_front"], [idx["head_side"]], gains, [v.name for v in views],
+                          (m["P"].min(0), m["P"].max(0)), reg_m, f"{sex} head_front to head_side")
+        for n in SETS:
+            c, w, zf = smp[n][idx["head_front"]]
+            smp[n][idx["head_front"]] = (c * corr[n], w, zf)
+        z0, z1 = z_neck + SIDE_FEATHER_Z[0], face["lip_line"] - SIDE_FEATHER_Z[1]
+        ks_, kf_ = idx["head_side"], idx["head_front"]
+        sub = {n: (pts[n][:, 2] > z0) & (pts[n][:, 2] < z1) for n in SETS}
+        Ps = np.concatenate([pts[n][sub[n]] for n in SETS])
+        if len(Ps) > 100:
+            ws_ = np.concatenate([smp[n][ks_][1][sub[n]] for n in SETS])
+            wf_ = np.concatenate([smp[n][kf_][1][sub[n]] for n in SETS])
+            tot = ws_ + wf_
+            sh = np.where(tot > 1e-6, ws_ / np.maximum(tot, 1e-6), 0.0)
+            box = (Ps.min(0), Ps.max(0))
+            hv = (tot > 1e-6).astype(np.float64)
+            vb_ = lambda v: voxel_blur(Ps, v * hv, SIDE_FEATHER, box, vox=0.25) / np.maximum(
+                voxel_blur(Ps, hv, SIDE_FEATHER, box, vox=0.25), 1e-6)
+            # the share smoothed, then 0 at the side close-up's edge and 1 at the front one's (how far in from where
+            # each has no weight): continuous at both
+            e_s = np.clip(2 * vb_((ws_ > 1e-6).astype(np.float64)) - 1, 0, 1) * (ws_ > 1e-6)
+            e_f = np.clip(2 * vb_((wf_ > 1e-6).astype(np.float64)) - 1, 0, 1) * (wf_ > 1e-6)
+            eased = 1 - (1 - vb_(sh) * e_s) * e_f
+            reg_s = np.clip(np.minimum(Ps[:, 2] - z0, z1 - Ps[:, 2]) / 2, 0, 1)
+            sh2 = sh + (eased - sh) * reg_s
+            cut = np.cumsum([sub[n].sum() for n in SETS])[:-1]
+            for n, a2, t2 in zip(SETS, np.split(sh2, cut), np.split(tot, cut)):
+                c, w, zf = smp[n][ks_]; w = w.copy(); w[sub[n]] = a2 * t2; smp[n][ks_] = (c, w, zf)
+                c, w, zf = smp[n][kf_]; w = w.copy(); w[sub[n]] = (1 - a2) * t2; smp[n][kf_] = (c, w, zf)
+            print(f"   side close-up's edge under the jaw: {(np.abs(sh2 - sh) > 0.02).sum()} texels eased", flush=True)
     # the head close-ups together (each on its own, both were cut to the same weight on the face where no full-body
     # photo is: a lighter strip down the chin where only the front one sees, and patches under the jaw)
     for vns, fade, region in ((("hand_palm",), PALM_FOREARM_FADE, forearm),
