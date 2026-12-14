@@ -225,7 +225,8 @@ Rig: the UE5 Mannequin skeleton (`SK_Mannequin`: same 88 bones, names and hierar
 Skin: `output/textures/<male|female>_<Head|Body>_BaseColor.png` (2048 px, sRGB), the reference photos projected
 onto the UVs: front / side / back full-body shots, the side re-shoot in a T pose (`side_skin_t.png`: the flank, the
 side of the torso and the outer thigh, which the hanging arm hides in the side photo; its raised arm points at the
-camera, so the rows of the shoulder are left out; it blends with the front / back shots by viewing angle), the
+camera, so the rows of the shoulder and all above them are left out (the raised shoulder bunches up the trapezius),
+fading in over `T_ARM_FADE` below; it blends with the front / back shots by viewing angle), the
 bald head close-ups and the hand close-ups (the back of the
 hand; the palm, warped onto the mesh hand's outline, its rows piecewise so that the creases at the photo's finger
 roots, found from its brightness down each finger, land on the mesh's finger webs (the photo's fingers are longer for
@@ -277,7 +278,26 @@ fingers, by at most `PALM_FINGER_MAX`, for an even turn from their palm side to 
 forearm, its colour there then matched to the full-body photos' on the rest of the forearm, `PALM_FOREARM`: matched
 only at the forearm's edges, where it is shaded darker, the inner forearm came out brighter than the outer; and
 its share of the colour fading in over `PALM_FOREARM_FADE` from where it takes over, towards the elbow and the outer
-forearm, instead of a sharp edge). The underwear's leg
+forearm, instead of a sharp edge). The close-ups (`CLOSEUP_WEIGHT` x the full-body photos' weight) would take over
+with a sharp edge, so the palm photo on the forearm and the head close-ups on the neck, the shoulders and the upper
+back and chest fade in over `PALM_FOREARM_FADE` / `HEAD_FADE` from where their share drops below a tenth, the distance
+measured over the skin in 3D (across the UV and Head / Body seams); the head close-ups give way to the full-body
+photos only, not to the fill (where those are weak, the close-ups only top them up to `SEEN_W`: a fixed floor let
+the side close-up's shadowed back of the neck in as a dark vertical line between the back and side photos). Wherever
+the head close-ups add to the colour next to the full-body photos (at the sides of the back of the neck the back
+photo's eroded outline leaves a gap only the side close-up sees), their colour is matched to the full-body photos'
+nearby, in 3D: their own colour averaged finely (`EDGE_MATCH[0]`, so the side close-up's darkening towards the back of
+the neck is matched too), the others' next to it (`EDGE_MATCH[1]`; averaged wider, the darker neck above pulled it
+down), fading out over `EDGE_MATCH[2]` (on the body and the neck, up to `HEAD_FADE_TOP` above the neck seam). Round
+the neck the back photo eases in over `BACK_FEATHER` from its edge (it ended within a few mm, a thin dark line down
+from the hair's corners and across the top of the trapezius), and along its border and the photos' edge to the fill
+there (`BORDER_LIFT`, `BORDER_LIFT_Z`) the brightness between the two radii is evened out with the skin around it
+(lines along the border; finer skin detail kept). The side photo's top, round the neck, is lit brighter than the rest: it fades out
+below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across the side of the neck). The back photo's neck skin reaches the nape's hairline (`NAPE_MARGIN`: ending
+lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
+3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask
+and the T-pose photo's arm cut-out ease in over the shoulder and the armpit by the rig's arm weight (`ARM_SOFT`)
+instead of cutting at 0.5. The underwear's leg
 hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
 looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo

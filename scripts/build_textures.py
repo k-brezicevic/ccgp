@@ -100,6 +100,12 @@ PALM_FOREARM = (0.05, 0.3)  # hand weight: the palm photo's forearm part below t
                             # wrist): its shading by viewing angle divided out, its level matched to the outer forearm
 PALM_FOREARM_FADE = 5.0    # cm: on the forearm the palm photo's share fades in from its edge (towards the elbow and the
                             # outer forearm) over this (its weight, 16x the full-body photos', made a sharp edge)
+HEAD_FADE = 8.0             # cm: the same for the head close-ups (the neck, the upper back and chest, the shoulders)
+HEAD_FADE_TOP = (3.0, 6.0)  # cm above the neck seam: the head close-ups' colour match (edge_match) eased out from the
+                            # first to the second (round the ears, the hairline and the face they stay as they are)
+EDGE_MATCH = (0.5, 2.0, 6.0)  # cm: edge_match's averaging radius for the close-up's own colour (fine, so its shading
+                            # gradients towards the border are matched too), for the others' colour next to it (6 cm further
+                            # from them), and how far in it reaches
 SEEN_W = 0.05              # a texel's photo weight below which it blends into the fill
 PALM_FINGER_MAX = 1.5     # the palm close-up's shading by viewing angle divided out on the fingers: at most this factor
                           # (fully, the finger sides seen at a grazing angle came out pale)
@@ -126,7 +132,17 @@ FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # HAND_DROP cm downwards, is taken by arm texels only
 ARM_MARGIN = 2.0
 HAND_DROP = 8.0
-NAPE_MARGIN = 1.0         # cm below the nape's hairline: the back photo's neck skin ends there
+BORDER_LIFT = (1.0, 0.35, 2.0)  # cm: the back photo's border band round the neck (from where its share is between 5 and
+                            # 95 %), and the radii between which its brightness is evened out there (lines along it; finer
+                            # skin detail kept)
+BORDER_LIFT_Z = (-8.0, 5.0)  # cm from the neck seam: where
+BORDER_LIFT_MAX = 1.3       # at most this factor (either way)
+BACK_FEATHER = 1.5          # cm: the back photo eased in from its edge (over the skin) round the neck, between
+BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
+SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
+NAPE_MARGIN = 1.5         # cm: the back photo's neck skin fades out from this below the nape's hairline to this above it
+                          # (ending lower, the back of the neck below the hairline, which no other photo sees, was left to
+                          # the fill: a line along the neck seam and one down the Head texture's UV seam)
 EDGE_SOFT = 1.0           # cm: the photos fade out over this towards what they do not see (no hard seam to the fill)
 SHADOW_EDGE = 3.0         # cm: in the groin, next to what no photo sees (the pouch, whose seams and shadows fail the
 SHADOW_REF = 5.0          # skin test; the inner thighs) the photos are shadowed: where darker than SHADOW_LEVEL[0] of
@@ -166,7 +182,11 @@ STRIP_BACK = (79.3, 80.1)
 BOTTOM_DETAIL = {"female": ("bottom_skin", [(400, 505, 490, 640), (532, 512, 645, 640)], (0.12, 0.2))}
 BOTTOM_DETAIL_BLUR = 4
 BOTTOM_DETAIL_Z = (58.0, 81.0)
+ARM_SOFT = (0.2, 0.8)     # arm weight: the side photo's hanging-arm mask (which only arm texels may use) and the T-pose
+                          # photo (which they may not) eased in from the first to the second over the shoulder and the
+                          # armpit (cut at 0.5 they left straight edges between shoulder and arm)
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
+T_ARM_FADE = 4.0          # cm: below that the photo fades in over this (a sharp edge left a line across the armpit)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
 # at the corners) edge-on, 1.5-2 mm above the mesh's lip line (kept at the front photo's height), and laid it along
@@ -349,6 +369,7 @@ def texel_points(m, tri_id, bary):
     N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
     arm = (m["arm"][vi] * b).sum(1) > 0.5
     m["_hand_t"] = (m["hand"][vi] * b).sum(1)              # per texel of the last rasterized set
+    m["_arm_t"] = np.clip(((m["arm"][vi] * b).sum(1) - ARM_SOFT[0]) / (ARM_SOFT[1] - ARM_SOFT[0]), 0, 1)
     m["_thumb_t"] = (m["thumb"][vi] * b).sum(1)
     m["_foot_t"] = (m["foot"][vi] * b).sum(1)
     m["_ball_t"] = (m["ball"][vi] * b).sum(1)
@@ -426,25 +447,25 @@ class View:
 
     def build_t_arm_mask(self, m):
         """side_t: the raised arm points at the camera, so it covers the shoulder and the upper chest / back at its
-        height (the arm, foreshortened, and the hand): those rows are masked out of the photo's validity. From the
-        top of the mesh's shoulder (its highest arm vertex) down two upper-arm radii, +- T_ARM_MARGIN"""
+        height (the arm, foreshortened, and the hand): those rows are masked out of the photo's validity, and all above
+        them (the raised shoulder bunches up the trapezius: its fold came out as a dark patch on top of the shoulder).
+        Down to two upper-arm radii below the top of the mesh's shoulder (its highest arm vertex), - T_ARM_MARGIN"""
         Pa = m["P"][(m["arm"] > 0.5) & (m["P"][:, 0] > 0)]
         z_top = Pa[:, 2].max()
         ring = Pa[(Pa[:, 2] > z_top - 12) & (Pa[:, 2] < z_top - 8)]
         r = 0.5 * (ring[:, 1].max() - ring[:, 1].min()) if len(ring) else 6.0
-        za, zb = z_top - 2 * r - T_ARM_MARGIN, z_top + T_ARM_MARGIN
-        _, ra = self.to_px(np.array([[0.0, 0.0, zb]]))
+        za = z_top - 2 * r - T_ARM_MARGIN
         _, rb = self.to_px(np.array([[0.0, 0.0, za]]))
         _, r1 = self.to_px(np.array([[0.0, 0.0, za + 1.0]]))
         px_cm = float(abs(rb - r1)[0])
         mask = np.zeros(self.valid.shape, np.float32)
-        mask[max(int(ra[0]), 0):int(rb[0]) + 1] = 1
-        mask = np.clip(iu.box_blur(mask, max(int(round(px_cm)), 1)) * 2, 0, 1)
+        mask[:int(rb[0]) + 1] = 1
+        mask = np.clip(iu.box_blur(mask, max(int(round(T_ARM_FADE * px_cm)), 1)) * 2, 0, 1)
         self.valid = self.valid * (1 - mask)
-        print(f"   side_t: raised arm band z {za:.0f}-{zb:.0f} cm masked (upper arm radius {r:.1f} cm)", flush=True)
+        print(f"   side_t: above z {za:.0f} cm masked (raised arm; upper arm radius {r:.1f} cm)", flush=True)
 
     def arm_mask_at(self, P, N, arm):
-        """per texel: how much of it lies under the arm mask (0 for arm texels)"""
+        """per texel: how much of it lies under the arm mask (none for arm texels; arm: bool or 0..1)"""
         if self.turn is not None:
             P = self.turn(P)
         P, N = self.mirrored(P, N)
@@ -452,7 +473,7 @@ class View:
         h, w = self.img.shape[:2]
         ci = np.clip(np.round(col).astype(int), 0, w - 1)
         ri = np.clip(np.round(row).astype(int), 0, h - 1)
-        return np.where(arm, 0.0, self.arm_mask[ri, ci])
+        return (1 - np.asarray(arm, np.float64)) * self.arm_mask[ri, ci]
 
     def build_zbuffer(self, m, tris=None, store=True):
         h, w = self.img.shape[:2]
@@ -482,8 +503,9 @@ class View:
             self.zbuf = z
         return z
 
-    def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None, outer=None):
-        """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms"""
+    def sample(self, P, N, tol, arm=None, hand=None, thumb=None, foot=None, ball=None, outer=None, arm_w=None):
+        """colour (linear), weight and height factor (zlim) of texels (P, N in cm); arm: texels on the arms (arm_w: how
+        much, 0..1, for the arm mask)"""
         if self.turn is not None:
             P = self.turn(P)
         P, N = self.mirrored(P, N)
@@ -502,9 +524,10 @@ class View:
             facing = facing ** 3
         wgt = facing * vis * inside * self.valid[ri, ci] * self.weight
         if self.arm_mask is not None and arm is not None:
-            wgt = wgt * np.where(arm, 1.0, 1.0 - self.arm_mask[ri, ci])
+            aw = arm.astype(np.float64) if arm_w is None else arm_w
+            wgt = wgt * (aw + (1 - aw) * (1.0 - self.arm_mask[ri, ci]))
         if self.no_arm and arm is not None:
-            wgt = wgt * ~arm
+            wgt = wgt * (~arm if arm_w is None else 1 - arm_w)
         if self.arm_only:
             wgt = wgt * (arm if arm is not None else 0.0)
         if self.hand_only:
@@ -1062,8 +1085,10 @@ def views_for(sex, z_neck, nape=None):
         # above the neck the full-body shots show hair: the bald close-ups take over there. The back of the neck
         # (which no close-up sees) from the back photo, up to just below the hairline (the hair shell's lower edge)
         zl = (z_neck + 1, z_neck - 3)
-        if name == "back" and nape is not None and nape - NAPE_MARGIN > zl[0]:
-            zl = (nape - NAPE_MARGIN, nape - NAPE_MARGIN - 3)
+        if name == "side":            # its top, round the neck under the jaw, is lit brighter: the close-ups take over
+            zl = (z_neck + SIDE_NECK_TOP[0], z_neck + SIDE_NECK_TOP[1])
+        if name == "back" and nape is not None and nape + NAPE_MARGIN > zl[0]:
+            zl = (nape + NAPE_MARGIN, nape - NAPE_MARGIN)
         valid = skin_valid(img, sil, erode=4, dark=0.45, sat=0.6, fabric_margin=10)
         if name in ("front", "back") and sex in CROTCH_BOX:
             img, valid = crotch_photo(sex, img, sil, valid, rv, name == "front")
@@ -1509,6 +1534,141 @@ def upsample2(a, shape):
             out[dy::2, dx::2] = (0.5625 * p[1:-1, 1:-1] + 0.1875 * p[ny:ny + h, 1:-1] +
                                  0.1875 * p[1:-1, nx:nx + w] + 0.0625 * p[ny:ny + h, nx:nx + w])
     return np.pad(out, ((0, shape[0] - 2 * h), (0, shape[1] - 2 * w), (0, 0)), mode="edge")
+
+
+def voxel_blur(P, val, radius, box, vox=1.0):
+    """val per point (P, cm) smoothed over the skin in 3D: the mean over a box of +- radius cm, twice (in vox cm
+    voxels, read back trilinearly), so the same either side of the UV seams; box: the mesh's bounds"""
+    lo = box[0] - (radius + 2 * vox)
+    dims = np.ceil((box[1] - lo + radius + 2 * vox) / vox).astype(int)
+    q = np.clip((P - lo) / vox - 0.5, 0, dims - 1.001)
+    i0 = np.floor(q).astype(int)
+    f = q - i0
+    flat = lambda ii: (ii[:, 0] * dims[1] + ii[:, 1]) * dims[2] + ii[:, 2]
+    S = np.zeros(dims.prod()); Cn = np.zeros(dims.prod())
+    corners = [(a, b, c) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+    for a, b, c in corners:                     # splat trilinearly
+        wgt = (f[:, 0] if a else 1 - f[:, 0]) * (f[:, 1] if b else 1 - f[:, 1]) * (f[:, 2] if c else 1 - f[:, 2])
+        k = flat(i0 + np.array([a, b, c]))
+        S += np.bincount(k, wgt * val, len(S)); Cn += np.bincount(k, wgt, len(S))
+    S, Cn = S.reshape(dims), Cn.reshape(dims)
+    r = max(int(round(radius / vox)), 1)
+
+    def box_1d(a, ax):
+        c = np.cumsum(np.pad(a, [(r + 1, r) if k == ax else (0, 0) for k in range(3)]), axis=ax)
+        hi = [slice(None)] * 3; lo_ = [slice(None)] * 3
+        hi[ax] = slice(2 * r + 1, None); lo_[ax] = slice(None, -(2 * r + 1))
+        return c[tuple(hi)] - c[tuple(lo_)]
+    for _ in range(2):                          # sums and counts: their ratio is the smoothed mean
+        for ax in range(3):
+            S, Cn = box_1d(S, ax), box_1d(Cn, ax)
+    num = np.zeros(len(P)); den = np.zeros(len(P))
+    S, Cn = S.ravel(), Cn.ravel()
+    for a, b, c in corners:
+        wgt = (f[:, 0] if a else 1 - f[:, 0]) * (f[:, 1] if b else 1 - f[:, 1]) * (f[:, 2] if c else 1 - f[:, 2])
+        k = flat(i0 + np.array([a, b, c]))
+        num += wgt * S[k]; den += wgt * Cn[k]
+    return num / np.maximum(den, 1e-9)
+
+
+def edge_match(points, samples, k, others, gains, names, box, region, label, rad=EDGE_MATCH):
+    """per set: the factor (per texel, RGB) for photo k's colour that meets the colour of the photos `others` where
+    they border it: the ratio of their colour (averaged over the skin within rad[1] cm, rad[2] further away) to its own
+    (within rad[0] cm), in 3D, so across the UV and set seams; full up to about rad[2] cm in from the border, none about
+    2 rad[2] cm in; region
+    (0..1, all sets' texels in turn) scales it"""
+    P = np.concatenate([points[n] for n in points])
+    ck = np.concatenate([samples[n][k][0] for n in points]) * gains[names[k]]
+    wk = np.concatenate([samples[n][k][1] * samples[n][k][2] for n in points])
+    wo = np.concatenate([sum(samples[n][j][1] * samples[n][j][2] for j in others) for n in points])
+    co = np.concatenate([sum(samples[n][j][0] * gains[names[j]] * (samples[n][j][1] * samples[n][j][2])[:, None]
+                             for j in others) for n in points]) / np.maximum(wo, 1e-9)[:, None]
+    own = wk > 1e-3                                 # wherever it adds to the colour
+    oth = (wo > wk) & (wo > SEEN_W)                 # where the others do
+    corr = np.ones((len(P), 3))
+    if own.sum() < 100 or oth.sum() < 100:
+        return {n: c for n, c in zip(points, np.split(corr, np.cumsum([len(points[n]) for n in points])[:-1]))}
+    reach = voxel_blur(P, oth.astype(np.float64), rad[2], box)      # ~0.5 at the border, 0 2 rad[2] in
+    s_ = np.clip(4 * reach, 0, 1) * own * region       # full up to about rad[2] in
+    sel = s_ > 1e-3
+    vb = lambda v: voxel_blur(P, v, rad[0], box, vox=rad[0] / 1.5)     # fine: follows its shading gradients
+    lo = np.stack([vb(ck[:, c] * own) for c in range(3)], 1) / np.maximum(vb(own.astype(np.float64)), 1e-6)[:, None]
+    vo = lambda v: voxel_blur(P, v, rad[1], box, vox=0.5)
+    far = 0.05                                          # the wide average where none are near
+    lo_o = ((np.stack([vo(co[:, c] * oth) + far * voxel_blur(P, co[:, c] * oth, rad[2], box) for c in range(3)], 1))
+            / np.maximum(vo(oth.astype(np.float64)) + far * reach, 1e-6)[:, None])
+    r = np.clip(lo_o / np.maximum(lo, 1e-6), 0.5, 2.5)
+    corr[sel] = 1 + (r[sel] - 1) * s_[sel, None]
+    lum = (r[sel & (s_ > 0.9)] @ np.array([0.3, 0.59, 0.11]))
+    if len(lum):
+        print(f"   edge match {label}: {sel.sum()} texels, ratio (others / it) median {np.median(lum):.2f} "
+              f"(5-95%: {np.percentile(lum, 5):.2f}-{np.percentile(lum, 95):.2f})", flush=True)
+    return {n: c for n, c in zip(points, np.split(corr, np.cumsum([len(points[n]) for n in points])[:-1]))}
+
+
+def skin_distance(points, ext, reach, box, vox=0.5):
+    """per set: the distance (cm, up to reach) over the skin from the texels ext (per set, bool), in 3D (all sets'
+    texel points in vox cm voxels, so across UV and set seams; box: the mesh's bounds, cm)"""
+    lo = box[0] - 2 * vox
+    dims = tuple(np.ceil((box[1] - lo) / vox).astype(int) + 3)
+    cell = {n: np.clip(np.floor((points[n] - lo) / vox).astype(int), 0, np.array(dims) - 1) for n in points}
+    grid = np.zeros(dims, bool)
+    for n in points:
+        q = cell[n][ext[n]]
+        grid[q[:, 0], q[:, 1], q[:, 2]] = True
+    dist = np.where(grid, 0, 255).astype(np.uint8)
+    cur = grid.copy()
+    steps = int(np.ceil(reach / vox))
+    for st in range(1, steps + 1):         # grow by one voxel (26-neighbourhood: separable)
+        g = cur.copy()
+        for ax in range(3):
+            a = g.copy()
+            sl = [slice(None)] * 3
+            sl[ax] = slice(1, None); src = [slice(None)] * 3; src[ax] = slice(None, -1)
+            a[tuple(sl)] |= g[tuple(src)]
+            a[tuple(src)] |= g[tuple(sl)]
+            g = a
+        dist[g & ~cur] = st
+        cur = g
+    return {n: np.minimum(dist[cell[n][:, 0], cell[n][:, 1], cell[n][:, 2]] * vox, reach) for n in points}
+
+
+def feather_edge(points, samples, k, region, fade, box):
+    """photo k's weights per set, eased in over `fade` cm (over the skin, 3D) from where it has none; region (per set,
+    0..1) scales it"""
+    d = skin_distance(points, {n: samples[n][k][1] * samples[n][k][2] <= 1e-4 for n in points}, fade, box)
+    out = {}
+    for n in points:
+        t = np.clip(d[n] / fade, 0, 1)
+        t = 1 - (1 - t * t * (3 - 2 * t)) * region[n]
+        out[n] = samples[n][k][1] * t
+    return out
+
+
+def fade_in_share(points, samples, k, others, region, fade, box, to_fill=True, vox=0.5):
+    """photo k's weights per set (dict name -> weight array) such that its share of the colour (against the photos
+    `others` and the fill, which a photo weight below SEEN_W blends into) rises from 0 where its share drops below a
+    tenth to all of it `fade` cm in: the distance measured over the skin (texel points of all sets, in `vox` cm voxels,
+    so across UV and set seams; box: the mesh's bounds, cm). Texels where it has less than a tenth are left as they are; region (per set, 0..1)
+    scales the fade (0: unchanged); to_fill False: against the other photos only (it never gives way to the fill: at least what tops them up to
+    SEEN_W)"""
+    share, wk_, wo_ = {}, {}, {}
+    for n in points:
+        c, w, zf = samples[n][k]
+        wk = w * zf
+        wo = sum(samples[n][j][1] * samples[n][j][2] for j in others)
+        share[n], wk_[n], wo_[n] = wk / (wk + wo + SEEN_W), wk, wo
+    dist = skin_distance(points, {n: share[n] < 0.1 for n in points}, fade, box, vox)
+    out = {}
+    for n in points:
+        c, w, zf = samples[n][k]
+        t = np.clip(dist[n] / fade, 0, 1)
+        t = t * t * (3 - 2 * t)
+        t = 1 - (1 - t) * region[n]
+        floor = SEEN_W * t if to_fill else np.maximum(SEEN_W - wo_[n], 0)    # (no fill: tops the others up to it)
+        cap = np.maximum(wo_[n] * t / np.maximum(1 - t, 1e-3), floor)
+        out[n] = np.where(share[n] >= 0.1, np.minimum(w, cap / np.maximum(zf, 1e-6)), w)
+    return out
 
 
 def pull_push(col, wgt):
@@ -3047,7 +3207,7 @@ def build(sex):
         sel, P, N, arm = texel_points(m, tri_id, bary)
         a_, b_ = PALM_FOREARM
         forearm[name] = arm * np.clip((b_ - m["_hand_t"]) / (b_ - a_), 0, 1)
-        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, hand=m["_hand_t"], thumb=m["_thumb_t"],
+        samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, arm_w=m["_arm_t"], hand=m["_hand_t"], thumb=m["_thumb_t"],
                             foot=m["_foot_t"], ball=m["_ball_t"], outer=m["_outer_t"]) for v in views]
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
@@ -3055,15 +3215,11 @@ def build(sex):
         for v in views:
             if v.arm_mask is not None:
                 sideways = np.clip((np.abs(N @ v.d) - 0.2) / 0.5, 0, 1)   # chest / back: the front / back photos
-                hidden = np.maximum(hidden, v.arm_mask_at(P, N, arm) * sideways)
-        # a gradual photo -> fill transition: smoothed over HIDE_BLEND cm on the texture (within the islands), and
-        # grown so it still covers the masked area fully
-        r = max(int(round(HIDE_BLEND / 2 * texel_density(m, si, RES))), 1)
-        img, inside = np.zeros((RES, RES)), sel.astype(np.float64)
-        img[sel] = hidden
-        for _ in range(2):
-            img = iu.box_blur(img * inside, r) / np.maximum(iu.box_blur(inside, r), 1e-6)
-        hidden = np.clip(2 * img[sel], 0, 1)
+                hidden = np.maximum(hidden, v.arm_mask_at(P, N, m["_arm_t"]) * sideways)
+        # a gradual photo -> fill transition: smoothed over HIDE_BLEND cm over the skin (in 3D, so the same either
+        # side of the UV seams: on the texture it left an edge along the seam at the back of the shoulder), and grown
+        # so it still covers the masked area fully
+        hidden = np.clip(2 * voxel_blur(P, hidden, HIDE_BLEND / 2, (m["P"].min(0), m["P"].max(0))), 0, 1)
         # where the T-pose side photo sees that skin (the outer thigh), the front / back photos stay (their
         # grazing-angle shading is divided out below): cutting them out along the hand's outline left a hard
         # vertical seam down the thigh. Elsewhere under the mask (the inner thighs, which no photo sees well: the
@@ -3238,21 +3394,42 @@ def build(sex):
         if oth.sum() < 200:
             continue
         r = np.median(acc[oth] / wo[oth, None], 0) / np.maximum(np.median(c[own] * gains["hand_palm"], 0), 1e-6)
-        # its share of the colour: 0 at the edge of where it takes over, all of it PALM_FOREARM_FADE in (smoothed on the
-        # texture), against the full-body photos and, where they do not see the skin (most of the inner forearm), the
-        # fill (a photo weight below SEEN_W blends into it)
-        rb = max(int(round(PALM_FOREARM_FADE / 2 * texel_density(m, SETS.index(name), RES))), 1)
-        ins = sel.astype(np.float64)
-        img = np.zeros((RES, RES))
-        img[sel] = wp > wo
-        for _ in range(2):
-            img = iu.box_blur(img * ins, rb) / np.maximum(iu.box_blur(ins, rb), 1e-6)
-        t = np.clip(2 * img[sel] - 1, 0, 1)
-        t = 1 - (1 - t * t * (3 - 2 * t)) * fa
-        cap = np.maximum(wo * t / np.maximum(1 - t, 1e-3), SEEN_W * t)
-        w = np.where(wp > 1e-4, np.minimum(w, cap / np.maximum(zf, 1e-6)), w)
         samples[ip] = (c * (1 + (r - 1) * fa[:, None]), w, zf)
         print(f"   palm forearm match {name}: {own.sum()} / {oth.sum()} texels, ratio {np.round(r, 2)}", flush=True)
+    # close-ups fade in gradually where they meet the full-body photos or the fill (their weight, CLOSEUP_WEIGHT x the
+    # full-body photos', made a sharp edge): the palm photo on the forearm, the head close-ups on the neck, the upper
+    # back and chest and the shoulders
+    others = [k for k, v in enumerate(views) if v.weight == 1]
+    pts = {n: points[n][0] for n in SETS}
+    smp = {n: texels[n][1] for n in SETS}
+    if "back" in idx:              # the back photo's edge round the neck eased in (it ended within a few mm: a line)
+        a_, b_ = BACK_FEATHER_Z
+        reg_b = {n: np.clip(np.minimum(pts[n][:, 2] - z_neck - a_, z_neck + b_ - pts[n][:, 2]) / 2, 0, 1) for n in SETS}
+        new = feather_edge(pts, smp, idx["back"], reg_b, BACK_FEATHER, (m["P"].min(0), m["P"].max(0)))
+        for n in SETS: c, w, zf = smp[n][idx["back"]]; smp[n][idx["back"]] = (c, new[n], zf)
+    for vn, fade, region in (("hand_palm", PALM_FOREARM_FADE, forearm),
+                             ("head_front", HEAD_FADE, None), ("head_side", HEAD_FADE, None)):
+        if vn in idx:
+            k = idx[vn]
+            # the head close-ups: against the full-body photos only (given way to the fill on the neck, its colour and
+            # copied detail showed: streaks behind the ear and on the chin, the side of the neck washed out)
+            new = fade_in_share(pts, smp, k, others, region or {n: 1.0 for n in SETS}, fade,
+                                (m["P"].min(0), m["P"].max(0)), to_fill=region is not None)
+            for n in SETS:
+                c, w, zf = smp[n][k]
+                smp[n][k] = (c, new[n], zf)
+    # where the head close-ups meet the full-body photos without overlapping (at the sides of the back of the neck the
+    # back photo's outline, eroded, leaves a gap only the side close-up sees: a line where the two met), their colour
+    # is matched to the full-body photos' next to them: on the body and the neck, up to HEAD_FADE_TOP above the seam
+    a_, b_ = HEAD_FADE_TOP
+    reg = np.concatenate([np.clip((z_neck + b_ - pts[n][:, 2]) / (b_ - a_), 0, 1) for n in SETS])
+    for vn in ("head_front", "head_side"):
+        if vn in idx:
+            corr = edge_match(pts, smp, idx[vn], others, gains, [views[j].name for j in range(len(views))],
+                              (m["P"].min(0), m["P"].max(0)), reg, f"{sex} {vn}")
+            for n in SETS:
+                c, w, zf = smp[n][idx[vn]]
+                smp[n][idx[vn]] = (c * corr[n], w, zf)
     # pass 1: the photos' colour per texel and its weight (soft-edged towards the unseen texels)
     seen_col, seen_w, seen_frac = {}, {}, {}
     for name in SETS:
@@ -3311,6 +3488,34 @@ def build(sex):
         if name == "Head" and shade is not None:
             soft = np.maximum(soft, shade)
         seen_col[name], seen_w[name], seen_frac[name] = tmp, soft, (seen.mean(), (w_t <= 0.5).mean(), w_t)
+    # the back photo's border round the neck: a narrow darker line where the side photos take over (its outline
+    # shaded, the side close-up's shadowed back of the neck), and the photos' edge to the fill there (the side
+    # close-up's outline shaded): evened out with the skin around it (BORDER_LIFT)
+    if "back" in idx:
+        kb = idx["back"]
+        sub = {n: np.abs(points[n][0][:, 2] - z_neck - sum(BORDER_LIFT_Z) / 2) < (BORDER_LIFT_Z[1] - BORDER_LIFT_Z[0]) / 2
+               for n in SETS}
+        Ps = np.concatenate([points[n][0][sub[n]] for n in SETS])
+        if len(Ps) > 100:
+            sb, Ls, ok = [], [], []
+            for n in SETS:
+                smp_ = texels[n][1]
+                ws = sum(s_[1] * s_[2] for s_ in smp_)
+                sb.append((smp_[kb][1] * smp_[kb][2] / np.maximum(ws, 1e-9))[sub[n]])
+                Ls.append((seen_col[n] @ np.array([0.3, 0.59, 0.11]))[sub[n]])
+                ok.append((seen_frac[n][2] > 0.5)[sub[n]])
+            sb, Ls, ok = np.concatenate(sb), np.concatenate(Ls), np.concatenate(ok).astype(np.float64)
+            box = (Ps.min(0), Ps.max(0))
+            vb = lambda v, r: voxel_blur(Ps, v, r, box, vox=min(r, 0.5))
+            sm = vb(ok, 0.5)                               # and where the photos give way to the fill
+            edge = ((sb > 0.05) & (sb < 0.95)) | ((sm > 0.05) & (sm < 0.95))
+            band = np.clip(3 * vb(edge.astype(np.float64), BORDER_LIFT[0]), 0, 1)
+            fine = vb(Ls * ok, BORDER_LIFT[1]) / np.maximum(vb(ok, BORDER_LIFT[1]), 1e-6)
+            wide = vb(Ls * ok, BORDER_LIFT[2]) / np.maximum(vb(ok, BORDER_LIFT[2]), 1e-6)
+            lift = 1 + (np.clip(wide / np.maximum(fine, 1e-6), 1 / BORDER_LIFT_MAX, BORDER_LIFT_MAX) - 1) * band
+            for n, l_ in zip(SETS, np.split(lift, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
+                print(f"   {n}: back photo border, {(np.abs(l_ - 1) > 0.02).sum()} texels evened out ({l_.min():.2f}-{l_.max():.2f})", flush=True)
+                seen_col[n][sub[n]] *= l_[:, None]
     # the fill colour on the mesh (continuous across the UV seams): per vertex the photos' colour of the texels
     # around it, diffused over the skin's edges to the vertices no photo sees
     fill_v = vertex_fill(m, {n: texels[n][3] for n in SETS}, seen_col, seen_w)
