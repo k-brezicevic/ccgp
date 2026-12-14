@@ -156,6 +156,10 @@ CHIN_GRAIN = (2.4, 1.0, 0.3, 0.15, 0.35, {"male": 1.6, "female": 0.8})  # there 
                             # overlapping by the third cm (cross-faded, their contrast kept), its contrast times the
                             # sixth's (the male stubble's coarser shading, beyond the fourth cm, not taken; the female
                             # skin smoother there than on the chin)
+UNDER_JAW_CREASE = (1.0, 0.1, 1.0, 0.3)  # next to it (within the first cm, on the throat): the chin's shadow in the
+                            # photos (a dark, saturated crescent above the Adam's apple) replaced by the skin around it:
+                            # where the brightness within the second cm is below that within the third, the colour within
+                            # the third taken (fully from the fourth's fraction darker; never darkened)
 BACK_FEATHER = 1.5          # cm: the back photo eased in from its edge (over the skin) round the neck, between
 BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
@@ -3652,10 +3656,22 @@ def build(sex):
                            texel_density(m, SETS.index("Head"), RES), uh)
             if g is not None:                                         # (on the final texture: also where only
                 det[hsl] = 1.0                                        # the fill reaches)
-                mg = np.zeros(len(g)); mg[sub["Head"]] = mask_g[hsl]
-                under_grain = (1 + (g - 1) * mg[:, None], mg)
+                under_grain = g
         new *= det
         new = cols + (new - cols) * mask[:, None]
+        c_n, c_f, c_w, c_mx = UNDER_JAW_CREASE                       # the chin's shadow on the throat
+        near = np.clip(3 * vb((mask_g > 0.5).astype(np.float64), c_n), 0, 1) * (1 - mask_g) * ok
+        lum = new @ np.array([0.3, 0.59, 0.11])
+        fine = vb(lum * ok, c_f) / np.maximum(vb(ok, c_f), 1e-6)
+        wide = vb(lum * ok, c_w) / np.maximum(vb(ok, c_w), 1e-6)
+        t_ = np.clip((wide / np.maximum(fine, 1e-6) - 1) / c_mx, 0, 1) * near
+        nw_ = np.maximum(vb(ok, c_w), 1e-6)
+        wcol = np.stack([vb(new[:, c] * ok, c_w) / nw_ for c in range(3)], 1)
+        new = new * (1 - t_[:, None]) + np.maximum(wcol, new) * t_[:, None]
+        print(f"   under the jaw: {(t_ > 0.05).sum()} texels of the chin's shadow evened out", flush=True)
+        if under_grain is not None:                                    # (the grain also on the evened-out shadow)
+            mg = np.zeros(len(under_grain)); mg[sub["Head"]] = np.maximum(mask_g, t_)[hsl]
+            under_grain = (1 + (under_grain - 1) * mg[:, None], mg)
         for n, c_, n_ in zip(SETS, np.split(new, np.cumsum([sub[n].sum() for n in SETS])[:-1]),
                              np.split(mask, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
             print(f"   {n}: under the jaw, {(n_ > 0.02).sum()} texels smoothed", flush=True)

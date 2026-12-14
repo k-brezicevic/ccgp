@@ -304,7 +304,10 @@ it (a darker orange-brown band sharp-edged against a lighter crescent from jaw t
 streaks): there the colour is smoothed over a few cm (`UNDER_JAW`; only the skin facing down, so the chin's front, its
 dimple and the jaw line keep their shape), and its fine detail, stretched into streaks, is replaced by the chin's front's:
 a small patch below the lips, seen squarely, tiled over it with cross-faded overlaps (`CHIN_GRAIN`; on the final
-texture, so also where only the fill reaches; the male's stubble contrast raised, the female's skin kept smoother). The side photo's top, round the neck, is lit brighter than the rest: it fades out
+texture, so also where only the fill reaches; the male's stubble contrast raised, the female's skin kept smoother).
+Just below it, on the throat, the chin's shadow in the photos (a dark, saturated crescent above the Adam's apple) is
+replaced by the colour of the skin around it, where it is darker than that, the chin's grain carried over it
+(`UNDER_JAW_CREASE`; never darkened, so the Adam's apple keeps its shading). The side photo's top, round the neck, is lit brighter than the rest: it fades out
 below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across the side of the neck). The back photo's neck skin reaches the nape's hairline (`NAPE_MARGIN`: ending
 lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
 3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask
