@@ -101,6 +101,15 @@ PALM_FOREARM = (0.05, 0.3)  # hand weight: the palm photo's forearm part below t
 PALM_FOREARM_FADE = 5.0    # cm: on the forearm the palm photo's share fades in from its edge (towards the elbow and the
                             # outer forearm) over this (its weight, 16x the full-body photos', made a sharp edge)
 HEAD_FADE = 8.0             # cm: the same for the head close-ups (the neck, the upper back and chest, the shoulders)
+HEAD_FADE_FRONT = 4.0       # cm: over the front of the neck (by the skin's facing, from HEAD_FADE at the sides) (the
+                            # throat to the front close-up down to near its photo's bottom: over 8 cm the full-body
+                            # photo's soft colour had half the throat, the neck muscles and the notch faint)
+HEAD_FADE_HOLE = 1.0        # cm: gaps in the head close-ups narrower than about this (moles on the throat the skin test
+                            # leaves out) do not start their fade (one did: the throat went to the full-body photo, soft)
+HEAD_FRONT_Z = (-4.0, -1.5)  # cm from the neck seam: the front close-up fades in between these heights (the side one
+                            # between -8 and -2): over the throat it has the Adam's apple and the neck muscles, which the
+                            # full-body photo shows soft; lower, near its photo's bottom, its collarbones sit about a cm
+                            # above the mesh's (a second line above them)
 HEAD_FADE_TOP = (3.0, 6.0)  # cm above the neck seam: the head close-ups' colour match (edge_match) eased out from the
                             # first to the second (round the ears, the hairline and the face they stay as they are)
 EDGE_MATCH = (0.5, 2.0, 6.0)  # cm: edge_match's averaging radius for the close-up's own colour (fine, so its shading
@@ -135,8 +144,12 @@ HAND_DROP = 8.0
 BORDER_LIFT = (1.0, 0.35, 2.0)  # cm: the back photo's border band round the neck (from where its share is between 5 and
                             # 95 %), and the radii between which its brightness is evened out there (lines along it; finer
                             # skin detail kept)
-BORDER_LIFT_Z = (-8.0, 5.0)  # cm from the neck seam: where
+BORDER_LIFT_Z = (-8.0, 8.0)  # cm from the neck seam: where (eased out over 2 cm at both ends)
+BORDER_GRAZE = 0.35        # and where the photos see the skin this squarely at most (their weighted facing)
 BORDER_LIFT_MAX = 1.3       # at most this factor (either way)
+UNDER_JAW = (0.45, 0.7, 0.4, 2.0, 0.2)  # the jaw's underside (normals facing down from the first, fully past the
+                            # second; next to where most of the skin within 1.5 cm faces down past their mean): the mean
+                            # colour within the fourth cm, the detail finer than the third cm kept to +- the fifth
 BACK_FEATHER = 1.5          # cm: the back photo eased in from its edge (over the skin) round the neck, between
 BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
@@ -1112,10 +1125,11 @@ def views_for(sex, z_neck, nape=None):
     fm, sm = dbg["front_map"], dbg["side_map"]
     s = dbg["s_front"]
     img, msk = load_photo(sex, "head_front_bald")
+    msk = mask_to_bottom(msk)
     f = lambda P: (fm["cx"] + P[:, 0] / s, fm["top"] + (H - P[:, 2]) / s)
     out.append(View("head_front", srgb_to_lin(img), f, (0, 1, 0),
                     skin_valid(img, msk, 12, 8), 0, CLOSEUP_WEIGHT,
-                    (z_neck - 8, z_neck - 2)))
+                    (z_neck + HEAD_FRONT_Z[0], z_neck + HEAD_FRONT_Z[1])))
     s2 = dbg["s_side"]
     img, msk = load_photo(sex, "head_side_bald")
     W = img.shape[1]
@@ -1127,6 +1141,21 @@ def views_for(sex, z_neck, nape=None):
         d, mirror = (-1, 0, 0), -1
     out.append(View("head_side", srgb_to_lin(img), f, d, skin_valid(img, msk, 12, 8), mirror, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
+    return out
+
+
+def mask_to_bottom(msk, back=8):
+    """the front close-up's outline carried down to the photo's bottom: its mask ends some way above it (where the
+    shoulders reach the photo's sides, the backdrop is not found), so the throat's lower half (the Adam's apple, the neck
+    muscles) was left to the full-body photo, soft; below its last wide row (over a third of the photo's width: not a
+    speck below it), the span of the row `back` px above"""
+    rows = np.nonzero(msk.sum(1) > msk.shape[1] / 3)[0]
+    if not len(rows) or rows[-1] >= msk.shape[0] - 1:
+        return msk
+    r = rows[-1] - back
+    cols = np.nonzero(msk[r])[0]
+    out = msk.copy()
+    out[r:, cols[0]:cols[-1] + 1] = True
     return out
 
 
@@ -1645,23 +1674,31 @@ def feather_edge(points, samples, k, region, fade, box):
     return out
 
 
-def fade_in_share(points, samples, ks, others, region, fade, box, to_fill=True, vox=0.5):
+def fade_in_share(points, samples, ks, others, region, fade, box, to_fill=True, vox=0.5, hole=0.0):
     """the weights per set of the photos ks, taken together (dict k -> name -> weight array; scaled alike, so as they
     share the colour among themselves stays as it was), such that their share of the colour (against the photos
     `others` and the fill, which a photo weight below SEEN_W blends into) rises from 0 where it drops below a tenth to
-    all of it `fade` cm in: the distance measured over the skin (texel points of all sets, in `vox` cm voxels, so across
+    all of it `fade` cm in (a number, or per set an array per texel): the distance measured over the skin (texel points of all sets, in `vox` cm voxels, so across
     UV and set seams; box: the mesh's bounds, cm). Texels where they have less than a tenth are left as they are; region
     (per set, 0..1) scales the fade (0: unchanged); to_fill False: against the other photos only (they never give way to
-    the fill: at least what tops them up to SEEN_W)"""
+    the fill: at least what tops them up to SEEN_W); hole (cm): gaps in them narrower than about this (a mole the
+    photo's skin test leaves out) are not where they end"""
     share, wk_, wo_ = {}, {}, {}
     for n in points:
         wk = sum(samples[n][k][1] * samples[n][k][2] for k in ks)
         wo = sum(samples[n][j][1] * samples[n][j][2] for j in others)
         share[n], wk_[n], wo_[n] = wk / (wk + wo + SEEN_W), wk, wo
-    dist = skin_distance(points, {n: share[n] < 0.1 for n in points}, fade, box, vox)
+    ext = {n: share[n] < 0.1 for n in points}
+    if hole:
+        names = list(points)
+        allP = np.concatenate([points[n] for n in names])
+        frac = voxel_blur(allP, np.concatenate([ext[n] for n in names]).astype(np.float64), hole, box, vox=min(vox, hole / 2))
+        ext = dict(zip(names, np.split(frac > 0.5, np.cumsum([len(points[n]) for n in names])[:-1])))
+    reach = fade if np.isscalar(fade) else max(float(np.max(f_)) for f_ in fade.values())
+    dist = skin_distance(points, ext, reach, box, vox)
     out = {k: {} for k in ks}
     for n in points:
-        t = np.clip(dist[n] / fade, 0, 1)
+        t = np.clip(dist[n] / (fade if np.isscalar(fade) else fade[n]), 0, 1)
         t = t * t * (3 - 2 * t)
         t = 1 - (1 - t) * region[n]
         floor = SEEN_W * t if to_fill else np.maximum(SEEN_W - wo_[n], 0)    # (no fill: tops the others up to it)
@@ -3411,13 +3448,16 @@ def build(sex):
     # the head close-ups together (each on its own, both were cut to the same weight on the face where no full-body
     # photo is: a lighter strip down the chin where only the front one sees, and patches under the jaw)
     for vns, fade, region in ((("hand_palm",), PALM_FOREARM_FADE, forearm),
-                              (("head_front", "head_side"), HEAD_FADE, None)):
+                              (("head_front", "head_side"),
+                               {n: HEAD_FADE + (HEAD_FADE_FRONT - HEAD_FADE) * np.clip(-normals[n][:, 1], 0, 1)
+                                for n in SETS}, None)):
         ks = [idx[vn] for vn in vns if vn in idx]
         if ks:
             # the head close-ups: against the full-body photos only (given way to the fill on the neck, its colour and
             # copied detail showed: streaks behind the ear and on the chin, the side of the neck washed out)
             new = fade_in_share(pts, smp, ks, others, region or {n: 1.0 for n in SETS}, fade,
-                                (m["P"].min(0), m["P"].max(0)), to_fill=region is not None)
+                                (m["P"].min(0), m["P"].max(0)), to_fill=region is not None,
+                                hole=HEAD_FADE_HOLE if region is None else 0.0)
             for k in ks:
                 for n in SETS:
                     c, w, zf = smp[n][k]
@@ -3496,32 +3536,64 @@ def build(sex):
         seen_col[name], seen_w[name], seen_frac[name] = tmp, soft, (seen.mean(), (w_t <= 0.5).mean(), w_t)
     # the back photo's border round the neck: a narrow darker line where the side photos take over (its outline
     # shaded, the side close-up's shadowed back of the neck), and the photos' edge to the fill there (the side
-    # close-up's outline shaded): evened out with the skin around it (BORDER_LIFT)
+    # close-up's outline shaded), and the skin the photos see only edge-on (under the jaw: a lighter band along it, the
+    # lit jaw at the photos' outline): evened out with the skin around it (BORDER_LIFT)
     if "back" in idx:
         kb = idx["back"]
         sub = {n: np.abs(points[n][0][:, 2] - z_neck - sum(BORDER_LIFT_Z) / 2) < (BORDER_LIFT_Z[1] - BORDER_LIFT_Z[0]) / 2
                for n in SETS}
         Ps = np.concatenate([points[n][0][sub[n]] for n in SETS])
         if len(Ps) > 100:
-            sb, Ls, ok = [], [], []
+            sb, Ls, ok, fc = [], [], [], []
             for n in SETS:
                 smp_ = texels[n][1]
                 ws = sum(s_[1] * s_[2] for s_ in smp_)
                 sb.append((smp_[kb][1] * smp_[kb][2] / np.maximum(ws, 1e-9))[sub[n]])
+                fac = sum(s_[1] * s_[2] * np.clip(-(normals[n] @ v.d), 0, 1) for v, s_ in zip(views, smp_))
+                fc.append((fac / np.maximum(ws, 1e-9))[sub[n]])     # how squarely the photos it has see it
                 Ls.append((seen_col[n] @ np.array([0.3, 0.59, 0.11]))[sub[n]])
                 ok.append((seen_frac[n][2] > 0.5)[sub[n]])
-            sb, Ls, ok = np.concatenate(sb), np.concatenate(Ls), np.concatenate(ok).astype(np.float64)
+            sb, Ls, ok, fc = (np.concatenate(sb), np.concatenate(Ls), np.concatenate(ok).astype(np.float64),
+                              np.concatenate(fc))
             box = (Ps.min(0), Ps.max(0))
             vb = lambda v, r: voxel_blur(Ps, v, r, box, vox=min(r, 0.5))
             sm = vb(ok, 0.5)                               # and where the photos give way to the fill
-            edge = ((sb > 0.05) & (sb < 0.95)) | ((sm > 0.05) & (sm < 0.95))
+            edge = ((sb > 0.05) & (sb < 0.95)) | ((sm > 0.05) & (sm < 0.95)) | ((fc < BORDER_GRAZE) & (ok > 0))
             band = np.clip(3 * vb(edge.astype(np.float64), BORDER_LIFT[0]), 0, 1)
+            band *= np.clip(np.minimum(Ps[:, 2] - z_neck - BORDER_LIFT_Z[0], z_neck + BORDER_LIFT_Z[1] - Ps[:, 2]) / 2, 0, 1)
             fine = vb(Ls * ok, BORDER_LIFT[1]) / np.maximum(vb(ok, BORDER_LIFT[1]), 1e-6)
             wide = vb(Ls * ok, BORDER_LIFT[2]) / np.maximum(vb(ok, BORDER_LIFT[2]), 1e-6)
             lift = 1 + (np.clip(wide / np.maximum(fine, 1e-6), 1 / BORDER_LIFT_MAX, BORDER_LIFT_MAX) - 1) * band
             for n, l_ in zip(SETS, np.split(lift, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
                 print(f"   {n}: back photo border, {(np.abs(l_ - 1) > 0.02).sum()} texels evened out ({l_.min():.2f}-{l_.max():.2f})", flush=True)
                 seen_col[n][sub[n]] *= l_[:, None]
+    # under the chin and the jaw: the photos see the jaw's underside edge-on, their jaw outline and its shadow
+    # stretched over it (a darker orange-brown band, sharp-edged against a lighter crescent where it turns into the
+    # throat, from jaw to jaw): there the colour smoothed, its fine detail kept faint (UNDER_JAW)
+    sub = {n: (points[n][0][:, 2] > z_neck - 4) & (points[n][0][:, 2] < z_neck + 14) & (points[n][0][:, 1] < 2)
+           for n in SETS}
+    Ps = np.concatenate([points[n][0][sub[n]] for n in SETS])
+    if len(Ps) > 100:
+        Nz = np.concatenate([normals[n][:, 2][sub[n]] for n in SETS])
+        ok = np.concatenate([(seen_frac[n][2] > 0.5)[sub[n]] for n in SETS]).astype(np.float64)
+        cols = np.concatenate([seen_col[n][sub[n]] for n in SETS])
+        box = (Ps.min(0), Ps.max(0))
+        vb = lambda v, r: voxel_blur(Ps, v, r, box, vox=min(r / 2, 0.5))
+        a_, b_, r_f, r_w, mx = UNDER_JAW
+        under = (-Nz > (a_ + b_) / 2).astype(np.float64)
+        shelf = (vb(under, 1.5) > 0.6).astype(np.float64)              # the underside (not the lips' or the nose's)
+        # only the skin facing down (the chin's front, the jaw line, the throat and its Adam's apple keep their shape)
+        mask = np.clip(4 * vb(shelf, 1.0), 0, 1) * np.clip((-Nz - a_) / (b_ - a_), 0, 1) * ok
+        nf, nw = np.maximum(vb(ok, r_f), 1e-6), np.maximum(vb(ok, r_w), 1e-6)
+        new = np.empty_like(cols)
+        for c in range(3):
+            fine = vb(cols[:, c] * ok, r_f) / nf
+            new[:, c] = vb(cols[:, c] * ok, r_w) / nw * np.clip(cols[:, c] / np.maximum(fine, 1e-6), 1 - mx, 1 + mx)
+        new = cols + (new - cols) * mask[:, None]
+        for n, c_, n_ in zip(SETS, np.split(new, np.cumsum([sub[n].sum() for n in SETS])[:-1]),
+                             np.split(mask, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
+            print(f"   {n}: under the jaw, {(n_ > 0.02).sum()} texels smoothed", flush=True)
+            seen_col[n][sub[n]] = c_
     # the fill colour on the mesh (continuous across the UV seams): per vertex the photos' colour of the texels
     # around it, diffused over the skin's edges to the vertices no photo sees
     fill_v = vertex_fill(m, {n: texels[n][3] for n in SETS}, seen_col, seen_w)

@@ -281,7 +281,12 @@ its share of the colour fading in over `PALM_FOREARM_FADE` from where it takes o
 forearm, instead of a sharp edge). The close-ups (`CLOSEUP_WEIGHT` x the full-body photos' weight) would take over
 with a sharp edge, so the palm photo on the forearm and the head close-ups on the neck, the shoulders and the upper
 back and chest fade in over `PALM_FOREARM_FADE` / `HEAD_FADE` from where their share drops below a tenth, the distance
-measured over the skin in 3D (across the UV and Head / Body seams); the two head close-ups fade in together, scaled
+measured over the skin in 3D (across the UV and Head / Body seams; on the front of the neck over the shorter
+`HEAD_FADE_FRONT`, and gaps narrower than `HEAD_FADE_HOLE`, moles the skin test leaves out, are not where they end:
+one on the male throat had handed the whole throat to the full-body photo, soft, without the Adam's apple and the neck
+muscles). The front close-up's mask, which stops where the shoulders reach the photo's sides, is carried down to the
+photo's bottom, and the close-up fades in from `HEAD_FRONT_Z` below the neck seam (lower, its collarbones sat a cm
+above the mesh's); the two head close-ups fade in together, scaled
 alike (each on its own, both were cut to the same weight on the face, where no full-body photo is: a lighter strip
 down the chin where only the front one sees), and give way to the full-body photos only, not to the fill (where those are weak, the close-ups only top them up to `SEEN_W`: a fixed floor let
 the side close-up's shadowed back of the neck in as a dark vertical line between the back and side photos). Wherever
@@ -292,8 +297,12 @@ the neck is matched too), the others' next to it (`EDGE_MATCH[1]`; averaged wide
 down), fading out over `EDGE_MATCH[2]` (on the body and the neck, up to `HEAD_FADE_TOP` above the neck seam). Round
 the neck the back photo eases in over `BACK_FEATHER` from its edge (it ended within a few mm, a thin dark line down
 from the hair's corners and across the top of the trapezius), and along its border and the photos' edge to the fill
-there (`BORDER_LIFT`, `BORDER_LIFT_Z`) the brightness between the two radii is evened out with the skin around it
-(lines along the border; finer skin detail kept). The side photo's top, round the neck, is lit brighter than the rest: it fades out
+there (`BORDER_LIFT`, `BORDER_LIFT_Z`, eased out at both ends), and where the photos see the skin only edge-on
+(`BORDER_GRAZE`), the brightness between the two radii is evened out with the skin around it (lines along the border;
+finer skin detail kept). The jaw's underside the photos see edge-on too, their jaw outline and its shadow stretched over
+it (a darker orange-brown band sharp-edged against a lighter crescent from jaw to jaw, on the male the stubble in
+streaks): there the colour is smoothed over a few cm, its finer detail (the stubble) kept (`UNDER_JAW`; only the
+skin facing down, so the chin's front, its dimple and the jaw line keep their shape). The side photo's top, round the neck, is lit brighter than the rest: it fades out
 below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across the side of the neck). The back photo's neck skin reaches the nape's hairline (`NAPE_MARGIN`: ending
 lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
 3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask
