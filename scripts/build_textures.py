@@ -1645,29 +1645,30 @@ def feather_edge(points, samples, k, region, fade, box):
     return out
 
 
-def fade_in_share(points, samples, k, others, region, fade, box, to_fill=True, vox=0.5):
-    """photo k's weights per set (dict name -> weight array) such that its share of the colour (against the photos
-    `others` and the fill, which a photo weight below SEEN_W blends into) rises from 0 where its share drops below a
-    tenth to all of it `fade` cm in: the distance measured over the skin (texel points of all sets, in `vox` cm voxels,
-    so across UV and set seams; box: the mesh's bounds, cm). Texels where it has less than a tenth are left as they are; region (per set, 0..1)
-    scales the fade (0: unchanged); to_fill False: against the other photos only (it never gives way to the fill: at least what tops them up to
-    SEEN_W)"""
+def fade_in_share(points, samples, ks, others, region, fade, box, to_fill=True, vox=0.5):
+    """the weights per set of the photos ks, taken together (dict k -> name -> weight array; scaled alike, so as they
+    share the colour among themselves stays as it was), such that their share of the colour (against the photos
+    `others` and the fill, which a photo weight below SEEN_W blends into) rises from 0 where it drops below a tenth to
+    all of it `fade` cm in: the distance measured over the skin (texel points of all sets, in `vox` cm voxels, so across
+    UV and set seams; box: the mesh's bounds, cm). Texels where they have less than a tenth are left as they are; region
+    (per set, 0..1) scales the fade (0: unchanged); to_fill False: against the other photos only (they never give way to
+    the fill: at least what tops them up to SEEN_W)"""
     share, wk_, wo_ = {}, {}, {}
     for n in points:
-        c, w, zf = samples[n][k]
-        wk = w * zf
+        wk = sum(samples[n][k][1] * samples[n][k][2] for k in ks)
         wo = sum(samples[n][j][1] * samples[n][j][2] for j in others)
         share[n], wk_[n], wo_[n] = wk / (wk + wo + SEEN_W), wk, wo
     dist = skin_distance(points, {n: share[n] < 0.1 for n in points}, fade, box, vox)
-    out = {}
+    out = {k: {} for k in ks}
     for n in points:
-        c, w, zf = samples[n][k]
         t = np.clip(dist[n] / fade, 0, 1)
         t = t * t * (3 - 2 * t)
         t = 1 - (1 - t) * region[n]
         floor = SEEN_W * t if to_fill else np.maximum(SEEN_W - wo_[n], 0)    # (no fill: tops the others up to it)
         cap = np.maximum(wo_[n] * t / np.maximum(1 - t, 1e-3), floor)
-        out[n] = np.where(share[n] >= 0.1, np.minimum(w, cap / np.maximum(zf, 1e-6)), w)
+        scale = np.where(share[n] >= 0.1, np.minimum(1, cap / np.maximum(wk_[n], 1e-9)), 1)
+        for k in ks:
+            out[k][n] = samples[n][k][1] * scale
     return out
 
 
@@ -3407,23 +3408,28 @@ def build(sex):
         reg_b = {n: np.clip(np.minimum(pts[n][:, 2] - z_neck - a_, z_neck + b_ - pts[n][:, 2]) / 2, 0, 1) for n in SETS}
         new = feather_edge(pts, smp, idx["back"], reg_b, BACK_FEATHER, (m["P"].min(0), m["P"].max(0)))
         for n in SETS: c, w, zf = smp[n][idx["back"]]; smp[n][idx["back"]] = (c, new[n], zf)
-    for vn, fade, region in (("hand_palm", PALM_FOREARM_FADE, forearm),
-                             ("head_front", HEAD_FADE, None), ("head_side", HEAD_FADE, None)):
-        if vn in idx:
-            k = idx[vn]
+    # the head close-ups together (each on its own, both were cut to the same weight on the face where no full-body
+    # photo is: a lighter strip down the chin where only the front one sees, and patches under the jaw)
+    for vns, fade, region in ((("hand_palm",), PALM_FOREARM_FADE, forearm),
+                              (("head_front", "head_side"), HEAD_FADE, None)):
+        ks = [idx[vn] for vn in vns if vn in idx]
+        if ks:
             # the head close-ups: against the full-body photos only (given way to the fill on the neck, its colour and
             # copied detail showed: streaks behind the ear and on the chin, the side of the neck washed out)
-            new = fade_in_share(pts, smp, k, others, region or {n: 1.0 for n in SETS}, fade,
+            new = fade_in_share(pts, smp, ks, others, region or {n: 1.0 for n in SETS}, fade,
                                 (m["P"].min(0), m["P"].max(0)), to_fill=region is not None)
-            for n in SETS:
-                c, w, zf = smp[n][k]
-                smp[n][k] = (c, new[n], zf)
+            for k in ks:
+                for n in SETS:
+                    c, w, zf = smp[n][k]
+                    smp[n][k] = (c, new[k][n], zf)
     # where the head close-ups meet the full-body photos without overlapping (at the sides of the back of the neck the
     # back photo's outline, eroded, leaves a gap only the side close-up sees: a line where the two met), their colour
     # is matched to the full-body photos' next to them: on the body and the neck, up to HEAD_FADE_TOP above the seam
     a_, b_ = HEAD_FADE_TOP
     reg = np.concatenate([np.clip((z_neck + b_ - pts[n][:, 2]) / (b_ - a_), 0, 1) for n in SETS])
-    for vn in ("head_front", "head_side"):
+    # (the side close-up only: the front one, matched to the front photo at the neck, came out lighter from under the
+    # lower lip over the chin and under the jaw; it fades into the front photo gradually anyway)
+    for vn in ("head_side",):
         if vn in idx:
             corr = edge_match(pts, smp, idx[vn], others, gains, [views[j].name for j in range(len(views))],
                               (m["P"].min(0), m["P"].max(0)), reg, f"{sex} {vn}")

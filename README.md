@@ -281,12 +281,13 @@ its share of the colour fading in over `PALM_FOREARM_FADE` from where it takes o
 forearm, instead of a sharp edge). The close-ups (`CLOSEUP_WEIGHT` x the full-body photos' weight) would take over
 with a sharp edge, so the palm photo on the forearm and the head close-ups on the neck, the shoulders and the upper
 back and chest fade in over `PALM_FOREARM_FADE` / `HEAD_FADE` from where their share drops below a tenth, the distance
-measured over the skin in 3D (across the UV and Head / Body seams); the head close-ups give way to the full-body
-photos only, not to the fill (where those are weak, the close-ups only top them up to `SEEN_W`: a fixed floor let
+measured over the skin in 3D (across the UV and Head / Body seams); the two head close-ups fade in together, scaled
+alike (each on its own, both were cut to the same weight on the face, where no full-body photo is: a lighter strip
+down the chin where only the front one sees), and give way to the full-body photos only, not to the fill (where those are weak, the close-ups only top them up to `SEEN_W`: a fixed floor let
 the side close-up's shadowed back of the neck in as a dark vertical line between the back and side photos). Wherever
-the head close-ups add to the colour next to the full-body photos (at the sides of the back of the neck the back
-photo's eroded outline leaves a gap only the side close-up sees), their colour is matched to the full-body photos'
-nearby, in 3D: their own colour averaged finely (`EDGE_MATCH[0]`, so the side close-up's darkening towards the back of
+the side close-up adds to the colour next to the full-body photos (at the sides of the back of the neck the back
+photo's eroded outline leaves a gap only it sees), its colour is matched to the full-body photos'
+nearby, in 3D: its own colour averaged finely (`EDGE_MATCH[0]`, so the side close-up's darkening towards the back of
 the neck is matched too), the others' next to it (`EDGE_MATCH[1]`; averaged wider, the darker neck above pulled it
 down), fading out over `EDGE_MATCH[2]` (on the body and the neck, up to `HEAD_FADE_TOP` above the neck seam). Round
 the neck the back photo eases in over `BACK_FEATHER` from its edge (it ended within a few mm, a thin dark line down
