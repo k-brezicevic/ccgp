@@ -147,6 +147,10 @@ BORDER_LIFT = (1.0, 0.35, 2.0)  # cm: the back photo's border band round the nec
 BORDER_LIFT_Z = (-8.0, 8.0)  # cm from the neck seam: where (eased out over 2 cm at both ends)
 BORDER_GRAZE = 0.35        # and where the photos see the skin this squarely at most (their weighted facing)
 BORDER_LIFT_MAX = 1.3       # at most this factor (either way)
+UNDER_JAW_SOFT = 0.6        # cm: the jaw's underside's colour (below) eased out over about this on the skin beyond it
+                            # (by the normals alone it ended within a mm or two at the jaw's edge: a line along it; eased
+                            # out within it as well, the photos' stretched streaks showed through; its grain, eased out
+                            # too, came out streaked on the jaw's front, and taken from next to the wider area, streaked)
 UNDER_JAW = (0.45, 0.7, 0.4, 2.0, 0.2)  # the jaw's underside (normals facing down from the first, fully past the
                             # second; next to where most of the skin within 1.5 cm faces down past their mean): the mean
                             # colour within the fourth cm, the detail finer than the third cm kept to +- the fifth
@@ -165,10 +169,12 @@ BACK_FEATHER_Z = (-8.0, 8.0)  # these heights from the neck seam (cm)
 SIDE_FEATHER = 1.5          # cm: under the jaw, the side close-up's share of the two close-ups' weight eased in from
                             # its edge over about this (its outline of the throat, seen edge-on: its weight, ~8x the front
                             # one's there, ended within 4 mm, a curved line from below the ear along the jaw's underside),
-SIDE_FEATHER_Z = (-1.0, 2.0)  # from this far above the neck seam to the second cm below the lip line (eased out over 2 cm)
+SIDE_FEATHER_Z = (-1.0, 0.5)  # from this far above the neck seam to this far below the lip line, eased out smoothly over
+                              # 2 cm (at 2 cm the shield's top corners, 3.3 cm below the lip line, kept a third of the edge;
+                              # eased out linearly, a faint line along where it was full)
 SIDE_MATCH_Z = (1.0, 2.0)   # cm: and the front close-up's colour matched to the side one's where they meet there (lighter
-                            # under the jaw: a shield), from this far above the neck seam to the second cm below the lip
-                            # line (eased in over 2 cm)
+                            # under the jaw: a shield), from this far above the neck seam to this far below the lip line
+                            # (eased in over 2 cm; up to 0.5 cm, a line along the cheek above the jaw)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
 NAPE_MARGIN = 1.5         # cm: the back photo's neck skin fades out from this below the nape's hairline to this above it
                           # (ending lower, the back of the neck below the hairline, which no other photo sees, was left to
@@ -3510,6 +3516,7 @@ def build(sex):
     if "head_side" in idx and "head_front" in idx:   # the side close-up's edge under the jaw eased in (SIDE_FEATHER)
         z0, z1 = z_neck + SIDE_MATCH_Z[0], face["lip_line"] - SIDE_MATCH_Z[1]
         reg_m = np.concatenate([np.clip(np.minimum(pts[n][:, 2] - z0, z1 - pts[n][:, 2]) / 2, 0, 1) for n in SETS])
+        reg_m = reg_m * reg_m * (3 - 2 * reg_m)                      # (eased smoothly)
         corr = edge_match(pts, smp, idx["head_front"], [idx["head_side"]], gains, [v.name for v in views],
                           (m["P"].min(0), m["P"].max(0)), reg_m, f"{sex} head_front to head_side")
         for n in SETS:
@@ -3534,6 +3541,7 @@ def build(sex):
             e_f = np.clip(2 * vb_((wf_ > 1e-6).astype(np.float64)) - 1, 0, 1) * (wf_ > 1e-6)
             eased = 1 - (1 - vb_(sh) * e_s) * e_f
             reg_s = np.clip(np.minimum(Ps[:, 2] - z0, z1 - Ps[:, 2]) / 2, 0, 1)
+            reg_s = reg_s * reg_s * (3 - 2 * reg_s)                  # (eased smoothly: linearly, a line where full)
             sh2 = sh + (eased - sh) * reg_s
             cut = np.cumsum([sub[n].sum() for n in SETS])[:-1]
             for n, a2, t2 in zip(SETS, np.split(sh2, cut), np.split(tot, cut)):
@@ -3680,7 +3688,8 @@ def build(sex):
         shelf = (vb(under, 1.5) > 0.6).astype(np.float64)              # the underside (not the lips' or the nose's)
         # only the skin facing down (the chin's front, the jaw line, the throat and its Adam's apple keep their shape)
         mask_g = np.clip(4 * vb(shelf, 1.0), 0, 1) * np.clip((-Nz - a_) / (b_ - a_), 0, 1)
-        mask = mask_g * ok
+        mask = np.clip(2 * vb(mask_g, UNDER_JAW_SOFT) / np.maximum(vb(np.ones(len(Ps)), UNDER_JAW_SOFT), 1e-6),
+                       0, 1) * ok                                      # (UNDER_JAW_SOFT: outwards only)
         nf, nw = np.maximum(vb(ok, r_f), 1e-6), np.maximum(vb(ok, r_w), 1e-6)
         new, det = np.empty_like(cols), np.empty_like(cols)
         for c in range(3):
@@ -3690,7 +3699,7 @@ def build(sex):
         if "Head" in SETS:                                             # the chin's grain instead (CHIN_GRAIN)
             off = sum(sub[n].sum() for n in SETS[:SETS.index("Head")])
             hsl = slice(off, off + sub["Head"].sum())
-            uh = np.zeros(texels["Head"][0].sum()); uh[sub["Head"]] = mask[hsl]
+            uh = np.zeros(texels["Head"][0].sum()); uh[sub["Head"]] = (mask_g * ok)[hsl]  # (not eased out)
             g = chin_grain(sex, texels["Head"][0], seen_col["Head"], points["Head"][0], normals["Head"],
                            seen_frac["Head"][2] > 0.5, face["lip_line"], z_neck,
                            texel_density(m, SETS.index("Head"), RES), uh)

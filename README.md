@@ -299,7 +299,10 @@ the jaw the side close-up sees the throat edge-on: its weight (about 8x the fron
 mm at its outline, a curved line from below the ear along the jaw's underside with the lighter front close-up inside
 it. There the front close-up's colour is matched to the side one's the same way (`SIDE_MATCH_Z`), and the side
 close-up's share of the two is smoothed over the skin and eased to nothing at its edge (and to all of it at the front
-close-up's), over about `SIDE_FEATHER` (`SIDE_FEATHER_Z`). Round
+close-up's), over about `SIDE_FEATHER` (`SIDE_FEATHER_Z`). That easing reaches up to half a cm below the lip line, so
+it is at full strength at the top corners of the lighter patch under the chin, about 3 cm below it; the colour match
+stops lower (taken as high, it left a line across the cheek above the jaw). Both fade out smoothly at their ends (a
+linear fade left a faint line where it became full). Round
 the neck the back photo eases in over `BACK_FEATHER` from its edge (it ended within a few mm, a thin dark line down
 from the hair's corners and across the top of the trapezius), and along its border and the photos' edge to the fill
 there (`BORDER_LIFT`, `BORDER_LIFT_Z`, eased out at both ends), and where the photos see the skin only edge-on
@@ -307,7 +310,8 @@ there (`BORDER_LIFT`, `BORDER_LIFT_Z`, eased out at both ends), and where the ph
 finer skin detail kept). The jaw's underside the photos see edge-on too, their jaw outline and its shadow stretched over
 it (a darker orange-brown band sharp-edged against a lighter crescent from jaw to jaw, on the male the stubble in
 streaks): there the colour is smoothed over a few cm (`UNDER_JAW`; only the skin facing down, so the chin's front, its
-dimple and the jaw line keep their shape), and its fine detail, stretched into streaks, is replaced by the chin's front's:
+dimple and the jaw line keep their shape; the smoothing eases out over `UNDER_JAW_SOFT` beyond it, as by the normals
+alone it ended within a mm or two at the jaw's edge, a line along it), and its fine detail, stretched into streaks, is replaced by the chin's front's:
 a small patch below the lips, seen squarely, tiled over it with cross-faded overlaps (`CHIN_GRAIN`; on the final
 texture, so also where only the fill reaches; the male's stubble contrast raised, the female's skin kept smoother).
 Just below it, on the throat, the chin's shadow in the photos (a dark, saturated crescent above the Adam's apple) is
