@@ -316,7 +316,16 @@ a small patch below the lips, seen squarely, tiled over it with cross-faded over
 texture, so also where only the fill reaches; the male's stubble contrast raised, the female's skin kept smoother).
 Just below it, on the throat, the chin's shadow in the photos (a dark, saturated crescent above the Adam's apple) is
 replaced by the colour of the skin around it, where it is darker than that, the chin's grain carried over it
-(`UNDER_JAW_CREASE`; never darkened, so the Adam's apple keeps its shading). The side photo's top, round the neck, is lit brighter than the rest: it fades out
+(`UNDER_JAW_CREASE`; never darkened, so the Adam's apple keeps its shading). Beside and below the mouth's corners
+the head close-ups are shaded, about a quarter darker than the cheek and the chin (a darker patch next to each
+corner): in an ellipse there, from the lip's height to the jaw and about 4 cm out from the corner (smaller, its edge
+was left as a patch ~3 cm out), the colour is lifted to the brightness of the skin in a ring around it, its finer
+detail kept (`MOUTH_SIDE_LIFT`; never darkened; not on the lips nor in the corner's own shadow; the ring leaves out
+the lips and the jaw's underside, and takes a higher percentile than the median, which on the male the stubble kept
+low). There, after that, the light and dark shapes from a mm to about 1.5 cm across are evened out too, each colour
+channel on its own (`MOUTH_SIDE_FLAT`: a narrow dark stroke and a darker inverted V over a cm across below the corner
+on the female, a vertical stripe beside it on the male), the pores and the finer grain kept; the lips and the corner's
+shadow are left out of the averages. The side photo's top, round the neck, is lit brighter than the rest: it fades out
 below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across the side of the neck). The back photo's neck skin reaches the nape's hairline (`NAPE_MARGIN`: ending
 lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
 3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask

@@ -243,6 +243,21 @@ NOSTRIL_STRENGTH = 0.9
 NOSTRIL_DARK = (0.07, 0.04, 0.035)  # linear: dark brown in sRGB
 MOUTH_ZONE = (2.2, 1.0)
 MOUTH_FADE = 0.25
+# beside and below the mouth's corners the head close-ups are shaded (~25% darker than the cheek and the chin around
+# it: a darker patch next to the corner): there the colour is lifted to the skin's around it (never darkened), its
+# detail kept. An ellipse each side: centred MOUTH_SIDE_LIFT[0] cm out from the corner and [1] cm below the lip line,
+# [2] x [3] cm half-axes (full inside [8] of it; smaller, the patch's edge was left ~3 cm out from the corner and, on
+# the male, at the upper lip's height), not on the lips nor within ~0.6 cm of the corner (its own shadow); the skin
+# around: the [7]th percentile of the brightness in a ring out to [4] x the ellipse (not the lips, nor more than 3 cm
+# below the lip line: the jaw's underside; averaged locally, the shaded skin under the lower lip and towards the jaw
+# kept a grey band; the median, the male stubble kept it), the patch's own within [5] cm, lifted by up to [6]x
+MOUTH_SIDE_LIFT = (1.8, 1.0, 2.6, 2.2, 1.4, 0.45, 1.4, 60, 0.6)
+# ... and there, after that, the light and dark shapes between the first and the second cm across evened out by the
+# third, each colour channel on its own, within [3] .. [4]x (lifted only, a narrow dark stroke down from the corner on
+# the female and a vertical stripe beside it on the male stayed; their lighter edges with them; evened out from 0.2 to
+# 1 cm only, the female's darker inverted V over a cm across below the corner still showed); the pores and the grain
+# finer than the first cm kept; the lips and the corner's shadow not counted in the averages
+MOUTH_SIDE_FLAT = (0.1, 1.5, 1.0, 0.5, 2.0)
 
 
 def srgb_to_lin(c):
@@ -3273,6 +3288,41 @@ def mouth_zone(face, P):
     return (1 - smooth(1 - MOUTH_FADE, 1.0, r)) * (P[:, 1] < 0)
 
 
+def mouth_side_lift(face, P, cols, ok):
+    """per point (cm): the factor (RGB) lifting the shaded skin beside the mouth's corners (MOUTH_SIDE_LIFT)"""
+    am, zl = face["mouth_corner"][0], face["lip_line"]
+    cx, cz, rx, rz, ring, r_fine, mx, pct, full = MOUTH_SIDE_LIFT
+    out = np.ones((len(P), 3))
+    near = (np.abs(P[:, 0]) < am + 8) & (np.abs(P[:, 2] - zl) < 7) & (P[:, 1] < 4)
+    if near.sum() < 100:
+        return out
+    Pn, cn, okn = P[near], cols[near], ok[near].astype(np.float64)
+    lips = (np.abs(Pn[:, 0]) < am + 0.3) & (np.abs(Pn[:, 2] - zl) < 1.2)
+    lipcut = (1 - smooth(1.0, 1.6, np.abs(Pn[:, 2] - zl))) * (1 - smooth(am + 0.3, am + 0.9, np.abs(Pn[:, 0])))
+    lw = np.array([0.3, 0.59, 0.11])
+    lum = cn @ lw
+    zone, ref = np.zeros(len(Pn)), np.zeros(len(Pn))
+    for sd in (-1, 1):
+        r = np.hypot((Pn[:, 0] - sd * (am + cx)) / rx, (Pn[:, 2] - (zl - cz)) / rz)
+        z_ = (1 - smooth(full, 1.0, r)) * (Pn[:, 1] < 2) * (1 - lipcut)
+        rg = (r > 1.0) & (r < ring) & (Pn[:, 1] < 2) & (okn > 0) & ~lips & (Pn[:, 2] > zl - 3.0)
+        if rg.sum() > 20:
+            ref = np.where(z_ > zone, np.percentile(lum[rg], pct), ref)
+        zone = np.maximum(zone, z_)
+    box = (Pn.min(0), Pn.max(0))
+    vb = lambda v, r: voxel_blur(Pn, v, r, box, vox=min(r / 2, 0.5))
+    fine = vb(lum * okn, r_fine) / np.maximum(vb(okn, r_fine), 1e-6)
+    lift = 1 + (np.clip(ref / np.maximum(fine, 1e-6), 1, mx) - 1) * zone * okn
+    f_r, w_r, st, lo, hi = MOUTH_SIDE_FLAT                           # (MOUTH_SIDE_FLAT)
+    lifted, wgt = cn * lift[:, None], okn * (1 - lipcut)
+    fw, ww = np.maximum(vb(wgt, f_r), 1e-6), np.maximum(vb(wgt, w_r), 1e-6)
+    for ch in range(3):
+        fine = vb(lifted[:, ch] * wgt, f_r) / fw
+        wide = vb(lifted[:, ch] * wgt, w_r) / ww
+        out[near, ch] = lift * (1 + (np.clip(wide / np.maximum(fine, 1e-6), lo, hi) - 1) * zone * st * okn)
+    return out
+
+
 def build(sex):
     m = load_mesh(sex)
     face = HEAD.head_model(sex, json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json"))))["face"]
@@ -3725,6 +3775,11 @@ def build(sex):
                              np.split(mask, np.cumsum([sub[n].sum() for n in SETS])[:-1])):
             print(f"   {n}: under the jaw, {(n_ > 0.02).sum()} texels smoothed", flush=True)
             seen_col[n][sub[n]] = c_
+    if "Head" in SETS:                                                 # beside the mouth's corners (MOUTH_SIDE_LIFT)
+        lift = mouth_side_lift(face, points["Head"][0], seen_col["Head"], seen_frac["Head"][2] > 0.5)
+        seen_col["Head"] = seen_col["Head"] * lift
+        print(f"   beside the mouth's corners: {(lift[:, 0] > 1.02).sum()} texels lifted (up to {lift.max():.2f})",
+              flush=True)
     # the fill colour on the mesh (continuous across the UV seams): per vertex the photos' colour of the texels
     # around it, diffused over the skin's edges to the vertices no photo sees
     fill_v = vertex_fill(m, {n: texels[n][3] for n in SETS}, seen_col, seen_w)
