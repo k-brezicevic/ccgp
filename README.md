@@ -13,6 +13,14 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
+`base_shared.blend` has both sexes' photos as image empties in collection `CCGP_Refs` (`CCGP_Refs_Head`: the
+`head_front` / `head_side` close-ups; `CCGP_Refs_Body`: the `front_skin` / `side_skin` full-body photos, warped onto the
+silhouette as for the textures, in `work/refs/`). They are aligned like the texture projection and cross-fade with
+`Body_Sex` (male at 0, female at 1); the `opacity` property on the `CCGP_Refs` empty (the panel's Compare > Photos
+slider) scales both. They show only in the axis-aligned orthographic views (numpad 1 front; numpad 3 / Ctrl+numpad 3
+side, the side whose close-up was taken) with the overlays on, in front of the mesh, and match at the
+default body parameters (`Body_Height` etc. 0). The images are linked from the local `References/` and `work/refs/`
+(`scripts/build_refs.py` rebuilds them).
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
@@ -635,6 +643,7 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_hull.py` | visual-hull target mesh (front+side silhouettes, head from close-ups, profile fit) |
 | `build_lowpoly.py`, `face_build.py`, `hand_build.py` | retopology, face loops, ears, hands, mirror, export |
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key); her nostrils take the male's ring layout (affine fit to the skin around them: the fit crumpled them on her smaller nose) |
+| `build_refs.py` | the reference photo empties in `base_shared.blend`, cross-faded by `Body_Sex` (needs `References/`) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |
@@ -704,7 +713,9 @@ bash scripts/build_extension.sh        # -> dist/ccgp_character-<version>.zip
 The panel starts with a "Hair" section (the long hair's length, density, clumps, frizz, waves and colour) and a
 "Skin" section (Melanin, Haemoglobin, Roughness: the skin material's object properties). Whenever a .blend file is
 opened, every 3D view shows its sidebar on the "CCGP" tab with the CCGP mesh active, so the parameters are always in
-view.
+view. "Compare" has two opacity sliders for checking the model against the photos: Model (the materials' alpha; keep
+it at 1 for export) and, in `base_shared.blend`, Photos (the reference photo empties: above); the checkbox before
+each hides it in the viewport.
 
 **CCGP Screenshot** (Ctrl+Shift+F12, or the camera button in the panel header) saves the Blender window as
 `CCGP_<date>_<time>.png` in `work/CCGPScreenshots/` (local, not pushed). If the open .blend is not inside this repo,

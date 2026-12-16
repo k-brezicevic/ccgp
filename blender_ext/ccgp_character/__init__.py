@@ -9,6 +9,9 @@ Shape keys that the file does not list are still shown, grouped by their name pr
 The skin material's controls (object custom properties Melanin, Haemoglobin, Roughness) are shown under "Skin", the
 hair groom's (HairStyle, a menu; HairLength, HairDensity, HairClump, HairFrizz, HairWave; HairColor, a menu;
 HairMelanin, HairRedness, greyed out unless HairColor is Custom; HairLockColor, HairLocks, HairTips) under "Hair".
+"Compare" has two opacity sliders: "Model" (the scene's materials, through their Principled BSDF's Alpha; 1 opaque)
+and, in a file with reference photos (scripts/build_refs.py), "Photos" (the CCGP_Refs empty's opacity property); the
+checkbox before each hides it in the viewport (Model: the shown meshes and hair curves; Photos: collection CCGP_Refs).
 
 Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
 tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
@@ -33,6 +36,8 @@ HAIR_PROPS = (("HairStyle", "Style"), ("HairLength", "Length (cm)"), ("HairDensi
               ("HairTips", "Lighter Tips"))
 CUSTOM_COLOR = ("HairMelanin", "HairRedness")   # used only with HairColor 0 (Custom): greyed out otherwise
 CATEGORY = "CCGP"
+REFS = "CCGP_Refs"                    # the reference photos' controller empty (scripts/build_refs.py)
+OPACITY_NODE = "CCGP_ModelOpacity"    # multiplies a linked Alpha (brow / lash / hair cards)
 _cache = {"path": None, "mtime": None, "data": {"groups": []}}
 
 
@@ -127,10 +132,10 @@ class CCGP_OT_reset_params(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return shape_keys(context.active_object) is not None
+        return shape_keys(ccgp_object(context)) is not None
 
     def execute(self, context):
-        sk = shape_keys(context.active_object)
+        sk = shape_keys(ccgp_object(context))
         listed = all_params()
         groups = {g.get("id"): g for g in load_params().get("groups", [])}
         n = 0
@@ -158,10 +163,10 @@ class CCGP_OT_sync_ranges(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return shape_keys(context.active_object) is not None
+        return shape_keys(ccgp_object(context)) is not None
 
     def execute(self, context):
-        sk = shape_keys(context.active_object)
+        sk = shape_keys(ccgp_object(context))
         n = 0
         for key, p in all_params().items():
             kb = sk.key_blocks.get(key)
@@ -176,6 +181,103 @@ class CCGP_OT_sync_ranges(bpy.types.Operator):
             n += 1
         self.report({"INFO"}, f"Ranges set on {n} parameter(s)")
         return {"FINISHED"}
+
+
+def set_model_opacity(scene, _context=None):
+    """every material on the scene's meshes and hair curves: Principled BSDF Alpha = the model opacity (a linked
+    Alpha through a multiply node)"""
+    v = scene.ccgp_model_opacity
+    mats = {s.material for o in scene.objects if o.type in ("MESH", "CURVES") and not o.name.startswith("Ref_")
+            for s in o.material_slots if s.material is not None and s.material.node_tree is not None}
+    for m in mats:
+        nt = m.node_tree
+        for n in [n for n in nt.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"]:
+            a = n.inputs["Alpha"]
+            if not a.is_linked:
+                a.default_value = v
+                continue
+            src = a.links[0].from_node
+            if src.name.startswith(OPACITY_NODE):
+                src.inputs[1].default_value = v
+            elif v < 1.0:
+                mul = nt.nodes.new("ShaderNodeMath")
+                mul.name = mul.label = OPACITY_NODE
+                mul.operation = "MULTIPLY"
+                mul.location = (n.location.x - 200, n.location.y - 500)
+                nt.links.new(a.links[0].from_socket, mul.inputs[0])
+                mul.inputs[1].default_value = v
+                nt.links.new(mul.outputs[0], a)
+        if v < 1.0 and m.surface_render_method != "DITHERED":
+            m.surface_render_method = "DITHERED"
+
+
+HIDDEN_KEY = "ccgp_model_hidden"      # scene property: the objects the Model checkbox hid
+
+
+def model_objects(scene):
+    return [o for o in scene.objects if o.type in ("MESH", "CURVES") and not o.name.startswith("Ref_")]
+
+
+def get_model_shown(scene):
+    return not scene.get(HIDDEN_KEY)
+
+
+def set_model_shown(scene, shown):
+    vl = bpy.context.view_layer
+    if shown:
+        for name in scene.get(HIDDEN_KEY) or []:
+            o = scene.objects.get(name)
+            if o is not None and o.name in vl.objects:
+                o.hide_set(False)
+        scene[HIDDEN_KEY] = []
+    elif not scene.get(HIDDEN_KEY):
+        hid = [o for o in model_objects(scene) if o.name in vl.objects and o.visible_get()]
+        for o in hid:
+            o.hide_set(True)
+        scene[HIDDEN_KEY] = [o.name for o in hid]
+
+
+def refs_layer(layer):
+    if layer.name == REFS:
+        return layer
+    for c in layer.children:
+        r = refs_layer(c)
+        if r is not None:
+            return r
+    return None
+
+
+def get_photos_shown(_scene):
+    lc = refs_layer(bpy.context.view_layer.layer_collection)
+    return lc is not None and not lc.hide_viewport
+
+
+def set_photos_shown(_scene, shown):
+    lc = refs_layer(bpy.context.view_layer.layer_collection)
+    if lc is not None:
+        lc.hide_viewport = not shown
+
+
+def draw_compare(layout, context):
+    """the model's and the reference photos' opacity, each with a show / hide checkbox"""
+    header, body = layout.panel("ccgp_compare", default_closed=False)
+    header.label(text="Compare")
+    if body is None:
+        return
+    sc = context.scene
+    col = body.column(align=True)
+    row = col.row(align=True)
+    row.prop(sc, "ccgp_model_shown", text="")
+    sub = row.row(align=True)
+    sub.active = sc.ccgp_model_shown
+    sub.prop(sc, "ccgp_model_opacity", text="Model", slider=True)
+    refs = bpy.data.objects.get(REFS)
+    if refs is not None and "opacity" in refs.keys():
+        row = col.row(align=True)
+        row.prop(sc, "ccgp_photos_shown", text="")
+        sub = row.row(align=True)
+        sub.active = sc.ccgp_photos_shown
+        sub.prop(refs, '["opacity"]', text="Photos", slider=True)
 
 
 def draw_param(layout, kb, p):
@@ -219,6 +321,17 @@ def draw_skin(layout, ob):
     skin = draw_props(layout, ob, [(p, p) for p in SKIN_PROPS], "Skin")
     hair = draw_props(layout, ob, HAIR_PROPS, "Hair")
     return skin or hair
+
+
+def ccgp_object(context):
+    """the active object, or the CCGP mesh if it is not one; a hidden object (the Model checkbox) is not the
+    context's active object"""
+    ob = context.active_object
+    if not is_ccgp(ob):
+        ob = context.view_layer.objects.active
+        if not is_ccgp(ob):
+            ob = next((o for o in context.scene.objects if is_ccgp(o)), ob)
+    return ob
 
 
 def is_ccgp(ob):
@@ -271,7 +384,7 @@ class CCGP_PT_character(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        ob = context.active_object
+        ob = ccgp_object(context)
         sk = shape_keys(ob)
         if sk is None:
             if not draw_skin(layout, ob):
@@ -282,6 +395,7 @@ class CCGP_PT_character(bpy.types.Panel):
             layout.label(text="Parameter file error:", icon="ERROR")
             layout.label(text=data["error"][:60])
         draw_skin(layout, ob)                 # first: hair and skin, always in view
+        draw_compare(layout, context)
         shown = {sk.reference_key.name}
         for g in data.get("groups", []):
             header, body = layout.panel(f"ccgp_group_{g.get('id')}", default_closed=False)
@@ -327,6 +441,15 @@ _keymaps = []
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Scene.ccgp_model_opacity = bpy.props.FloatProperty(
+        name="Model Opacity", description="Opacity of the model's materials (viewport comparison with the photos; "
+        "keep 1 for export)", default=1.0, min=0.0, max=1.0, update=set_model_opacity)
+    bpy.types.Scene.ccgp_model_shown = bpy.props.BoolProperty(
+        name="Show Model", description="Show the model's meshes and hair in the viewport",
+        get=get_model_shown, set=set_model_shown)
+    bpy.types.Scene.ccgp_photos_shown = bpy.props.BoolProperty(
+        name="Show Photos", description="Show the reference photos (collection CCGP_Refs) in the viewport",
+        get=get_photos_shown, set=set_photos_shown)
     if on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_load)
     kc = bpy.context.window_manager.keyconfigs.addon
@@ -343,5 +466,6 @@ def unregister():
     _keymaps.clear()
     if on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load)
+    del bpy.types.Scene.ccgp_model_opacity, bpy.types.Scene.ccgp_model_shown, bpy.types.Scene.ccgp_photos_shown
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

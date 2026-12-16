@@ -81,6 +81,8 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   timeout 2400 "$B" -b --factory-startup -P scripts/build_hair_groom.py 2>&1 | grep -E "guides|groom of|Error|Traceback"
   echo "== hair grooms for UE5 (Alembic, output/grooms)"
   timeout 1200 "$B" -b --factory-startup -P scripts/export_grooms.py 2>&1 | grep -E "\.abc|Error|Traceback"
+  echo "== reference photos in base_shared.blend (image empties, cross-faded by the Sex slider)"
+  timeout 600 "$B" -b output/base_shared.blend --factory-startup -P scripts/build_refs.py 2>&1 | grep -E "Ref_|saved|Error|Traceback"
 fi
 for s in $SEXES; do
   echo "== $s: renders"
