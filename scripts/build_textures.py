@@ -224,6 +224,13 @@ ARM_SOFT = (0.2, 0.8)     # arm weight: the side photo's hanging-arm mask (which
 T_ARM_MARGIN = 1.5        # cm: around the raised arm in the T-pose side photo (masked out)
 T_ARM_FADE = 4.0          # cm: below that the photo fades in over this (a sharp edge left a line across the armpit)
 HIDE_BLEND = 4.0          # cm: width of the transition from the photos to the fill around the masked area
+OCC_BLEND = 3.0           # cm: on the body, the full-body photos fade in over this from the skin that faces them but
+                          # that the mesh hides from them (by the distance to it: the z-buffer's cut is sharp, and where
+                          # the hanging arm hides the flank below the armpit from the side photo, the T-pose one took
+                          # over along a hard edge, a darker crease ending in a square corner; blurred, the hidden strip
+                          # there was too narrow to fade it); above the waist only (OCC_ABOVE x the mesh's height,
+                          # eased in over the next 5 %: round the crotch it moved its tuned edges)
+OCC_ABOVE = 0.55
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
 # at the corners) edge-on, 1.5-2 mm above the mesh's lip line (kept at the front photo's height), and laid it along
 # the cheeks up to ~1.6x the mouth's half-width out. An ellipse around the lip line:
@@ -566,6 +573,7 @@ class View:
         ci = np.clip(np.round(col).astype(int), 0, w - 1)
         ri = np.clip(np.round(row).astype(int), 0, h - 1)
         vis = (P @ self.d) <= self.zbuf[ri, ci] + tol
+        self.occluded = ~vis & inside & (self.valid[ri, ci] > 0) & (N @ self.d < -0.05)    # (OCC_BLEND)
         facing = np.clip(-(N @ self.d), 0, 1)
         if self.crotch is not None:
             bx, z0, z1 = self.crotch
@@ -1716,6 +1724,22 @@ def edge_match(points, samples, k, others, gains, names, box, region, label, rad
         print(f"   edge match {label}: {sel.sum()} texels, ratio (others / it) median {np.median(lum):.2f} "
               f"(5-95%: {np.percentile(lum, 5):.2f}-{np.percentile(lum, 95):.2f})", flush=True)
     return {n: c for n, c in zip(points, np.split(corr, np.cumsum([len(points[n]) for n in points])[:-1]))}
+
+
+def occlusion_fade(P, occluded, reach, box):
+    """per point: 0 on the occluded points, rising smoothly to 1 at `reach` cm from the nearest of them (OCC_BLEND)"""
+    from mathutils.kdtree import KDTree
+    out = np.ones(len(P))
+    q = np.unique(np.round(P[occluded] / 0.3).astype(np.int64), axis=0) * 0.3     # thinned to 3 mm
+    kd = KDTree(len(q))
+    for i, x in enumerate(q):
+        kd.insert(x, i)
+    kd.balance()
+    cand = np.flatnonzero((voxel_blur(P, occluded.astype(np.float64), reach, box, vox=0.5) > 1e-6) & ~occluded)
+    d = np.array([kd.find(P[i])[2] for i in cand])
+    out[cand] = smooth(0.0, reach, d)
+    out[occluded] = 0.0
+    return out
 
 
 def skin_distance(points, ext, reach, box, vox=0.5):
@@ -3365,6 +3389,13 @@ def build(sex):
         forearm[name] = arm * np.clip((b_ - m["_hand_t"]) / (b_ - a_), 0, 1)
         samples = [v.sample(P, N, tol=1.0 if v.weight == 1 else 0.4, arm=arm, arm_w=m["_arm_t"], hand=m["_hand_t"], thumb=m["_thumb_t"],
                             foot=m["_foot_t"], ball=m["_ball_t"], outer=m["_outer_t"]) for v in views]
+        if name == "Body":                                         # (OCC_BLEND)
+            top = m["P"][:, 2].max()
+            upper = smooth(OCC_ABOVE * top, (OCC_ABOVE + 0.05) * top, P[:, 2])
+            for k, v in enumerate(views):
+                if v.weight == 1 and (v.occluded & (upper > 0)).any():
+                    fade = occlusion_fade(P, v.occluded & (upper > 0), OCC_BLEND, (m["P"].min(0), m["P"].max(0)))
+                    samples[k] = (samples[k][0], samples[k][1] * (1 - (1 - fade) * upper), samples[k][2])
         # where the side photo's arm hides the body (side of the torso, outer thigh), the front / back photos see it
         # only at grazing angles (shaded, darker): leave it to the fill from the surrounding side-photo skin
         hidden = np.zeros(len(P))

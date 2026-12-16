@@ -330,7 +330,10 @@ below the neck seam (`SIDE_NECK_TOP`; up to the seam it left a light band across
 lower, the back of the neck was left to the fill, a line along the neck seam and one down the Head UV seam). Where the side photo's hanging arm hides the body, the blend to the fill is smoothed in
 3D too (`HIDE_BLEND`; on the texture it left an edge along the UV seam at the back of the shoulder), and the arm mask
 and the T-pose photo's arm cut-out ease in over the shoulder and the armpit by the rig's arm weight (`ARM_SOFT`)
-instead of cutting at 0.5. The underwear's leg
+instead of cutting at 0.5. Above the waist (`OCC_ABOVE`), each full-body photo also fades in over 3 cm, by the
+distance, from skin that faces it but that the mesh hides from it (`OCC_BLEND`: where the hanging arm hides the flank
+below the armpit from the side photo, the T-pose one took over along the z-buffer's sharp cut, a darker crease ending in
+a square corner; a blurred mask faded too little next to the narrow hidden strip there). The underwear's leg
 hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
 looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo
