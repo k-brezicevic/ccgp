@@ -333,7 +333,10 @@ and the T-pose photo's arm cut-out ease in over the shoulder and the armpit by t
 instead of cutting at 0.5. Above the waist (`OCC_ABOVE`), each full-body photo also fades in over 3 cm, by the
 distance, from skin that faces it but that the mesh hides from it (`OCC_BLEND`: where the hanging arm hides the flank
 below the armpit from the side photo, the T-pose one took over along the z-buffer's sharp cut, a darker crease ending in
-a square corner; a blurred mask faded too little next to the narrow hidden strip there). The underwear's leg
+a square corner; a blurred mask faded too little next to the narrow hidden strip there). In the armpits the photos see
+the hollow only weakly: there a texel blends into the fill only below a fifth of the usual photo weight (`ARMPIT_SEEN`,
+within 10 cm of the lowest point of the arm / body boundary), so the photos' shadow runs on into the hollow instead of
+the lighter fill cutting it off along the front photo's jagged z-buffer edge. The underwear's leg
 hem sits at a different height in each full-body photo (separate shoots, each camera above the hem, so a level hem
 looks lower straight ahead of it: the male's T-pose side photo's up to 4 cm above the front's), so each photo's hem
 edge (its dark line, just above where fabric gives way to skin) is found per 15° around the thigh and the photo

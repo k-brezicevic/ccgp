@@ -231,6 +231,11 @@ OCC_BLEND = 3.0           # cm: on the body, the full-body photos fade in over t
                           # there was too narrow to fade it); above the waist only (OCC_ABOVE x the mesh's height,
                           # eased in over the next 5 %: round the crotch it moved its tuned edges)
 OCC_ABOVE = 0.55
+# in the armpits (within ARMPIT_SEEN[1] cm of the lowest point of the arm / body boundary in the rig's weights, easing
+# out over the outer 40 %) the photo weight below which a texel blends into the fill is ARMPIT_SEEN[0] x SEEN_W: the
+# photos see the hollow only weakly, and the fill (the lighter skin around) cut the shadow in it off along a jagged
+# line (the front photo's z-buffer edge); the photos' shadow now runs on into the hollow
+ARMPIT_SEEN = (0.2, 10.0)
 # around the mouth only the front photos count: the side photos see the line where the lips meet (and the shadow
 # at the corners) edge-on, 1.5-2 mm above the mesh's lip line (kept at the front photo's height), and laid it along
 # the cheeks up to ~1.6x the mouth's half-width out. An ellipse around the lip line:
@@ -3672,7 +3677,19 @@ def build(sex):
         seen = wsum > 1e-4
         tmp = np.zeros((sel.sum(), 3))
         tmp[seen] = acc[seen] / wsum[seen, None]
-        w_t = np.clip(wsum / SEEN_W, 0, 1) * seen             # weakly seen texels blend into the fill
+        thr = SEEN_W
+        if name == "Body":                                    # (ARMPIT_SEEN)
+            a_, r_ = ARMPIT_SEEN
+            bv = (m["arm"] > 0.3) & (m["arm"] < 0.7)
+            Pt, near = points[name][0], np.zeros(sel.sum())
+            for sd in (-1, 1):
+                q = m["P"][bv & (m["P"][:, 0] * sd > 0)]
+                if len(q):
+                    ap = q[np.argmin(q[:, 2])]
+                    print(f"   {name}: armpit at {np.round(ap, 1)} cm", flush=True)
+                    near = np.maximum(near, 1 - smooth(r_ * 0.6, r_, np.linalg.norm(Pt - ap, axis=1)))
+            thr = SEEN_W * (1 - (1 - a_) * near)
+        w_t = np.clip(wsum / thr, 0, 1) * seen                # weakly seen texels blend into the fill
         if name == "Head" and shade is not None:              # the nostrils at the photos' size (the cavities
             skin = np.median(tmp[ring & seen], 0)             # are tiny: kept out of the soft edge)
             dark = skin * np.array(NOSTRIL_DARK)
