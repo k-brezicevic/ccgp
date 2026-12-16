@@ -5,7 +5,8 @@
 
 For each region (REGIONS: crops of the front close-up, from face_landmarks.json) a 2 x 2 sheet <out_dir>/<sex>_<region>.png:
   photo                         | photo with the openings' outline: the visible eyeball and mouth interior
-                                  (red: after, blue: before)
+                                  (red: after, blue: before; green dots: the traced lower lid edge,
+                                  front.lower_lid, which build_eyes.py fits the lower lid to)
   before (or after blended 50 % | after
   with the photo, if no before) |
 The model is rendered front orthographic on the photo's pixel grid (the textures' photo <-> world mapping, as
@@ -198,6 +199,11 @@ def main():
         if B:
             ol[edge(B[n][1])] = (0.2, 0.4, 1.0)
         ol[edge(mask)] = (1.0, 0.1, 0.1)
+        z = zoom[n]
+        for x, y in (p for eye in lm_px["front"].get("lower_lid", []) for p in eye):
+            r, c = int((y - box[1]) * z + z / 2), int((x - box[0]) * z + z / 2)
+            if 2 <= r < ol.shape[0] - 2 and 2 <= c < ol.shape[1] - 2:
+                ol[r - 2:r + 3, c - 2:c + 3] = (0.1, 0.9, 0.2)
         low = B[n][0] if B else 0.5 * tex + 0.5 * ph
         gap = np.ones((ph.shape[0], 4, 3), np.float32)
         top = np.concatenate([ph, gap, ol], 1)

@@ -55,7 +55,8 @@ EYE_R = 0.0120          # m, eyeball radius (adult ~12 mm)
 CORNEA = (C.EYE_IRIS_DEG, 0.0010)  # corneal bulge: angular radius (deg, = the iris edge in the texture), apex height (m)
 GAP = 0.0003            # lid margin outside the ball
 RIM_IN = 0.0004         # the rim's inner edge: this far inside the ball surface (tucked in, no gap)
-RIM_BACK = (0.002, 0.005)   # m below the ball centre: the lower lid's rim turns from towards the centre to straight back
+RIM_LOW = 0.3           # the lower lid's rim goes straight back where -sin(u) (u: the lid ellipse parameter) is past this,
+                        # blending towards the corners into the upper lid's (towards the centre)
 SEG, RINGS = 24, 16     # eyeball resolution
 RING_POW = 1.35         # ring spacing: denser at the front (iris, cornea)
 UV_POW = C.EYE_UV_POW   # UV radius = 0.5 (theta / pi)^UV_POW: more texels for the iris
@@ -67,11 +68,21 @@ LOW_ATTR = "lid_low_d"                  # point attribute: the lower lid offset 
 SUB_ATTR = "lid_sub"                    # point attribute: vertices of the lower lid subdivision (1 margin, 2 other)
 SUB_SMOOTH = 1.0                        # bmesh's smoothing of the new vertices (round, not on the old faces)
 MID_FALLOFF = (1.0, 0.7)                # the subdivision's row between the margin and the next ring: lid fit, lower lid
+# the traced lower edge (front.lower_lid) is smoothed: least squares on (1 - t^2) * a polynomial of this degree in t
+# (-1..1 corner to corner along the ellipse's major axis; the corners stay), the photo's pixel noise (~0.8 px rms) out
+LOWER_FIT_DEG = 3
 # the lower margin lowered further in the middle of the lid (a deeper curve, more of the ball showing): m at the
 # centre, (1 - u^2) along the lid (u: -1..1 corner to corner); only the subdivision's row next to the margin follows
 # (LOWER_CUT_MID of it), the rings beyond (the lid's front with the lashes' skin) stay: a larger opening
 LOWER_CUT = {"male": 0.0008, "female": 0.0}
 LOWER_CUT_MID = 0.5
+# the lower margin raised towards the corners (m, above the smoothed trace), (inner, outer): full over END_RAISE_FULL
+# of the way from the middle to the corner, rising over END_RAISE_RAMP before it (inner: short, a shoulder beside the
+# caruncle as in the photo, where the edge runs flat into the inner end of the white and then bends down), fading into
+# the corner itself over the last 0.1
+LOWER_END_RAISE = {"male": (0.0006, 0.0004), "female": (0.0, 0.0)}
+END_RAISE_FULL = (0.6, 0.75)
+END_RAISE_RAMP = (0.15, 0.35)
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 
@@ -242,7 +253,29 @@ def carry(D, layers, nb, falloff, mid=frozenset(), mid_f=1.0):
     return D
 
 
-def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0):
+def lower_curve(E, low):
+    """the traced lower edge smoothed (LOWER_FIT_DEG): t (-1..1 along the major axis) -> z across it (cm)"""
+    lx0, lz0 = ellipse_frame(E, *np.array(low).T)
+    basis = lambda t: np.stack([(1 - t * t) * t ** j for j in range(LOWER_FIT_DEG + 1)], -1)
+    t = np.clip(lx0 / E[2], -1, 1)
+    co = np.linalg.lstsq(basis(t), lz0, rcond=None)[0]
+    return lambda t: basis(np.asarray(t)) @ co
+
+
+def smooth01(x):
+    x = np.clip(x, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+def end_raise(t, h):
+    """LOWER_END_RAISE profile (t: -1 inner corner .. 1 outer corner; h: (inner, outer) m), cm across the major axis"""
+    out = 0.0
+    for hh, full, ramp, tt in zip(h, END_RAISE_FULL, END_RAISE_RAMP, (-t, t)):
+        out = out + hh * 100 * smooth01((tt - full + ramp) / ramp) * smooth01((1 - tt) / 0.1)
+    return out
+
+
+def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0)):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
@@ -254,10 +287,9 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0):
         M[:, 1] = lid_depth(M, e["centre"], corner)
         D[e["loop"]] = M - P[e["loop"]]
         if low is not None:                   # across the major axis onto the traced lower edge
-            lx0, lz0 = ellipse_frame(E, *np.array(low).T)
-            x0 = E[2] * np.cos(ue)
             lo = np.sin(ue) < 0
-            dz0 = np.where(lo, np.interp(x0, lx0, lz0) - E[4] * np.sin(ue), 0.0) / 100
+            t = np.cos(ue)
+            dz0 = np.where(lo, lower_curve(E, low)(t) + end_raise(t, lift) - E[4] * np.sin(ue), 0.0) / 100
             Q = M.copy()
             Q[:, 0] -= side * dz0 * math.sin(E[5])
             Q[:, 2] += dz0 * math.cos(E[5])
@@ -371,23 +403,27 @@ def ball_geometry():
     return pts, faces, uvs
 
 
-def rim_points(M, c):
+def rim_points(M, c, ul):
     """inner rim: each margin vertex pulled toward the ball centre to RIM_IN inside the ball surface; on the lower
-    lid (RIM_BACK: blending in from that far below the centre) straight back instead, so that seen from the front
-    the rim lies behind the margin and does not cover the ball above it (towards the centre it hid up to ~1 mm)"""
+    lid (ul: the margin's lid ellipse parameter; RIM_LOW) straight back instead, so that seen from the front the rim
+    lies behind the margin and does not cover the ball above it (towards the centre it hid up to ~1 mm); beyond
+    the ball's outline (by the corners) back onto the outline, so the visible edge runs on along the margin to it"""
     d = M - c
     dist = np.linalg.norm(d, axis=1, keepdims=True)
     u = d / dist
     th = np.arccos(np.clip(-u[:, 1], -1, 1))
     Q = c + u * (ball_radius(th) - RIM_IN)[:, None]
     rho = np.hypot(d[:, 0], d[:, 2])
-    r = np.full(len(M), EYE_R - RIM_IN)
+    rs = EYE_R - RIM_IN
+    k = np.minimum(1, rs / np.maximum(rho, 1e-9))       # beyond the outline: onto it
+    rho = rho * k
+    r = np.full(len(M), rs)
     for _ in range(3):                         # straight back onto the ball (its radius there: the cornea bulge)
         y = -np.sqrt(np.maximum(r * r - rho * rho, 0))
         r = ball_radius(np.arccos(np.clip(-y / np.maximum(r, 1e-9), -1, 1))) - RIM_IN
-    B = np.stack([M[:, 0], c[1] + y, M[:, 2]], 1)
-    w = np.clip((c[2] - M[:, 2] - RIM_BACK[0]) / (RIM_BACK[1] - RIM_BACK[0]), 0, 1)
-    w = (w * w * (3 - 2 * w))[:, None] * (rho < EYE_R - RIM_IN)[:, None]
+    B = np.stack([c[0] + d[:, 0] * k, c[1] + y, c[2] + d[:, 2] * k], 1)
+    w = np.clip(-np.sin(ul) / RIM_LOW, 0, 1)
+    w = (w * w * (3 - 2 * w))[:, None]
     return Q + w * (B - Q)
 
 
@@ -447,13 +483,23 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     corner = (eyes[0]["centre"][1] * 100 - f["eye_outer_y"]) / 100
     if sex == "male":                         # margin vertex positions along the lid ellipse: the male template's
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
-    D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex])
+    D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex],
+                    LOWER_END_RAISE[sex])
+    if f.get("lower_lid") is not None:
+        E_ = lid_ellipse(sex)
+        lx0, lz0 = ellipse_frame(E_, *np.array(f["lower_lid"]).T)
+        res = lower_curve(E_, f["lower_lid"])(np.clip(lx0 / E_[2], -1, 1)) - lz0
+        print("%s lower lids: traced edge smoothed, %.3f mm rms (max %.3f) off the trace" % (
+            sex, np.sqrt(np.mean(res ** 2)) * 10, np.abs(res).max() * 10), flush=True)
+    if max(LOWER_END_RAISE[sex]) > 0:
+        print("%s lower lids: raised by up to %.2f mm by the inner corner, %.2f mm by the outer" % (
+            sex, LOWER_END_RAISE[sex][0] * 1000, LOWER_END_RAISE[sex][1] * 1000), flush=True)
     if LOWER_CUT[sex] > 0:
         print("%s lower lids: margin lowered by up to %.2f mm in the middle" % (sex, LOWER_CUT[sex] * 1000), flush=True)
     D = D + DL
     P = P + D
-    for e in eyes:
-        e["rim"] = rim_points(P[e["loop"]], e["centre"])
+    for e, ue in zip(eyes, U):
+        e["rim"] = rim_points(P[e["loop"]], e["centre"], ue)
     D = D - last                              # the change to the file's positions
     geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks)
     for e, side in zip(eyes, "rl"):

@@ -45,13 +45,17 @@ The lids are fitted to it (the photo hull filled the sockets): the lid margin fo
 photo and lies on the ball, 0.3 mm off it, reaching the canthus depth of the side photo at the corners; the next
 rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge of the eye opening traced in the
 front photo (`front.lower_lid` in `scripts/face_landmarks.json`: where the sclera and iris meet the lid's wet margin,
-not the lash line), so the lower lid covers the bottom of the iris and rises towards the corners as in the photo;
-the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11), so it
-follows the traced edge's bends, such as the shoulder beside the inner corner. The lower lid's inner rim runs
-straight back from the margin onto the ball (not in towards the ball's centre), so in front view the visible eyeball
-reaches right down to the traced edge. On the male the lower margin goes a further 0.8 mm down in the
-middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the row next
-to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger.
+not the lash line), smoothed (a low-order curve through the trace, `LOWER_FIT_DEG`: the photo's pixel noise out, the
+corners kept), so the lower lid covers the bottom of the iris and rises towards the corners as in the photo;
+the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11).
+The lower lid's inner rim runs straight back from the margin onto the ball (not in towards the ball's centre), and
+by the corners, beyond the ball's outline, back onto the outline, so in front view the visible eyeball reaches right
+down to the lower margin all the way to its ends, without a step. On the male the lower margin goes a further 0.8 mm
+down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the
+row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
+the corners it is raised (`LOWER_END_RAISE`): up to 0.6 mm by the inner corner, rising over a short stretch, so the
+edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder in the photo),
+and up to 0.4 mm by the outer corner.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
@@ -660,7 +664,7 @@ rig, nose and lips steps can't run on a finished mesh, so `--changed` restarts t
 steps rebuild their own part on a rerun. Which slow step (wrinkles, textures, long hair, groom export) depends on which
 step is the hand-checked `AFFECTS` table in `stages.py`. A step that fails stops the run; logs are kept in
 `work/checkpoints/logs/`. The preview sheets show the photo, the photo with the outline of the model's visible
-eyeball and mouth opening (red after, blue before), and the model before and after; the regions are
+eyeball and mouth opening (red after, blue before; green dots: the traced lower lid edge), and the model before and after; the regions are
 `eyes, eye_r, eye_l, nose, mouth, face` (`--regions`), `--sex male` for one sex.
 
 | script | what it does |
