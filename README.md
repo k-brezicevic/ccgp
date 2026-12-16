@@ -47,7 +47,11 @@ rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge
 front photo (`front.lower_lid` in `scripts/face_landmarks.json`: where the sclera and iris meet the lid's wet margin,
 not the lash line), so the lower lid covers the bottom of the iris and rises towards the corners as in the photo;
 the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11), so it
-follows the traced edge's bends, such as the shoulder beside the inner corner.
+follows the traced edge's bends, such as the shoulder beside the inner corner. The lower lid's inner rim runs
+straight back from the margin onto the ball (not in towards the ball's centre), so in front view the visible eyeball
+reaches right down to the traced edge. On the male the lower margin goes a further 0.8 mm down in the
+middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the row next
+to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
@@ -638,6 +642,27 @@ B="/c/Program Files/Blender Foundation/Blender 5.1/blender.exe"
 bash scripts/run_all.sh male female                             # hull -> low-poly -> shared -> UVs -> rig -> nose -> lips -> eyes -> brows -> lashes -> hair -> ears -> mouth -> expressions -> crotch -> parameters -> skin -> long hair -> renders
 ```
 
+After a change to one step there is no need for the whole build (about 35 minutes from the eyes on, most of it
+the wrinkle maps, textures and long hair). `scripts/stages.sh` runs the steps after the UVs (`run_all.sh` calls it):
+
+```bash
+scripts/stages.sh --preview eyes      # ~3 min: the step on copies in work/preview (outputs untouched), then before / after
+                                      # sheets against the front close-up: work/preview/<sex>_<region>.png
+scripts/stages.sh --changed eyes      # ~6 min: the step and the steps it affects (the slow ones only if they depend on it)
+scripts/stages.sh --from textures     # from the checkpoint before a step, every step after it
+scripts/stages.sh --only materials    # just these steps
+scripts/stages.sh --list              # the steps, their last run times, what --changed runs, the checkpoints
+scripts/stages.sh --undo              # the outputs as before the last run
+```
+
+Before each step it saves the outputs (`.blend`, `.fbx`, joint offsets) to `work/checkpoints/before_<step>/`. The
+rig, nose and lips steps can't run on a finished mesh, so `--changed` restarts them from their checkpoint; the other
+steps rebuild their own part on a rerun. Which slow step (wrinkles, textures, long hair, groom export) depends on which
+step is the hand-checked `AFFECTS` table in `stages.py`. A step that fails stops the run; logs are kept in
+`work/checkpoints/logs/`. The preview sheets show the photo, the photo with the outline of the model's visible
+eyeball and mouth opening (red after, blue before), and the model before and after; the regions are
+`eyes, eye_r, eye_l, nose, mouth, face` (`--regions`), `--sex male` for one sex.
+
 | script | what it does |
 |---|---|
 | `extract_masks.py`, `imgutil.py` | segment each photo from the grey backdrop |
@@ -671,6 +696,8 @@ bash scripts/run_all.sh male female                             # hull -> low-po
 | `build_materials.py` | skin materials (photo colour, Melanin / Haemoglobin / Roughness, subsurface, the expression wrinkles on the head driven by the shape keys), the eye, brow, lash, hair and mouth materials on the three outputs |
 | `build_hair_groom.py` | long hair: a Hair Curves groom (guides draped on both bodies, strands by Geometry Nodes) following the body's shape keys and rig; hair parameters on the body (after the materials) |
 | `export_grooms.py` | the hair styles as Alembic grooms for UE5 -> `output/grooms` (after `build_hair_groom.py`; see Hair in UE5) |
+| `stages.py`, `stages.sh` | the steps after the UVs with checkpoints, `--changed` / `--from` / `--only` reruns and `--preview` (above) |
+| `render_preview.py` | before / after sheets of head crops against the front close-up (`stages.sh --preview`) |
 | `render_compare.py`, `render_hand.py`, `render_views.py`, `render_zoom.py` | overlay / close-up renders to `work/renders` |
 | `profile_check.py` | centre-line profile deviation vs the side photo, in mm |
 | `pose_check.py` | deformation check: extreme poses (arms, elbow, wrist, fist, squat, kick, splits, spine, head), crossing / pinched faces and joint collapse per pose, renders (`POSE_RENDER=<name>`; `POSE_DQS=1`: dual quaternion skinning for comparison): `blender -b output/<sex>_base.blend --factory-startup -P scripts/pose_check.py -- [pose,...]` |

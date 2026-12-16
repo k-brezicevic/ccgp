@@ -12,7 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "References")
 WORK = os.path.join(ROOT, "work")
 MASKS = os.path.join(WORK, "masks")
-OUTPUT = os.path.join(ROOT, "output")
+# CCGP_OUTPUT: another output folder (scripts/stages.py --preview runs head steps on copies in work/preview/out)
+OUTPUT = os.environ.get("CCGP_OUTPUT") or os.path.join(ROOT, "output")
 os.makedirs(OUTPUT, exist_ok=True)
 
 HEIGHT = {"male": 178.0, "female": 165.0}
