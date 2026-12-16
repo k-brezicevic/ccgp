@@ -7,9 +7,9 @@ photos plus head, hand and foot close-ups. Everything runs headless with Blender
 
 | file | verts / tris | notes |
 |---|---|---|
-| `output/male_base.blend` / `.fbx` | 16,150 / 31,800 | A-pose, symmetric; 15,314 quads, 1,112 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
-| `output/female_base.blend` / `.fbx` | 16,150 / 31,800 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
-| `output/base_shared.blend` / `.fbx` | 16,150 / 31,800 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
+| `output/male_base.blend` / `.fbx` | 16,252 / 31,984 | A-pose, symmetric; 15,370 quads, 1,184 tris, 8 n-gons (incl. the eyeballs: 724 verts, 1,440 tris; the brow cards: 170 verts, 256 tris; the lash cards: 400 verts, 576 tris; the hair shell: 1,131 verts, 2,130 tris; the mouth interior: 1,279 verts, 2,608 tris); the low-poly body without self-intersections; expression morph targets: ARKit's 52 blend shapes (below) |
+| `output/female_base.blend` / `.fbx` | 16,252 / 31,984 | the male topology refitted to her shape (same vertex order); her own expression morph targets |
+| `output/base_shared.blend` / `.fbx` | 16,252 / 31,984 | male mesh with the parameters as shape keys (`Body_Sex`: 0 male, 1 female; `Body_Height`, `Body_Heavy`, `Body_Thin`, `Body_Muscle`: below) and the male expression morph targets |
 
 `male_base.blend` and `female_base.blend` also contain the hidden high-res fitted hull (`<sex>_hull`, useful as a sculpt / shrinkwrap target)
 and front/side reference image empties (linked from `References/`, which is not in this repo).
@@ -43,8 +43,13 @@ material slot `Eye` with its own 0-1 UV square (pupil at the centre). The ball i
 its centre at the iris of the front photo, the corneal apex at the cornea of the side photo, looking straight ahead.
 The lids are fitted to it (the photo hull filled the sockets): the lid margin follows the eye outline of the front
 photo and lies on the ball, 0.3 mm off it, reaching the canthus depth of the side photo at the corners; the next
-rings (lid, crease, orbital rim) follow. The ball follows the `head` bone (the rim takes the lid margin's weights),
-and in `base_shared` `Body_Sex` moves it to the female position.
+rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge of the eye opening traced in the
+front photo (`front.lower_lid` in `scripts/face_landmarks.json`: where the sclera and iris meet the lid's wet margin,
+not the lash line), so the lower lid covers the bottom of the iris and rises towards the corners as in the photo;
+the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11), so it
+follows the traced edge's bends, such as the shoulder beside the inner corner.
+The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
+to the female position.
 
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the
@@ -503,10 +508,10 @@ LODs: both meshes get three generated LODs (UE's skeletal mesh reduction of LOD 
 
 | LOD | triangles | below screen size | notes |
 |---|---|---|---|
-| 0 | 31,800 | 1.0 | the FBX |
-| 1 | 15,900 | 0.5 | |
-| 2 | 7,950 | 0.25 | mouth interior and lashes hidden |
-| 3 | 3,970 | 0.125 | mouth interior and lashes hidden |
+| 0 | 31,984 | 1.0 | the FBX |
+| 1 | ~16,000 | 0.5 | |
+| 2 | ~8,000 | 0.25 | mouth interior and lashes hidden |
+| 3 | ~4,000 | 0.125 | mouth interior and lashes hidden |
 
 All morph targets (the body parameters and the expressions) are carried over to every LOD; the imported normals and up to 8
 bone influences are kept; vertices are welded only within 0.01 mm (the default 1 mm would close the lips' 0.2 mm gap

@@ -256,6 +256,7 @@ def head_model(sex, lm):
             ear_out=float(np.mean([xf_(c) for c in f["ear_outer_col"]])),
             eye_outer_y=ys_(s["eye_outer"][0]), mouth_corner_y=ys_(s["mouth_corner"][0]),
             iris=avg(f["iris"]) if "iris" in f else None,
+            lower_lid=[avg(pts) for pts in zip(*f["lower_lid"])] if "lower_lid" in f else None,
             cornea_front_y=ys_(s["cornea_front"][0]) if "cornea_front" in s else None,
             ear_top=(ys_(s["ear_top"][0]), float(zc(s["ear_top"][1]))),
             ear_bottom=(ys_(s["ear_bottom"][0]), float(zc(s["ear_bottom"][1]))),
