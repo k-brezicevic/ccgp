@@ -50,13 +50,14 @@ corners kept), so the lower lid covers the bottom of the iris and rises towards 
 the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11).
 The lower lid's inner rim runs straight back from the margin onto the ball (not in towards the ball's centre), and
 by the corners, beyond the ball's outline, back onto the outline, so in front view the visible eyeball reaches right
-down to the lower margin all the way to its ends, without a step. On the male the lower margin goes a further 1.1 mm
+down to the lower margin all the way to its ends, without a step. On both the lower margin goes a further 1.1 mm
 down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
-the corners it is raised (`LOWER_END_RAISE`): up to 0.6 mm by the inner corner, rising over a short stretch, so the
-edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder in the photo),
-and up to 0.8 mm by the outer corner. The whole lower lid is then raised 0.6 mm (`LOWER_OFFSET`, fading only into
-the corners) so its lowest point just touches the bottom of the iris, the curve kept.
+the corners it is raised (`LOWER_END_RAISE`): on the male up to 0.6 mm by the inner corner, rising over a short
+stretch, so the edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder
+in the photo), and up to 0.8 mm by the outer corner; on the female 0.3 mm at both (her traced edge already rises
+steeply towards the corners). The whole lower lid is then raised (`LOWER_OFFSET`: 0.6 mm male, 0.75 mm female,
+fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
