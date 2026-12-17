@@ -80,7 +80,7 @@ LOWER_CUT_MID = 0.5
 # of the way from the middle to the corner, rising over END_RAISE_RAMP before it (inner: short, a shoulder beside the
 # caruncle as in the photo, where the edge runs flat into the inner end of the white and then bends down), fading into
 # the corner itself over the last 0.1
-LOWER_END_RAISE = {"male": (0.0006, 0.0006), "female": (0.0, 0.0)}
+LOWER_END_RAISE = {"male": (0.0006, 0.0008), "female": (0.0, 0.0)}
 END_RAISE_FULL = (0.6, 0.75)
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
