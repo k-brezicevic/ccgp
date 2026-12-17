@@ -82,6 +82,10 @@ LOWER_CUT_MID = 0.5
 # the corner itself over the last 0.1
 LOWER_END_RAISE = {"male": (0.0006, 0.0006), "female": (0.0, 0.0)}
 END_RAISE_FULL = (0.6, 0.75)
+# the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
+# corners over the last LOWER_OFFSET_FADE of the way from the middle
+LOWER_OFFSET = {"male": 0.0006, "female": 0.0}
+LOWER_OFFSET_FADE = 0.3
 END_RAISE_RAMP = (0.15, 0.35)
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
@@ -275,7 +279,7 @@ def end_raise(t, h):
     return out
 
 
-def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0)):
+def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0), off=0.0):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
@@ -289,7 +293,8 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
         if low is not None:                   # across the major axis onto the traced lower edge
             lo = np.sin(ue) < 0
             t = np.cos(ue)
-            dz0 = np.where(lo, lower_curve(E, low)(t) + end_raise(t, lift) - E[4] * np.sin(ue), 0.0) / 100
+            dz0 = np.where(lo, lower_curve(E, low)(t) + end_raise(t, lift)
+                           + off * 100 * smooth01((1 - np.abs(t)) / LOWER_OFFSET_FADE) - E[4] * np.sin(ue), 0.0) / 100
             Q = M.copy()
             Q[:, 0] -= side * dz0 * math.sin(E[5])
             Q[:, 2] += dz0 * math.cos(E[5])
@@ -484,7 +489,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     if sex == "male":                         # margin vertex positions along the lid ellipse: the male template's
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
     D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex],
-                    LOWER_END_RAISE[sex])
+                    LOWER_END_RAISE[sex], LOWER_OFFSET[sex])
     if f.get("lower_lid") is not None:
         E_ = lid_ellipse(sex)
         lx0, lz0 = ellipse_frame(E_, *np.array(f["lower_lid"]).T)
@@ -494,6 +499,8 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     if max(LOWER_END_RAISE[sex]) > 0:
         print("%s lower lids: raised by up to %.2f mm by the inner corner, %.2f mm by the outer" % (
             sex, LOWER_END_RAISE[sex][0] * 1000, LOWER_END_RAISE[sex][1] * 1000), flush=True)
+    if LOWER_OFFSET[sex] > 0:
+        print("%s lower lids: margin raised by %.2f mm" % (sex, LOWER_OFFSET[sex] * 1000), flush=True)
     if LOWER_CUT[sex] > 0:
         print("%s lower lids: margin lowered by up to %.2f mm in the middle" % (sex, LOWER_CUT[sex] * 1000), flush=True)
     D = D + DL

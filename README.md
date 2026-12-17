@@ -55,7 +55,8 @@ down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deep
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
 the corners it is raised (`LOWER_END_RAISE`): up to 0.6 mm by the inner corner, rising over a short stretch, so the
 edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder in the photo),
-and up to 0.6 mm by the outer corner.
+and up to 0.6 mm by the outer corner. The whole lower lid is then raised 0.6 mm (`LOWER_OFFSET`, fading only into
+the corners) so its lowest point just touches the bottom of the iris, the curve kept.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
