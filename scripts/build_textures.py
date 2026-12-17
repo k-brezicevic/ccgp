@@ -255,6 +255,13 @@ NOSTRIL_STRENGTH = 0.9
 NOSTRIL_DARK = (0.07, 0.04, 0.035)  # linear: dark brown in sRGB
 MOUTH_ZONE = (2.2, 1.0)
 MOUTH_FADE = 0.25
+# beside the nose wings and over the cheeks next to them likewise only the front photos (per sex; none: the side
+# photos count): the side photos see the groove between the wing and the cheek edge-on, in shadow, and laid it out
+# along the cheek as a dark line from the nostril, and shaded the middle of the cheek (a darker blotch), neither of
+# which the front photo shows. An ellipse around each wing's outer edge (face landmark "ala"): NOSE_ZONE (cm across,
+# cm up / down), the side photos fading back in over its outer NOSE_FADE
+NOSE_ZONE = {"female": (3.0, 1.3)}
+NOSE_FADE = 0.35
 # beside and below the mouth's corners the head close-ups are shaded (~25% darker than the cheek and the chin around
 # it: a darker patch next to the corner): there the colour is lifted to the skin's around it (never darkened), its
 # detail kept. An ellipse each side: centred MOUTH_SIDE_LIFT[0] cm out from the corner and [1] cm below the lip line,
@@ -3317,6 +3324,15 @@ def mouth_zone(face, P):
     return (1 - smooth(1 - MOUTH_FADE, 1.0, r)) * (P[:, 1] < 0)
 
 
+def nose_zone(sex, face, P):
+    """0..1 per point (cm): 1 beside the nose wings (NOSE_ZONE), fading to 0 over its outer NOSE_FADE"""
+    if sex not in NOSE_ZONE:
+        return np.zeros(len(P))
+    (xa, za), (rx, rz) = face["ala"], NOSE_ZONE[sex]
+    r = np.hypot((np.abs(P[:, 0]) - abs(xa)) / rx, (P[:, 2] - za) / rz)
+    return (1 - smooth(1 - NOSE_FADE, 1.0, r)) * (P[:, 1] < 0)
+
+
 def mouth_side_lift(face, P, cols, ok):
     """per point (cm): the factor (RGB) lifting the shaded skin beside the mouth's corners (MOUTH_SIDE_LIFT)"""
     am, zl = face["mouth_corner"][0], face["lip_line"]
@@ -3426,7 +3442,7 @@ def build(sex):
         if "hand_thumb" in names:                                  # the thumb photo has the thumb to itself
             own = np.clip(samples[names.index("hand_thumb")][1] / (THUMB_OWN * CLOSEUP_WEIGHT), 0, 1)
             samples = [(c, w if v.name == "hand_thumb" else w * (1 - own), zf) for v, (c, w, zf) in zip(views, samples)]
-        mz = mouth_zone(face, P)
+        mz = np.maximum(mouth_zone(face, P), nose_zone(sex, face, P))
         samples = [(c, w * (1 - mz) if abs(v.d[0]) > 0.5 else w, zf) for v, (c, w, zf) in zip(views, samples)]
         # shading baked into the full-body photos: skin turned away from the camera is darker (flanks in the front
         # photo, the front of the torso in the side photo), so photos disagree where they meet. Per photo, divide out

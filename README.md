@@ -415,7 +415,10 @@ from the nearest well-photographed skin of the same UV island, so no area is smo
 coverage maps (`work/renders/<sex>_<Head|Body>_seen.png`). The texels just outside each UV island (within 1.5
 texels, `UV_MARGIN`) are sampled from the photos too, on their triangle's plane extended, rather than padded: texture
 filtering mixes them in along the seams, where padding showed as a line through sharp detail. The nostrils are shaded in around the mesh openings at the
-photos' size, the openings being smaller. The textures share the
+photos' size, the openings being smaller. Around the mouth, and on the female beside the nose wings and over the
+cheeks next to them (`NOSE_ZONE`), only the front photos count: the side photos see the lip line and the groove
+between wing and cheek edge-on, in shadow, and laid them out along the cheeks as dark lines (and a darker blotch in
+the middle of the female's cheeks). The textures share the
 UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colour -> skin tone -> Principled BSDF
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:
 `<sex>_Eye_BaseColor.png` (procedural: pupil, iris fibres, limbal ring, sclera; the iris colour from the
