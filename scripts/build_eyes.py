@@ -74,13 +74,13 @@ LOWER_FIT_DEG = 3
 # the lower margin lowered further in the middle of the lid (a deeper curve, more of the ball showing): m at the
 # centre, (1 - u^2) along the lid (u: -1..1 corner to corner); only the subdivision's row next to the margin follows
 # (LOWER_CUT_MID of it), the rings beyond (the lid's front with the lashes' skin) stay: a larger opening
-LOWER_CUT = {"male": 0.0008, "female": 0.0}
+LOWER_CUT = {"male": 0.0011, "female": 0.0}
 LOWER_CUT_MID = 0.5
 # the lower margin raised towards the corners (m, above the smoothed trace), (inner, outer): full over END_RAISE_FULL
 # of the way from the middle to the corner, rising over END_RAISE_RAMP before it (inner: short, a shoulder beside the
 # caruncle as in the photo, where the edge runs flat into the inner end of the white and then bends down), fading into
 # the corner itself over the last 0.1
-LOWER_END_RAISE = {"male": (0.0006, 0.0004), "female": (0.0, 0.0)}
+LOWER_END_RAISE = {"male": (0.0006, 0.0006), "female": (0.0, 0.0)}
 END_RAISE_FULL = (0.6, 0.75)
 END_RAISE_RAMP = (0.15, 0.35)
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),

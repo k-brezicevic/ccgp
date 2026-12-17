@@ -17,7 +17,7 @@ and front/side reference image empties (linked from `References/`, which is not 
 `head_front` / `head_side` close-ups; `CCGP_Refs_Body`: the `front_skin` / `side_skin` full-body photos, warped onto the
 silhouette as for the textures, in `work/refs/`). They are aligned like the texture projection and cross-fade with
 `Body_Sex` (male at 0, female at 1); the `opacity` property on the `CCGP_Refs` empty (the panel's Compare > Photos
-slider) scales both. They show only in the axis-aligned orthographic views (numpad 1 front; numpad 3 / Ctrl+numpad 3
+slider, default 1) scales both. They show only in the axis-aligned orthographic views (numpad 1 front; numpad 3 / Ctrl+numpad 3
 side, the side whose close-up was taken) with the overlays on, in front of the mesh, and match at the
 default body parameters (`Body_Height` etc. 0). The images are linked from the local `References/` and `work/refs/`
 (`scripts/build_refs.py` rebuilds them).
@@ -50,12 +50,12 @@ corners kept), so the lower lid covers the bottom of the iris and rises towards 
 the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11).
 The lower lid's inner rim runs straight back from the margin onto the ball (not in towards the ball's centre), and
 by the corners, beyond the ball's outline, back onto the outline, so in front view the visible eyeball reaches right
-down to the lower margin all the way to its ends, without a step. On the male the lower margin goes a further 0.8 mm
+down to the lower margin all the way to its ends, without a step. On the male the lower margin goes a further 1.1 mm
 down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
 the corners it is raised (`LOWER_END_RAISE`): up to 0.6 mm by the inner corner, rising over a short stretch, so the
 edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder in the photo),
-and up to 0.4 mm by the outer corner.
+and up to 0.6 mm by the outer corner.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
@@ -116,7 +116,7 @@ Not in the FBX (FBX has no hair curves).
 - UE5: `scripts/export_grooms.py` writes the styles as Alembic grooms, which `CCGPSetup` imports and binds to the
   meshes (see Hair in UE5).
 - Parameters: custom properties on the body (the CCGP panel's "Hair" section): `HairStyle` (a menu, above), `HairLength` (cm,
-  0-60, trims the style; 0 = the buzz cut), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
+  0-60, trims the style; 0 = the buzz cut, the default in the .blend files: raise it for the style), `HairDensity` (share of the strands in the viewport, default 0.2; renders use all; about 1.5 s per update at 0.2,
   0.1 is as fast as the old groom), `HairClump`, `HairFrizz`, `HairWave`,
   `HairColor` (a menu: Custom, Black, Dark brown, Brown, Light brown, Dark blond, Blond, Platinum blond, Auburn,
   Red, Strawberry blond, White, and dyed Pink, Blue, Purple), `HairMelanin` and `HairRedness` (Custom only),

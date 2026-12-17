@@ -23,7 +23,7 @@ import head as HEAD  # noqa: E402
 import imgutil as iu  # noqa: E402
 import json  # noqa: E402
 
-OPACITY = 0.5            # default of the CCGP_Refs empty's "opacity"
+OPACITY = 1.0            # default of the CCGP_Refs empty's "opacity"
 DEPTH = {"head": -40.0, "body": -36.0}   # cm in front of the mesh (towards the camera): the head close-ups nearest
 
 # the texture build's photo loading (the _skin re-shoots warped onto the fitted silhouette), without running it
@@ -101,7 +101,7 @@ def main():
     ctrl.hide_render = True
     top.objects.link(ctrl)
     ctrl["opacity"] = OPACITY
-    ctrl.id_properties_ui("opacity").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
+    ctrl.id_properties_ui("opacity").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0, default=OPACITY,
                                             description="Opacity of the reference photos (CCGP_Refs)")
     out_dir = os.path.join(C.WORK, "refs")
     os.makedirs(out_dir, exist_ok=True)

@@ -130,7 +130,7 @@ TIP_LIGHT = 0.65         # Lighter Tips 1: the tips' colour ^ (1 - this) (less p
 EUMELANIN, PHEOMELANIN = (0.506, 0.841, 1.653), (0.343, 0.733, 1.924)   # Cycles' absorption per unit pigment
 # body custom property, groom input (or material input), default, min, max, description
 PROPS = (("HairStyle", "Style", 0, 0, len(STYLES) - 1, "Hair style"),
-         ("HairLength", "Hair Length", 60.0, 0.0, 60.0,
+         ("HairLength", "Hair Length", 0.0, 0.0, 60.0,
           "Hair length in cm, at most the style's own (0 = the buzz cut; 60 = the full style)"),
          ("HairDensity", "Viewport Amount", 0.2, 0.0, 1.0,
           "Share of the strands shown in the viewport (renders always use every strand)"),
