@@ -47,17 +47,34 @@ rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge
 front photo (`front.lower_lid` in `scripts/face_landmarks.json`: where the sclera and iris meet the lid's wet margin,
 not the lash line), smoothed (a low-order curve through the trace, `LOWER_FIT_DEG`: the photo's pixel noise out, the
 corners kept), so the lower lid covers the bottom of the iris and rises towards the corners as in the photo;
-the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11).
-The lower lid's inner rim runs straight back from the margin onto the ball (not in towards the ball's centre), and
-by the corners, beyond the ball's outline, back onto the outline, so in front view the visible eyeball reaches right
-down to the lower margin all the way to its ends, without a step. On both the lower margin goes a further 1.1 mm
+the faces along the lower margin are subdivided once (21 margin vertices from corner to corner instead of 11), and
+then those along the upper margin (21 instead of 11 there too).
+The inner rim of both lids runs straight back from the margin onto the ball (not in towards the ball's centre), so
+in front view the visible eyeball reaches right to the margin all the way to its ends, without a step (towards the
+centre, the upper rim covered a wedge of the ball by each end, where the margin lies well in front of it: a notch
+and a steep end on the edge). On both the lower margin goes a further 1.1 mm
 down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
 the corners it is raised (`LOWER_END_RAISE`): on the male up to 0.6 mm by the inner corner, rising over a short
 stretch, so the edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder
 in the photo), and up to 0.8 mm by the outer corner; on the female 0.3 mm at both (her traced edge already rises
 steeply towards the corners). The whole lower lid is then raised (`LOWER_OFFSET`: 0.6 mm male, 0.75 mm female,
-fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept.
+fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept. On the male
+the upper margin is raised 0.3 mm in the middle (`UPPER_DROP`, less towards the corners, which stay) for a rounder
+arch, its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
+lid); its height follows
+`(1 - w^2)^(UPPER_FULL / 2)` (2 on the male: a parabola, more curved in the middle and running flatter into the
+corners, like the lower lid), and its outer half is lowered (`UPPER_OUTER`: height times 1 - 0.55 t^2, t from the
+middle to the outer corner; at most ~0.9 mm, two-thirds of the way out). The margin sits just outside the ball including the
+corneal bulge, so where the lid crosses the iris the cornea doesn't poke through it; towards the ends its depth goes
+smoothly over into the canthus depth (a smooth maximum of the two, `LID_DEPTH_SOFT`; a blend by distance from the
+ball's centre sank it ~1.5 mm back by the ball's outline, a notch by each corner). The eye opening is ~2.5 mm wider
+than the ball at each end (the canthi lie in front of the ball's sides): there, from 1.6 mm inside the ball's outline
+on (`RIM_GROOVE`), the upper and lower rim go straight back from the margin and meet on the line through the corners,
+a groove running into each corner, rather than being pulled onto the outline (which made the lid's inside there a
+block facing forward below the upper lid's ends, and left a gap below the corner line through which the head's
+inside showed); the groove's faces are white (the eye material, UVs from their direction from the ball's centre),
+so the white of the eye runs on along the margin into each corner instead of ending on the ball's round outline.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
