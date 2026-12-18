@@ -87,7 +87,7 @@ LOWER_END_RAISE = {"male": (0.0006, 0.0008), "female": (0.0003, 0.0003)}
 END_RAISE_FULL = (0.6, 0.75)
 # the upper margin lowered (m, in the middle; sin(u) along the lid, the corners stay): the landmark lid_top_row is the
 # lash line, above where the lid meets the ball in the photo; the lid then covers more of the iris
-UPPER_DROP = {"male": -0.0003, "female": 0.0}
+UPPER_DROP = {"male": 0.0, "female": 0.0}
 # the upper margin's highest point moved along the lid (t: -1 inner .. 1 outer corner; negative: towards the inner
 # corner): t -> (t - k) / (1 - k t), the corners stay; the inner part then rises more steeply (more curved), the outer
 # part runs down more gently (flatter)
@@ -96,9 +96,11 @@ UPPER_PEAK = {"male": 0.0, "female": 0.0}
 # beside the middle and falling more steeply into both corners; 2: a parabola, more curved in the middle and running
 # flatter into the corners, like the lower lid)
 UPPER_FULL = {"male": 2.0, "female": 1.0}
-# the upper margin's outer half lowered: its height times 1 - UPPER_OUTER t^2 (t: 0 middle .. 1 outer corner; the
-# middle and the corners stay, most at t ~ 0.7)
-UPPER_OUTER = {"male": 0.55, "female": 0.0}
+# the upper margin's halves (inner, outer): w^2 in the height above replaced by |w|^UPPER_POW (2: the plain curve;
+# more: a flatter top, falling more slowly from it and more steeply into the corner; less: lower, the middle and the
+# corner staying). Either way it curves the same way all the way into the corner, no inflection (t^2 times a factor
+# that lowered it towards the corner made it run flatter again just before it)
+UPPER_POW = {"male": (2.4, 1.6), "female": (2.0, 2.0)}
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
 LOWER_OFFSET = {"male": 0.0006, "female": 0.00075}
@@ -251,12 +253,12 @@ def ellipse_param(E, M):
     return np.where(z0 > 0, 1, -1) * np.arccos(np.clip(x0 / E[2], -1, 1))
 
 
-def ellipse_xz(E, u, side, peak=0.0, full=1.0, outer=0.0):
+def ellipse_xz(E, u, side, peak=0.0, full=1.0, pw=(2.0, 2.0)):
     cx, cz, a, up, dn, t = E
     x0, s = a * np.cos(u), np.sin(u)
     w = (np.cos(u) - peak) / (1 - peak * np.cos(u))             # UPPER_PEAK
-    lo = 1 - outer * np.clip(np.cos(u), 0, 1) ** 2              # UPPER_OUTER
-    z0 = np.where(s > 0, up * lo * np.clip(1 - w * w, 0, 1) ** (full / 2), dn * s)
+    ww = np.abs(w) ** np.where(w > 0, pw[1], pw[0])             # UPPER_POW
+    z0 = np.where(s > 0, up * np.clip(1 - ww, 0, 1) ** (full / 2), dn * s)
     return np.stack([side * (cx + x0 * math.cos(t) - z0 * math.sin(t)), cz + x0 * math.sin(t) + z0 * math.cos(t)], 1) / 100
 
 
@@ -303,7 +305,7 @@ def end_raise(t, h):
 
 
 def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0), off=0.0, peak=0.0, full=1.0,
-             outer=0.0):
+             pw=(2.0, 2.0)):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
@@ -311,7 +313,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
     D, DL, DC = np.zeros_like(P), np.zeros_like(P), np.zeros_like(P)
     for e, side, ue in zip(eyes, (1, -1), u):
         M = P[e["loop"]].copy()
-        M[:, [0, 2]] = ellipse_xz(E, ue, side, peak, full, outer)
+        M[:, [0, 2]] = ellipse_xz(E, ue, side, peak, full, pw)
         M[:, 1] = lid_depth(M, e["centre"], corner)
         D[e["loop"]] = M - P[e["loop"]]
         if low is not None:                   # across the major axis onto the traced lower edge
@@ -550,7 +552,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
     D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex],
                     LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
-                    UPPER_OUTER[sex])
+                    UPPER_POW[sex])
     if f.get("lower_lid") is not None:
         E_ = lid_ellipse(sex)
         lx0, lz0 = ellipse_frame(E_, *np.array(f["lower_lid"]).T)

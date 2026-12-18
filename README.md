@@ -60,12 +60,13 @@ stretch, so the edge runs flat into the inner end of the white beside the carunc
 in the photo), and up to 0.8 mm by the outer corner; on the female 0.3 mm at both (her traced edge already rises
 steeply towards the corners). The whole lower lid is then raised (`LOWER_OFFSET`: 0.6 mm male, 0.75 mm female,
 fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept. On the male
-the upper margin is raised 0.3 mm in the middle (`UPPER_DROP`, less towards the corners, which stay) for a rounder
-arch, its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
+the upper margin's middle is on the landmark lid line (`UPPER_DROP` can raise or lower it, less towards the corners,
+which stay), its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
 lid); its height follows
-`(1 - w^2)^(UPPER_FULL / 2)` (2 on the male: a parabola, more curved in the middle and running flatter into the
-corners, like the lower lid), and its outer half is lowered (`UPPER_OUTER`: height times 1 - 0.55 t^2, t from the
-middle to the outer corner; at most ~0.9 mm, two-thirds of the way out). The margin sits just outside the ball including the
+`(1 - |w|^p)^(UPPER_FULL / 2)` (`UPPER_FULL` 2 on the male, so 1 - |w|^p; p per half, `UPPER_POW`, inner / outer:
+2.4 on the inner half and 1.6 on the outer, w from the middle to each corner), so it falls slowly from its
+highest point (a broad top), the outer half lower than the inner, and both curve the same way all the way into the
+corners, without an inflection. The margin sits just outside the ball including the
 corneal bulge, so where the lid crosses the iris the cornea doesn't poke through it; towards the ends its depth goes
 smoothly over into the canthus depth (a smooth maximum of the two, `LID_DEPTH_SOFT`; a blend by distance from the
 ball's centre sank it ~1.5 mm back by the ball's outline, a notch by each corner). The eye opening is ~2.5 mm wider
