@@ -25,6 +25,7 @@ import json  # noqa: E402
 
 OPACITY = 1.0            # default of the CCGP_Refs empty's "opacity"
 DEPTH = {"head": -40.0, "body": -36.0}   # cm in front of the mesh (towards the camera): the head close-ups nearest
+VIEW_CLIP = (0.001, 10.0)  # m: the saved file's 3D view clip start / end (see main)
 
 # the texture build's photo loading (the _skin re-shoots warped onto the fitted silhouette), without running it
 _src = open(os.path.join(HERE, "build_textures.py"), encoding="utf-8").read()
@@ -152,8 +153,16 @@ def main():
         else:
             y = sm["yc"] + ((Wp - 1) / 2 - sm["off"]) * s2
             add(f"Ref_{sex}_head_side", "head", p, s2, (-DEPTH["head"], y, zc), RIGHT, sex)
+    # the 3D views' clip range: Blender's default (0.01-1000 m; orthographic views span -1000..1000 m) leaves the
+    # depth buffer ~0.1 mm steps, so up close every shallow crossing of two surfaces (the lids' white rim faces
+    # entering the eyeball) showed as a sawtooth; the photos (DEPTH) and the whole body stay well inside
+    for scr in bpy.data.screens:
+        for area in scr.areas:
+            for sp in area.spaces:
+                if sp.type == "VIEW_3D":
+                    sp.clip_start, sp.clip_end = VIEW_CLIP
     bpy.ops.wm.save_mainfile(filepath=bpy.data.filepath, relative_remap=True)
-    print("refs: saved", bpy.data.filepath, flush=True)
+    print("refs: saved", bpy.data.filepath, "(3D view clip %g-%g m)" % VIEW_CLIP, flush=True)
 
 
 main()

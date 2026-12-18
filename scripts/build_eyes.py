@@ -64,6 +64,22 @@ UV_POW = C.EYE_UV_POW   # UV radius = 0.5 (theta / pi)^UV_POW: more texels for t
 CORNEA_AHEAD = 0.0005   # corneal apex in front of the visible iris edge in the side photo
 LID_FALLOFF = (1.0, 0.65, 0.3, 0.08)   # lid fit carried outward: lid thickness, crease, orbital rim, orbit edge
 LOWER_FALLOFF = (0.5, 0.5, 0.3, 0.0)   # the lower margin's move onto front.lower_lid carried outward (the same rings)
+# LOWER_SHAPE's change from the traced curve carried outward: the lid's front (the lash line, two rings out) moves
+# with the margin in full, the crease half, so the strip between margin and front stays as wide as along the rest of
+# the lid (carried like the trace, the front stayed put: by the inner corner the margin then stood 2.3 mm above the
+# lid's front edge against 1.1 mm in the middle, a strip of the lid's top poking up behind it)
+SHAPE_FALLOFF = (1.0, 1.0, 0.5, 0.2)
+# the lower lid's top (the strip between the margin and the lid's front edge, the lash line: rings 0-3) kept as tall
+# as in the middle of the lid: where it is taller, the front edge moves up by the difference (the rows between in
+# proportion, the rings beyond by STRIP_WEIGHTS), on the inner half only (past the middle faded out by t 0.3) and
+# fading out into the inner corner (-t STRIP_FADE). Per sex (the male's lid top is ~4 mm all along); the female's
+# strip otherwise grew from 1.2 mm in the middle to 2.2 mm towards the inner corner, poking up behind the lid's front
+# (it grows to 2.4-4.5 mm towards the outer corner too, but there the lid's front curves away towards the corner:
+# raised, it folded over the rows behind it)
+LOWER_STRIP_EVEN = {"male": False, "female": True}
+STRIP_FRONT = 3                         # the ring of the lid's front edge (0: the margin)
+STRIP_WEIGHTS = (0.0, 1 / 3, 2 / 3, 1.0, 0.5, 0.15)
+STRIP_FADE = (0.7, 0.95)
 EYE_SLOT = "Eye"
 LOW_ATTR = "lid_low_d"                  # point attribute: the lower lid offset applied (m), undone on a rerun
 SUB_ATTR = "lid_sub"                    # point attribute: vertices of the lid subdivisions (lower: 1 margin, 2 other;
@@ -95,17 +111,28 @@ UPPER_PEAK = {"male": 0.0, "female": 0.0}
 # the upper margin's fullness: height (1 - w^2)^(UPPER_FULL / 2) along it (1: the ellipse; less: a rounder arch, higher
 # beside the middle and falling more steeply into both corners; 2: a parabola, more curved in the middle and running
 # flatter into the corners, like the lower lid)
-UPPER_FULL = {"male": 2.0, "female": 1.0}
+UPPER_FULL = {"male": 2.0, "female": 2.0}
 # the upper margin's halves (inner, outer): w^2 in the height above replaced by |w|^UPPER_POW (2: the plain curve;
 # more: a flatter top, falling more slowly from it and more steeply into the corner; less: lower, the middle and the
 # corner staying). Either way it curves the same way all the way into the corner, no inflection (t^2 times a factor
 # that lowered it towards the corner made it run flatter again just before it)
-UPPER_POW = {"male": (2.4, 1.6), "female": (2.0, 2.0)}
+UPPER_POW = {"male": (2.4, 1.6), "female": (2.4, 2.4)}
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
 LOWER_OFFSET = {"male": 0.0006, "female": 0.00075}
 LOWER_OFFSET_FADE = 0.3
 END_RAISE_RAMP = (0.15, 0.35)
+# the lower margin drawn instead (per sex; replaces the smoothed trace, LOWER_END_RAISE and LOWER_OFFSET, LOWER_CUT
+# still opens the lid in the margin's middle): "line" = ((t, z), (t, z)): a straight edge between those, reached from
+# the inner corner (t -1) by a short parabola that meets it along it, then a C2 cubic spline through the "knots"
+# (t, z), leaving the line along it and running free into the outer corner (t 1). z: m across the major axis (0 on it,
+# negative below). The female: the edge rises from the middle towards the inner corner more steeply than the line,
+# then straightens out (2-22.5 % of the way from the inner corner, 0.7-1.65 mm below it) before dipping up into the
+# caruncle; the outer half evenly curved (the trace's bend at 40-60 % of the way and its flatter end beside the corner
+# smoothed out)
+LOWER_SHAPE = {"female": dict(line=((-0.96, -0.0007), (-0.55, -0.00165)),
+                              knots=((-0.4, -0.00258), (-0.3, -0.00305), (0.0, -0.00355), (0.3, -0.0033),
+                                     (0.6, -0.00205), (1.0, 0.0)))}
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 
@@ -296,6 +323,36 @@ def smooth01(x):
     return x * x * (3 - 2 * x)
 
 
+def lower_shape(sh):
+    """LOWER_SHAPE entry -> t (-1..1) -> z (cm): the corner piece, the line, then the spline"""
+    (ta, za), (tk, zk) = sh["line"]
+    za, zk = za * 100, zk * 100
+    ml = (zk - za) / (tk - ta)
+    mc = 2 * za / (ta + 1) - ml               # the corner piece: a parabola from the corner, along the line at ta
+    x = np.array([tk] + [k[0] for k in sh["knots"]])
+    y = np.array([zk] + [k[1] * 100 for k in sh["knots"]])
+    n, h = len(x), np.diff(x)
+    d = np.diff(y) / h
+    A, b = np.zeros((n, n)), np.zeros(n)
+    A[0, 0], b[0] = 1, ml                     # leaving the line along it
+    for i in range(1, n - 1):                 # C2 between the pieces
+        A[i, i - 1], A[i, i], A[i, i + 1] = 1 / h[i - 1], 2 / h[i - 1] + 2 / h[i], 1 / h[i]
+        b[i] = 3 * (d[i - 1] / h[i - 1] + d[i] / h[i])
+    A[-1, -2], A[-1, -1], b[-1] = 1, 2, 3 * d[-1]   # free (no bending) at the outer corner
+    m = np.linalg.solve(A, b)
+
+    def z(t):
+        t = np.asarray(t, float)
+        i = np.clip(np.searchsorted(x, t) - 1, 0, n - 2)
+        s = np.clip((t - x[i]) / h[i], 0, 1)
+        sp = ((2 * s ** 3 - 3 * s ** 2 + 1) * y[i] + (s ** 3 - 2 * s ** 2 + s) * h[i] * m[i]
+              + (-2 * s ** 3 + 3 * s ** 2) * y[i + 1] + (s ** 3 - s ** 2) * h[i] * m[i + 1])
+        c = np.clip((t + 1) / (ta + 1), 0, 1)
+        corner = (-2 * c ** 3 + 3 * c ** 2) * za + (ta + 1) * ((c ** 3 - 2 * c ** 2 + c) * mc + (c ** 3 - c ** 2) * ml)
+        return np.where(t < ta, corner, np.where(t < tk, za + ml * (t - ta), sp))
+    return z
+
+
 def end_raise(t, h):
     """LOWER_END_RAISE profile (t: -1 inner corner .. 1 outer corner; h: (inner, outer) m), cm across the major axis"""
     out = 0.0
@@ -304,13 +361,51 @@ def end_raise(t, h):
     return out
 
 
+def strip_even(P, layers, eyes, E):
+    """change (n x 3, m) that raises the lower lid's front edge (and the rows around it) where the strip between it
+    and the margin is taller than in the middle (LOWER_STRIP_EVEN); P: the positions after the lid fit (m)"""
+    DF = np.zeros_like(P)
+    cx, cz, a, up, dn, tilt = E
+    ring = {}
+    for k, layer in enumerate(layers[:len(STRIP_WEIGHTS)]):
+        for i in layer:
+            ring.setdefault(i, k)
+    for e, side in zip(eyes, (1, -1)):
+        idx = np.array([i for i in ring if np.sign(P[i, 0]) == side])
+        lx, lz = ellipse_frame(E, np.abs(P[idx, 0]) * 100, P[idx, 2] * 100)
+        t = lx / a
+        k = np.array([ring[i] for i in idx])
+        sel = (lz < 0) & (np.abs(t) < 1)
+
+        def lowest(r):                        # the ring's lower half: z across the axis per t (the lowest per bin)
+            m = sel & (k == r)
+            b = np.round(t[m] * 40) / 40
+            ub = np.unique(b)
+            return ub, np.array([lz[m][b == u].min() for u in ub])
+        tm, zm = lowest(0)
+        tf, zf = lowest(STRIP_FRONT)
+        tt = np.linspace(-0.98, 0.98, 197)
+        gap = np.interp(tt, tm, zm) - np.interp(tt, tf, zf)
+        gap = np.convolve(np.pad(gap, 5, mode="edge"), np.ones(11) / 11, mode="valid")
+        target = gap[np.abs(tt) < 0.3].min()
+        fade = smooth01((STRIP_FADE[1] + tt) / (STRIP_FADE[1] - STRIP_FADE[0])) * smooth01((0.3 - tt) / 0.3)
+        ex = np.maximum(gap - target, 0) * fade                 # cm
+        w = np.array([STRIP_WEIGHTS[r] for r in k])
+        dz = np.where(sel | (lz < 0), np.interp(t, tt, ex) * w, 0.0) / 100
+        DF[idx, 0] -= side * dz * math.sin(tilt)
+        DF[idx, 2] += dz * math.cos(tilt)
+        print("   lower lid top evened: %.2f mm in the middle, the front raised up to %.2f mm" % (
+            target * 10, ex.max() * 10), flush=True)
+    return DF
+
+
 def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0), off=0.0, peak=0.0, full=1.0,
-             pw=(2.0, 2.0)):
+             pw=(2.0, 2.0), shape=None):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
     by LOWER_FALLOFF"""
-    D, DL, DC = np.zeros_like(P), np.zeros_like(P), np.zeros_like(P)
+    D, DL, DC, DS = np.zeros_like(P), np.zeros_like(P), np.zeros_like(P), np.zeros_like(P)
     for e, side, ue in zip(eyes, (1, -1), u):
         M = P[e["loop"]].copy()
         M[:, [0, 2]] = ellipse_xz(E, ue, side, peak, full, pw)
@@ -319,13 +414,22 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
         if low is not None:                   # across the major axis onto the traced lower edge
             lo = np.sin(ue) < 0
             t = np.cos(ue)
-            dz0 = np.where(lo, lower_curve(E, low)(t) + end_raise(t, lift)
-                           + off * 100 * smooth01((1 - np.abs(t)) / LOWER_OFFSET_FADE) - E[4] * np.sin(ue), 0.0) / 100
-            Q = M.copy()
-            Q[:, 0] -= side * dz0 * math.sin(E[5])
-            Q[:, 2] += dz0 * math.cos(E[5])
-            Q[:, 1] = lid_depth(Q, e["centre"], corner)
+            zl = (lower_curve(E, low)(t) + end_raise(t, lift)
+                  + off * 100 * smooth01((1 - np.abs(t)) / LOWER_OFFSET_FADE))
+
+            def across(z):
+                dz0 = np.where(lo, z - E[4] * np.sin(ue), 0.0) / 100
+                Q = M.copy()
+                Q[:, 0] -= side * dz0 * math.sin(E[5])
+                Q[:, 2] += dz0 * math.cos(E[5])
+                Q[:, 1] = lid_depth(Q, e["centre"], corner)
+                return Q
+            Q = across(zl)
             DL[e["loop"]] = Q - M
+            if shape is not None:             # LOWER_SHAPE: drawn; the cut below then takes the margin onto it
+                Qs = across(lower_shape(shape)(t) + cut * 100 * np.clip(1 - t * t, 0, 1))
+                DS[e["loop"]] = Qs - Q
+                Q = Qs
             if cut > 0:                       # LOWER_CUT: the margin only (and part of the row next to it)
                 dc = np.where(lo, -cut * np.clip(1 - np.cos(ue) ** 2, 0, 1), 0.0)
                 Qc = Q.copy()
@@ -335,6 +439,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
                 DC[e["loop"]] = Qc - Q
     return (carry(D, layers, nb, LID_FALLOFF, mid, MID_FALLOFF[0]),
             carry(DL, layers, nb, LOWER_FALLOFF, mid, MID_FALLOFF[1])
+            + carry(DS, layers, nb, SHAPE_FALLOFF, mid, 1.0)
             + carry(DC, layers, nb, (0.0,), mid, LOWER_CUT_MID))
 
 
@@ -480,7 +585,15 @@ def rim_points(M, c):
     # line through the corners (RIM_GROOVE: blended in over this beyond the outline), a groove running into each corner
     io, ii = np.argmax(d[:, 0] * np.sign(c[0])), np.argmin(d[:, 0] * np.sign(c[0]))
     zl = M[ii, 2] + (M[io, 2] - M[ii, 2]) * (M[:, 0] - M[ii, 0]) / (M[io, 0] - M[ii, 0])
-    G = np.stack([M[:, 0], np.full(len(M), c[1]), zl], 1)
+    # below the corner line (the lower lid) and well inside the ball's outline the groove goes straight back (behind
+    # the margin, the ball covering it), onto the corner line only around the outline (over RIM_GROOVE centred on it;
+    # starting any later, gaps opened beside the ball): slanted
+    # up towards the line there, the white rim faces showed in front of the ball as a strip above the lower margin
+    # by its inner end, entering the ball so shallowly that its edge rendered jagged (the upper lid's stay on the
+    # line: straight back, its rim left gaps beside the ball)
+    h = np.clip((np.hypot(d[:, 0], d[:, 2]) - rs) / (RIM_GROOVE / 100) + 0.5, 0, 1)
+    h = np.where(zl > M[:, 2], h * h * (3 - 2 * h), 1.0)
+    G = np.stack([M[:, 0], np.full(len(M), c[1]), M[:, 2] + h * (zl - M[:, 2])], 1)
     # (full from RIM_GROOVE inside the outline, blended in over the RIM_GROOVE before: a margin vertex just inside
     # it otherwise went (part of the way) straight back behind the ball, leaving a gap beside the ball's side, below
     # the corner line, through which the head's inside showed)
@@ -552,20 +665,26 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
     D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex],
                     LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
-                    UPPER_POW[sex])
-    if f.get("lower_lid") is not None:
+                    UPPER_POW[sex], LOWER_SHAPE.get(sex))
+    if sex in LOWER_SHAPE:
+        print("%s lower lids: margin drawn (LOWER_SHAPE), straight from %.0f to %.0f %% of the way from the inner "
+              "corner" % (sex, (LOWER_SHAPE[sex]["line"][0][0] + 1) * 50, (LOWER_SHAPE[sex]["line"][1][0] + 1) * 50),
+              flush=True)
+    elif f.get("lower_lid") is not None:
         E_ = lid_ellipse(sex)
         lx0, lz0 = ellipse_frame(E_, *np.array(f["lower_lid"]).T)
         res = lower_curve(E_, f["lower_lid"])(np.clip(lx0 / E_[2], -1, 1)) - lz0
         print("%s lower lids: traced edge smoothed, %.3f mm rms (max %.3f) off the trace" % (
             sex, np.sqrt(np.mean(res ** 2)) * 10, np.abs(res).max() * 10), flush=True)
-    if max(LOWER_END_RAISE[sex]) > 0:
+    if max(LOWER_END_RAISE[sex]) > 0 and sex not in LOWER_SHAPE:
         print("%s lower lids: raised by up to %.2f mm by the inner corner, %.2f mm by the outer" % (
             sex, LOWER_END_RAISE[sex][0] * 1000, LOWER_END_RAISE[sex][1] * 1000), flush=True)
-    if LOWER_OFFSET[sex] > 0:
+    if LOWER_OFFSET[sex] > 0 and sex not in LOWER_SHAPE:
         print("%s lower lids: margin raised by %.2f mm" % (sex, LOWER_OFFSET[sex] * 1000), flush=True)
     if LOWER_CUT[sex] > 0:
         print("%s lower lids: margin lowered by up to %.2f mm in the middle" % (sex, LOWER_CUT[sex] * 1000), flush=True)
+    if LOWER_STRIP_EVEN[sex]:
+        DL = DL + strip_even(P + D + DL, LAYERS, eyes, lid_ellipse(sex))
     D = D + DL
     P = P + D
     for e, ue in zip(eyes, U):

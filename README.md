@@ -20,7 +20,9 @@ silhouette as for the textures, in `work/refs/`). They are aligned like the text
 slider, default 1) scales both. They show only in the axis-aligned orthographic views (numpad 1 front; numpad 3 / Ctrl+numpad 3
 side, the side whose close-up was taken) with the overlays on, in front of the mesh, and match at the
 default body parameters (`Body_Height` etc. 0). The images are linked from the local `References/` and `work/refs/`
-(`scripts/build_refs.py` rebuilds them).
+(`scripts/build_refs.py` rebuilds them). Its 3D views clip from 1 mm to 10 m (`VIEW_CLIP` in `build_refs.py`): with
+Blender's default 0.01-1000 m an orthographic view's depth buffer has ~0.1 mm steps, and up close the lids' white rim
+faces where they enter the eyeball showed as a sawtooth.
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
 with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
@@ -57,16 +59,26 @@ down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deep
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
 the corners it is raised (`LOWER_END_RAISE`): on the male up to 0.6 mm by the inner corner, rising over a short
 stretch, so the edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder
-in the photo), and up to 0.8 mm by the outer corner; on the female 0.3 mm at both (her traced edge already rises
-steeply towards the corners). The whole lower lid is then raised (`LOWER_OFFSET`: 0.6 mm male, 0.75 mm female,
-fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept. On the male
+in the photo), and up to 0.8 mm by the outer corner. The whole male lower lid is then raised (`LOWER_OFFSET`, 0.6 mm,
+fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept. The female's
+lower margin is drawn instead of traced (`LOWER_SHAPE`, the cut above still applied): a straight edge from 2 to
+22.5 % of the way from the inner corner (~5 mm, 0.7-1.65 mm below the corner, reached from it by a short curve), then
+a steeper rise out of the middle, so it rises and then straightens out before the caruncle; through the middle and
+the outer half one smooth curve (C2 spline), its bend spread evenly up to the outer corner (the trace bent sharply
+about halfway out and ran flatter again beside the corner). Its lower lid's top (the strip between the margin
+and the lid's front edge, the lash line) is kept as tall as in the middle (~1.1 mm) on the inner half
+(`LOWER_STRIP_EVEN`): the front edge, the rows between in proportion and the crease a little, move up where it was
+taller (up to 1.2 mm; it grew to 2.2 mm towards the inner corner, poking up behind the lid's front); the drawn
+shape's change from the trace is carried to the lid's front in full (`SHAPE_FALLOFF`). On the male
 the upper margin's middle is on the landmark lid line (`UPPER_DROP` can raise or lower it, less towards the corners,
 which stay), its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
 lid); its height follows
 `(1 - |w|^p)^(UPPER_FULL / 2)` (`UPPER_FULL` 2 on the male, so 1 - |w|^p; p per half, `UPPER_POW`, inner / outer:
 2.4 on the inner half and 1.6 on the outer, w from the middle to each corner), so it falls slowly from its
 highest point (a broad top), the outer half lower than the inner, and both curve the same way all the way into the
-corners, without an inflection. The margin sits just outside the ball including the
+corners, without an inflection. The female's upper margin has the same form with p 2.4 on both halves (`UPPER_FULL`
+2; as a plain ellipse, `UPPER_FULL` 1, nearly all its bending was in the corners, ~18° per mm there against ~2° in
+the middle, now ~3-4° all along). The margin sits just outside the ball including the
 corneal bulge, so where the lid crosses the iris the cornea doesn't poke through it; towards the ends its depth goes
 smoothly over into the canthus depth (a smooth maximum of the two, `LID_DEPTH_SOFT`; a blend by distance from the
 ball's centre sank it ~1.5 mm back by the ball's outline, a notch by each corner). The eye opening is ~2.5 mm wider
@@ -75,7 +87,10 @@ on (`RIM_GROOVE`), the upper and lower rim go straight back from the margin and 
 a groove running into each corner, rather than being pulled onto the outline (which made the lid's inside there a
 block facing forward below the upper lid's ends, and left a gap below the corner line through which the head's
 inside showed); the groove's faces are white (the eye material, UVs from their direction from the ball's centre),
-so the white of the eye runs on along the margin into each corner instead of ending on the ball's round outline.
+so the white of the eye runs on along the margin into each corner instead of ending on the ball's round outline. The
+lower rim reaches the corner line only around the outline (0.4 mm either side of it) and goes straight back further
+in: slanted up towards the line there, its white faces showed in front of the ball as a jagged strip above the
+female's lowered inner lower margin.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
