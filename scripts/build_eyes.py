@@ -148,6 +148,8 @@ LOWER_SHAPE = {}
 # of a ring lying one behind the other keep apart.
 TRACED = {"female"}
 TRACE_FIT_DEG = 4
+TRACE_LOWER_DEG = 7     # the traced lower margin: a cubic (LOWER_FIT_DEG) flattened the drawn S-bend by the inner
+                        # corner by up to 0.16 mm; 7 keeps it (0.01-0.02 mm rms off the trace)
 LASH_UP = 0.0002
 THICK_POW = 0.5
 LID_ROUND = 0.75
@@ -456,7 +458,7 @@ def strip_even(P, layers, eyes, E):
 
 
 def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0), off=0.0, peak=0.0, full=1.0,
-             pw=(2.0, 2.0), shape=None, upper=None):
+             pw=(2.0, 2.0), shape=None, upper=None, low_deg=LOWER_FIT_DEG):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
@@ -474,7 +476,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
         if low is not None:                   # across the major axis onto the traced lower edge
             lo = np.sin(ue) < 0
             t = np.cos(ue)
-            zl = (lower_curve(E, low)(t) + end_raise(t, lift)
+            zl = (lower_curve(E, low, low_deg)(t) + end_raise(t, lift)
                   + off * 100 * smooth01((1 - np.abs(t)) / LOWER_OFFSET_FADE))
 
             def across(z):
@@ -811,10 +813,11 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     tr = f.get("eye_trace") if sex in TRACED else None
     D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, tr["lower"] if tr else f.get("lower_lid"), MID,
                      LOWER_CUT[sex], LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
-                     UPPER_POW[sex], LOWER_SHAPE.get(sex), tr["upper"] if tr else None)
+                     UPPER_POW[sex], LOWER_SHAPE.get(sex), tr["upper"] if tr else None,
+                     TRACE_LOWER_DEG if tr else LOWER_FIT_DEG)
     if tr:
         E_ = lid_ellipse(sex)
-        for part, deg in (("upper", TRACE_FIT_DEG), ("lower", LOWER_FIT_DEG)):
+        for part, deg in (("upper", TRACE_FIT_DEG), ("lower", TRACE_LOWER_DEG)):
             lx0, lz0 = ellipse_frame(E_, *np.array(tr[part]).T)
             res = lower_curve(E_, tr[part], deg)(np.clip(lx0 / E_[2], -1, 1)) - lz0
             print("%s %s lids: traced margin smoothed, %.3f mm rms (max %.3f) off the trace" % (

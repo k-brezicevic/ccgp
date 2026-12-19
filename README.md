@@ -66,7 +66,8 @@ The female's eye area is fitted to lines traced by hand on her head close-ups in
 (`LOWER_SHAPE` and the female's `LOWER_STRIP_EVEN` / `LOWER_CUT` / `LOWER_END_RAISE` / `LOWER_OFFSET` / `UPPER_*` are
 off for her; the code stays for later tweaks). The margins lie on the traced upper and lower lid edges (where the lids
 meet the white, the iris and the caruncle; the lower one between the caruncle and the outer corner is the
-`front.lower_lid` trace), smoothed like the male's lower margin (0.14 / 0.11 mm rms off the traces). Their corners
+`front.lower_lid` trace, since reshaped by drawing), smoothed (upper 0.12 mm rms off its trace; the lower with a
+7th-degree fit, `TRACE_LOWER_DEG`, 0.01 mm, so the drawn S-bend by the inner corner stays). Their corners
 are where the white ends at the outer corner (~2.5 mm further in than the landmark corner, which lay out on the
 lashes' dark wing) and 6 px (1.2 mm) short of the caruncle's tip at the inner one (past the ball's outline the rim
 groove showed as a deep pit). The rings around the margin follow the other traces, each vertex in its direction from

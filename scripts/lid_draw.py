@@ -11,8 +11,9 @@ over one eye or both, the whole line or just the part to change, and save over t
 
 read compares the drawing with <sex>_eyes_template.png, so only what was painted counts; takes each stroke's
 middle per column, and turns it into a shift of the traced line (in rows, by the position between the eye
-corners), eased out over TAPER px past the stroke's ends. The model is symmetric, so the shift goes onto both
-eyes (the mean of the two, where both were drawn on). The corners keep their columns: a stroke moves a line
+corners), eased out over TAPER px past the stroke's ends. The model is symmetric (both eyes' traces averaged): drawn
+on one eye, the other takes that eye's new line shape between its own corners where the stroke acts (a shift alone
+left its own bumps, which averaged half the drawn bends away); drawn on both, the mean shift goes onto both. The corners keep their columns: a stroke moves a line
 up and down, not the corners sideways. <sex>_eyes_result.png shows the old lines (thin) and the new (thick).
 """
 import sys, os, json, colorsys
@@ -128,6 +129,15 @@ def strokes(sex, box):
     return out, int(ch.sum()), int((paint & ~used).sum())
 
 
+def corner_frame(L):
+    """points (|x|, row) -> t along the corner line (-1..1 from the first to the last point), offset across it (px),
+    and the frame (centre, along, across, half-length)"""
+    p0, p1 = L[0], L[-1]
+    u = (p1 - p0) / np.linalg.norm(p1 - p0); n = np.array([-u[1], u[0]])
+    a = np.linalg.norm(p1 - p0) / 2; c = (p0 + p1) / 2
+    return ((L - c) @ u) / a, (L - c) @ n, (c, u, n, a)
+
+
 def midline(cols, rows, lo, hi):
     """a stroke's pixels inside columns lo..hi -> (cols, rows) of its middle, 4 samples per photo px, smoothed"""
     m = (cols >= lo) & (cols <= hi)
@@ -155,7 +165,7 @@ def read(sex, lm, apply):
     new = json.loads(json.dumps(tr))
     tt = np.linspace(0, 1, 17)
     for k, (cols, rows) in S.items():
-        shifts = []
+        shifts, drawn = [], []
         for e, eye in enumerate(tr[k]):
             ec, er = np.array(eye).T                                  # inner -> outer
             lo, hi = min(ec[0], ec[-1]), max(ec[0], ec[-1])
@@ -171,16 +181,32 @@ def read(sex, lm, apply):
             out = np.maximum(np.maximum(g[0] - pc, pc - g[-1]), 0)
             dd = dd * np.where(out < TAPER, 0.5 + 0.5 * np.cos(np.pi * out / TAPER), 0)   # ... and eased out
             shifts.append(dd)
+            drawn.append(e)
             print(f"  {k}, eye {e}: stroke over points {1 + int(np.argmin(abs(pc - (g[0] if ec[0] < ec[-1] else g[-1]))))}"
                   f"-{1 + int(np.argmin(abs(pc - (g[-1] if ec[0] < ec[-1] else g[0]))))},"
                   f" shift up to {abs(dd).max() * s_cm * 10:.2f} mm ({dd[np.argmax(abs(dd))]:+.1f} px)")
         if not shifts:
             print(f"  {k}: stroke too short, ignored")
             continue
-        dd = np.mean(shifts, 0)
-        for eye in new[k]:
-            for p, v in zip(eye, dd):
+        if len(drawn) == 1:                   # drawn on one eye: the other takes its shape (in its own corners)
+            e = drawn[0]
+            for p, v in zip(new[k][e], shifts[0]):
                 p[1] = round(p[1] + float(v), 1)
+            o = 1 - e
+            src, dst = np.array(new[k][e], float), np.array(tr[k][o], float)
+            src[:, 0] = np.abs(src[:, 0] - mid); dst[:, 0] = np.abs(dst[:, 0] - mid)
+            (ts, zs, _), (td, zd, (c, u, n, a)) = corner_frame(src), corner_frame(dst)
+            wt = np.clip(np.abs(shifts[0]) / max(np.abs(shifts[0]).max(), 1e-9) * 4, 0, 1)   # where the stroke acts
+            zn = zd + wt * (np.interp(td, ts, zs) * a / corner_frame(src)[2][3] - zd)
+            q = c + np.outer(td * a, u) + np.outer(zn, n)
+            side = 1 if np.mean(np.array(tr[k][o])[:, 0]) > mid else -1
+            new[k][o] = [[round(float(mid + side * x), 1), round(float(y), 1)] for x, y in q]
+            print(f"  {k}: the other eye takes the drawn shape (between its own corners)")
+        else:
+            dd = np.mean(shifts, 0)
+            for eye in new[k]:
+                for p, v in zip(eye, dd):
+                    p[1] = round(p[1] + float(v), 1)
     for e in range(2):                                                # the two margins meet at the corners
         for i in (0, -1):
             r = round((new["upper"][e][i][1] + new["lower"][e][i][1]) / 2, 1)
