@@ -147,7 +147,7 @@ LOWER_SHAPE = {}
 # Each ring is scaled onto its line (by direction, its distances from the centre over their binned mean), so vertices
 # of a ring lying one behind the other keep apart.
 TRACED = {"female"}
-TRACE_FIT_DEG = 4
+TRACE_FIT_DEG = 8       # the traced upper margin (4 cut the drawn turn by the outer corner by up to 0.26 mm; 8: 0.03)
 TRACE_LOWER_DEG = 7     # the traced lower margin: a cubic (LOWER_FIT_DEG) flattened the drawn S-bend by the inner
                         # corner by up to 0.16 mm; 7 keeps it (0.01-0.02 mm rms off the trace)
 LASH_UP = 0.0002

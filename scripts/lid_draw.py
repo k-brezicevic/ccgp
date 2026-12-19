@@ -13,8 +13,8 @@ read compares the drawing with <sex>_eyes_template.png, so only what was painted
 middle per column, and turns it into a shift of the traced line (in rows, by the position between the eye
 corners), eased out over TAPER px past the stroke's ends. The model is symmetric (both eyes' traces averaged): drawn
 on one eye, the other takes that eye's new line shape between its own corners where the stroke acts (a shift alone
-left its own bumps, which averaged half the drawn bends away); drawn on both, the mean shift goes onto both. The corners keep their columns: a stroke moves a line
-up and down, not the corners sideways. <sex>_eyes_result.png shows the old lines (thin) and the new (thick).
+left its own bumps, which averaged half the drawn bends away); drawn on both, the mean shift goes onto both. The corners
+stay where they are (the shift eases out over CORNER_PIN px towards them): a stroke moves a line between them. <sex>_eyes_result.png shows the old lines (thin) and the new (thick).
 """
 import sys, os, json, colorsys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +30,8 @@ TAPER = 4.0          # photo px over which a stroke's shift eases out past its e
 SMOOTH = 1.0         # photo px: Gaussian over the stroke's middle line (hand jitter)
 MIN_SPAN = 3.0       # photo px: shorter strokes are ignored
 HUE_TOL = 22         # degrees
+CORNER_PIN = 6.0     # photo px: the shift eases to none at the eye corners over this (a stroke ending short of or
+                     # past a corner moved the corner itself, and with it the other lid's end)
 # line -> (hue in degrees, colour drawn on the template)
 COLOURS = {"upper": (0, (1, 0, 0)), "lower": (235, (0.1, 0.2, 1)), "crease": (125, (0, 0.85, 0.2)),
            "lower_lash": (58, (1, 0.95, 0)), "fold": (300, (0.8, 0.2, 0.85))}
@@ -180,6 +182,8 @@ def read(sex, lm, apply):
             dd = np.interp(pc, g, d)                                  # held past the ends ...
             out = np.maximum(np.maximum(g[0] - pc, pc - g[-1]), 0)
             dd = dd * np.where(out < TAPER, 0.5 + 0.5 * np.cos(np.pi * out / TAPER), 0)   # ... and eased out
+            pin = np.clip(np.minimum(np.abs(pc - ec[0]), np.abs(pc - ec[-1])) / CORNER_PIN, 0, 1)
+            dd = dd * pin * pin * (3 - 2 * pin)                       # the corners stay
             shifts.append(dd)
             drawn.append(e)
             print(f"  {k}, eye {e}: stroke over points {1 + int(np.argmin(abs(pc - (g[0] if ec[0] < ec[-1] else g[-1]))))}"
