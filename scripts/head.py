@@ -258,6 +258,8 @@ def head_model(sex, lm):
             iris=avg(f["iris"]) if "iris" in f else None,
             lower_lid=[avg(pts) for pts in zip(*f["lower_lid"])] if "lower_lid" in f else None,
             cornea_front_y=ys_(s["cornea_front"][0]) if "cornea_front" in s else None,
+            eye_trace={k: [avg(pts) for pts in zip(*v)] for k, v in f["eye_trace"].items()} if "eye_trace" in f else None,
+            eye_trace_y={k: ys_(v[0]) for k, v in s["eye_trace"].items()} if "eye_trace" in s else None,
             ear_top=(ys_(s["ear_top"][0]), float(zc(s["ear_top"][1]))),
             ear_bottom=(ys_(s["ear_bottom"][0]), float(zc(s["ear_bottom"][1]))),
             ear_back=(ys_(s["ear_back"][0]), float(zc(s["ear_back"][1]))),

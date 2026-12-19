@@ -76,7 +76,7 @@ SHAPE_FALLOFF = (1.0, 1.0, 0.5, 0.2)
 # strip otherwise grew from 1.2 mm in the middle to 2.2 mm towards the inner corner, poking up behind the lid's front
 # (it grows to 2.4-4.5 mm towards the outer corner too, but there the lid's front curves away towards the corner:
 # raised, it folded over the rows behind it)
-LOWER_STRIP_EVEN = {"male": False, "female": True}
+LOWER_STRIP_EVEN = {"male": False, "female": False}
 STRIP_FRONT = 3                         # the ring of the lid's front edge (0: the margin)
 STRIP_WEIGHTS = (0.0, 1 / 3, 2 / 3, 1.0, 0.5, 0.15)
 STRIP_FADE = (0.7, 0.95)
@@ -93,13 +93,13 @@ LOWER_FIT_DEG = 3
 # the lower margin lowered further in the middle of the lid (a deeper curve, more of the ball showing): m at the
 # centre, (1 - u^2) along the lid (u: -1..1 corner to corner); only the subdivision's row next to the margin follows
 # (LOWER_CUT_MID of it), the rings beyond (the lid's front with the lashes' skin) stay: a larger opening
-LOWER_CUT = {"male": 0.0011, "female": 0.0011}
+LOWER_CUT = {"male": 0.0011, "female": 0.0}
 LOWER_CUT_MID = 0.5
 # the lower margin raised towards the corners (m, above the smoothed trace), (inner, outer): full over END_RAISE_FULL
 # of the way from the middle to the corner, rising over END_RAISE_RAMP before it (inner: short, a shoulder beside the
 # caruncle as in the photo, where the edge runs flat into the inner end of the white and then bends down), fading into
 # the corner itself over the last 0.1
-LOWER_END_RAISE = {"male": (0.0006, 0.0008), "female": (0.0003, 0.0003)}
+LOWER_END_RAISE = {"male": (0.0006, 0.0008), "female": (0.0, 0.0)}
 END_RAISE_FULL = (0.6, 0.75)
 # the upper margin lowered (m, in the middle; sin(u) along the lid, the corners stay): the landmark lid_top_row is the
 # lash line, above where the lid meets the ball in the photo; the lid then covers more of the iris
@@ -111,15 +111,15 @@ UPPER_PEAK = {"male": 0.0, "female": 0.0}
 # the upper margin's fullness: height (1 - w^2)^(UPPER_FULL / 2) along it (1: the ellipse; less: a rounder arch, higher
 # beside the middle and falling more steeply into both corners; 2: a parabola, more curved in the middle and running
 # flatter into the corners, like the lower lid)
-UPPER_FULL = {"male": 2.0, "female": 2.0}
+UPPER_FULL = {"male": 2.0, "female": 1.0}
 # the upper margin's halves (inner, outer): w^2 in the height above replaced by |w|^UPPER_POW (2: the plain curve;
 # more: a flatter top, falling more slowly from it and more steeply into the corner; less: lower, the middle and the
 # corner staying). Either way it curves the same way all the way into the corner, no inflection (t^2 times a factor
 # that lowered it towards the corner made it run flatter again just before it)
-UPPER_POW = {"male": (2.4, 1.6), "female": (2.4, 2.4)}
+UPPER_POW = {"male": (2.4, 1.6), "female": (2.0, 2.0)}
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
-LOWER_OFFSET = {"male": 0.0006, "female": 0.00075}
+LOWER_OFFSET = {"male": 0.0006, "female": 0.0}
 LOWER_OFFSET_FADE = 0.3
 END_RAISE_RAMP = (0.15, 0.35)
 # the lower margin drawn instead (per sex; replaces the smoothed trace, LOWER_END_RAISE and LOWER_OFFSET, LOWER_CUT
@@ -129,10 +129,35 @@ END_RAISE_RAMP = (0.15, 0.35)
 # negative below). The female: the edge rises from the middle towards the inner corner more steeply than the line,
 # then straightens out (2-22.5 % of the way from the inner corner, 0.7-1.65 mm below it) before dipping up into the
 # caruncle; the outer half evenly curved (the trace's bend at 40-60 % of the way and its flatter end beside the corner
-# smoothed out)
-LOWER_SHAPE = {"female": dict(line=((-0.96, -0.0007), (-0.55, -0.00165)),
-                              knots=((-0.4, -0.00258), (-0.3, -0.00305), (0.0, -0.00355), (0.3, -0.0033),
-                                     (0.6, -0.00205), (1.0, 0.0)))}
+# smoothed out). Was used for the female before her eye area was traced (TRACED); kept for later tweaks, e.g.
+#   "female": dict(line=((-0.96, -0.0007), (-0.55, -0.00165)),
+#                  knots=((-0.4, -0.00258), (-0.3, -0.00305), (0.0, -0.00355), (0.3, -0.0033), (0.6, -0.00205), (1.0, 0.0)))
+LOWER_SHAPE = {}
+# sexes whose eye area is fitted to hand traces of the head close-ups (face_landmarks.json front.eye_trace,
+# side.eye_trace) instead of the landmark ellipse and the hand-tuned shapes above (their values for that sex: neutral):
+# the lid margins onto the traced upper and lower margins (the corners where the white ends / at the caruncle's tip;
+# the upper smoothed like the lower, TRACE_FIT_DEG), then the rings around them by their direction from the opening's
+# centre onto the traced closed lines: ring 2 (the lid's front edge) onto the lash lines (upper: LASH_UP above the
+# margin, the lid's edge seen from the front), ring 1 (the subdivision's row) half way between, ring 3 onto the upper
+# crease and the fold under the lower lid (trace_rings). Depth: the lids' fronts (ring 2) in front of the margin by the
+# lid thickness of the side close-up at the middle of each lid (side.eye_trace: upper / lower_lid_front against the
+# margin there), (1 - t^2)^THICK_POW along the lid (none at the corners); ring 1 LID_ROUND of the way to it (a rounded
+# edge); the crease at the side close-up's crease_front behind the lid front, the fold FOLD_DEPTH of the way from the
+# lash line to the next ring out (both faded into the corners as the thickness). Rings 4, 5 get TRACE_FALLOFF of it.
+# Each ring is scaled onto its line (by direction, its distances from the centre over their binned mean), so vertices
+# of a ring lying one behind the other keep apart.
+TRACED = {"female"}
+TRACE_FIT_DEG = 4
+LASH_UP = 0.0002
+THICK_POW = 0.5
+LID_ROUND = 0.75
+FOLD_DEPTH = 0.5
+TRACE_FALLOFF = (0.5, 0.2)
+# rings 1-3 at least this far (m, on the opening's shape) outside the ring inside them (a smooth maximum,
+# TRACE_GAP_SOFT): by the corners the traced lines meet the margin's ends (the lash lines start at the corners, the
+# crease and the fold close past them), which folded the rings over the margin there
+TRACE_GAP = (0.0003, 0.0003, 0.001)
+TRACE_GAP_SOFT = 0.0003
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 
@@ -257,9 +282,24 @@ def rings(bm, loops, eye_free):
     return layers
 
 
+def trace_frame(tr):
+    """the traced margins' frame (TRACED): (cx, cz, a, up, dn, tilt), cm, as lid_ellipse: corner to corner (the
+    traced margins' ends), up / dn the margins' furthest points from the corner line"""
+    up, lo = np.array(tr["upper"]), np.array(tr["lower"])
+    ei, eo = (up[0] + lo[0]) / 2, (up[-1] + lo[-1]) / 2
+    cx, cz = (ei + eo) / 2
+    tilt = math.atan2(eo[1] - ei[1], eo[0] - ei[0])
+    E0 = (cx, cz, np.hypot(*(eo - ei)) / 2, 1.0, 1.0, tilt)
+    zu, zl = ellipse_frame(E0, *up.T)[1], ellipse_frame(E0, *lo.T)[1]
+    return E0[:3] + (float(zu.max()), float(-zl.min()), tilt)
+
+
 def lid_ellipse(sex):
-    """the lid-margin ellipse of face_build.build_eye for that sex's landmarks: (cx, cz, a, up, dn, tilt), cm"""
+    """the lid-margin ellipse of face_build.build_eye for that sex's landmarks: (cx, cz, a, up, dn, tilt), cm (TRACED:
+    the traced margins' frame)"""
     f = face_marks(sex)
+    if sex in TRACED and f.get("eye_trace"):
+        return trace_frame(f["eye_trace"])
     eo, ei = f["eye_outer"], f["eye_inner"]
     return ((eo[0] + ei[0]) / 2, (eo[1] + ei[1]) / 2, abs(eo[0] - ei[0]) / 2,
             f["lid_top"] - (eo[1] + ei[1]) / 2 - UPPER_DROP[sex] * 100,
@@ -286,6 +326,12 @@ def ellipse_xz(E, u, side, peak=0.0, full=1.0, pw=(2.0, 2.0)):
     w = (np.cos(u) - peak) / (1 - peak * np.cos(u))             # UPPER_PEAK
     ww = np.abs(w) ** np.where(w > 0, pw[1], pw[0])             # UPPER_POW
     z0 = np.where(s > 0, up * np.clip(1 - ww, 0, 1) ** (full / 2), dn * s)
+    return frame_xz(E, x0, z0, side)
+
+
+def frame_xz(E, x0, z0, side):
+    """coordinates along / across the corner line (cm) -> x, z (m) of the eye on that side"""
+    cx, cz, a, up, dn, t = E
     return np.stack([side * (cx + x0 * math.cos(t) - z0 * math.sin(t)), cz + x0 * math.sin(t) + z0 * math.cos(t)], 1) / 100
 
 
@@ -309,10 +355,10 @@ def carry(D, layers, nb, falloff, mid=frozenset(), mid_f=1.0):
     return D
 
 
-def lower_curve(E, low):
-    """the traced lower edge smoothed (LOWER_FIT_DEG): t (-1..1 along the major axis) -> z across it (cm)"""
+def lower_curve(E, low, deg=LOWER_FIT_DEG):
+    """the traced lower edge (or upper: TRACED) smoothed (deg): t (-1..1 along the major axis) -> z across it (cm)"""
     lx0, lz0 = ellipse_frame(E, *np.array(low).T)
-    basis = lambda t: np.stack([(1 - t * t) * t ** j for j in range(LOWER_FIT_DEG + 1)], -1)
+    basis = lambda t: np.stack([(1 - t * t) * t ** j for j in range(deg + 1)], -1)
     t = np.clip(lx0 / E[2], -1, 1)
     co = np.linalg.lstsq(basis(t), lz0, rcond=None)[0]
     return lambda t: basis(np.asarray(t)) @ co
@@ -400,15 +446,19 @@ def strip_even(P, layers, eyes, E):
 
 
 def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, lift=(0.0, 0.0), off=0.0, peak=0.0, full=1.0,
-             pw=(2.0, 2.0), shape=None):
+             pw=(2.0, 2.0), shape=None, upper=None):
     """change (n x 3, m) that puts the lid margins on the landmark ellipse E (x, z; u: each margin vertex's
     parameter on the male template's ellipse) and onto the balls (depth), carried outward by LID_FALLOFF; then the
     lower half in z onto `low` (front.lower_lid, cm: (|x|, z) from the inner to the outer corner), carried outward
-    by LOWER_FALLOFF"""
+    by LOWER_FALLOFF; `upper` (TRACED): the upper half onto that traced line (|x|, z cm) instead of the ellipse"""
     D, DL, DC, DS = np.zeros_like(P), np.zeros_like(P), np.zeros_like(P), np.zeros_like(P)
     for e, side, ue in zip(eyes, (1, -1), u):
         M = P[e["loop"]].copy()
         M[:, [0, 2]] = ellipse_xz(E, ue, side, peak, full, pw)
+        if upper is not None:
+            t = np.cos(ue)
+            M[:, [0, 2]] = np.where((np.sin(ue) > 0)[:, None],
+                                    frame_xz(E, E[2] * t, lower_curve(E, upper, TRACE_FIT_DEG)(t), side), M[:, [0, 2]])
         M[:, 1] = lid_depth(M, e["centre"], corner)
         D[e["loop"]] = M - P[e["loop"]]
         if low is not None:                   # across the major axis onto the traced lower edge
@@ -441,6 +491,83 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
             carry(DL, layers, nb, LOWER_FALLOFF, mid, MID_FALLOFF[1])
             + carry(DS, layers, nb, SHAPE_FALLOFF, mid, 1.0)
             + carry(DC, layers, nb, (0.0,), mid, LOWER_CUT_MID))
+
+
+def trace_rings(P, layers, nb, eyes, E, tr, ty):
+    """change (n x 3, m) that puts rings 1-3 around the lid margins onto the traced lines and depths (TRACED; P: the
+    positions with the margins fitted, m), carried on to rings 4, 5 (TRACE_FALLOFF)"""
+    DT = np.zeros_like(P)
+    cx, cz, a, up, dn, tilt = E
+    k = a / ((up + dn) / 2)                   # directions on the opening's shape: across the corner line scaled
+    tt = np.linspace(-1, 1, 81)
+    upper = np.stack([a * tt, lower_curve(E, tr["upper"], TRACE_FIT_DEG)(tt)], 1)
+    line = lambda pts: np.stack(ellipse_frame(E, *np.array(pts).T), 1)
+    closed = {2: np.concatenate([line(tr["lower_lash"]), (upper + [0, LASH_UP * 100])[::-1]]),
+              3: np.concatenate([line(tr["fold"]), line(tr["crease"])[::-1]])}
+
+    def polar(F):                             # frame coordinates (cm) -> direction, distance (scaled)
+        return np.arctan2(F[:, 1] * k, F[:, 0]), np.hypot(F[:, 0], F[:, 1] * k)
+
+    def around(ph, v):                        # values by direction -> a periodic interpolation
+        return lambda q: np.interp(q, ph, v, period=2 * np.pi)
+
+    def mean_radius(ph, rho, n=36):           # a ring's mean distance by direction (binned, smoothed, periodic)
+        b = np.floor((ph + np.pi) / (2 * np.pi) * n).astype(int) % n
+        c = (np.arange(n) + 0.5) / n * 2 * np.pi - np.pi
+        have = np.array([np.any(b == j) for j in range(n)])
+        m = np.array([rho[b == j].mean() if h else 0.0 for j, h in enumerate(have)])
+        m = np.interp(c, c[have], m[have], period=2 * np.pi)
+        m = (np.roll(m, 1) + 2 * m + np.roll(m, -1)) / 4
+        return around(c, m)
+
+    def radius(F):                            # closed line -> distance by direction
+        F = np.concatenate([F, F[:1]])
+        d = np.concatenate([np.linspace(F[i], F[i + 1], 24, endpoint=False) for i in range(len(F) - 1)])
+        return around(*polar(d))
+    Rl = {r: radius(F) for r, F in closed.items()}
+    yf = {kk: ty[kk] / 100 for kk in ty}      # side close-up depths (m)
+    for e, side in zip(eyes, (1, -1)):
+        def frame(idx):
+            return np.stack(ellipse_frame(E, np.abs(P[idx, 0]) * 100, P[idx, 2] * 100), 1)
+        ring = [np.array([i for i in layers[r] if np.sign(P[i, 0]) == side]) for r in range(5)]
+        ph0, r0 = polar(frame(ring[0]))
+        R0, Y0 = around(ph0, r0), around(ph0, P[ring[0], 1])
+        Y4 = around(polar(frame(ring[4]))[0], P[ring[4], 1])
+        T = (Y0(math.pi / 2) - yf["upper_lid_front"], Y0(-math.pi / 2) - yf["lower_lid_front"])
+        T = (max(T[0], 0.0), max(T[1], 0.0))
+        for r in (1, 2, 3):
+            idx = ring[r]
+            ph, rho = polar(frame(idx))
+            scale = rho / mean_radius(ph, rho)(ph)   # each vertex's place in its ring kept (onto the line itself, vertices
+            g, sg = np.cumsum(TRACE_GAP) * 100, TRACE_GAP_SOFT * 100
+            soft = lambda v, lo: 0.5 * (v + lo + np.sqrt((v - lo) ** 2 + sg * sg))
+            r2 = soft(Rl[2](ph), R0(ph) + g[1])
+            rad = {1: soft(0.5 * (R0(ph) + r2) * scale, R0(ph) + g[0]), 2: soft(r2 * scale, R0(ph) + g[1]),
+                   3: soft(Rl[3](ph) * scale, r2 + TRACE_GAP[2] * 100)}[r]  # in one direction collapsed into one)
+            x0, z0 = rad * np.cos(ph), rad * np.sin(ph) / k
+            w = np.clip(1 - (x0 / a) ** 2, 0, 1) ** THICK_POW
+            hi = z0 > 0
+            y0 = Y0(ph)
+            y2 = y0 - np.where(hi, T[0], T[1]) * w
+            if r == 1:
+                y = y0 + LID_ROUND * (y2 - y0)
+            elif r == 2:
+                y = y2
+            else:
+                y = np.where(hi, y2 + (yf["crease_front"] - yf["upper_lid_front"]), y2 + FOLD_DEPTH * (Y4(ph) - y2))
+                y = w * y + (1 - w) * P[idx, 1]
+            Q = np.concatenate([frame_xz(E, x0, z0, side), y[:, None]], 1)[:, [0, 2, 1]]
+            DT[idx] = Q - P[idx]
+        print("   traced rings, eye %+d: lid thickness %.2f mm upper, %.2f mm lower (side close-up); rings 1-3 moved "
+              "up to %.2f mm" % (side, T[0] * 1000, T[1] * 1000,
+                                 np.linalg.norm(DT[np.concatenate(ring[1:4])], axis=1).max() * 1000), flush=True)
+    done = set(i for r in range(4) for i in layers[r])
+    for f, layer in zip(TRACE_FALLOFF, layers[4:]):
+        for i in layer:
+            inner = [j for j in nb[i] if j in done]
+            DT[i] = f * DT[inner].mean(0)
+        done |= set(layer)
+    return DT
 
 
 def lid_faces(bm, loops, P, part):
@@ -663,10 +790,19 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     corner = (eyes[0]["centre"][1] * 100 - f["eye_outer_y"]) / 100
     if sex == "male":                         # margin vertex positions along the lid ellipse: the male template's
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
-    D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, f.get("lower_lid"), MID, LOWER_CUT[sex],
-                    LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
-                    UPPER_POW[sex], LOWER_SHAPE.get(sex))
-    if sex in LOWER_SHAPE:
+    tr = f.get("eye_trace") if sex in TRACED else None
+    D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, tr["lower"] if tr else f.get("lower_lid"), MID,
+                     LOWER_CUT[sex], LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
+                     UPPER_POW[sex], LOWER_SHAPE.get(sex), tr["upper"] if tr else None)
+    if tr:
+        E_ = lid_ellipse(sex)
+        for part, deg in (("upper", TRACE_FIT_DEG), ("lower", LOWER_FIT_DEG)):
+            lx0, lz0 = ellipse_frame(E_, *np.array(tr[part]).T)
+            res = lower_curve(E_, tr[part], deg)(np.clip(lx0 / E_[2], -1, 1)) - lz0
+            print("%s %s lids: traced margin smoothed, %.3f mm rms (max %.3f) off the trace" % (
+                sex, part, np.sqrt(np.mean(res ** 2)) * 10, np.abs(res).max() * 10), flush=True)
+        DL = DL + trace_rings(P + D + DL, LAYERS, NB, eyes, E_, tr, f["eye_trace_y"])
+    elif sex in LOWER_SHAPE:
         print("%s lower lids: margin drawn (LOWER_SHAPE), straight from %.0f to %.0f %% of the way from the inner "
               "corner" % (sex, (LOWER_SHAPE[sex]["line"][0][0] + 1) * 50, (LOWER_SHAPE[sex]["line"][1][0] + 1) * 50),
               flush=True)

@@ -54,31 +54,38 @@ then those along the upper margin (21 instead of 11 there too).
 The inner rim of both lids runs straight back from the margin onto the ball (not in towards the ball's centre), so
 in front view the visible eyeball reaches right to the margin all the way to its ends, without a step (towards the
 centre, the upper rim covered a wedge of the ball by each end, where the margin lies well in front of it: a notch
-and a steep end on the edge). On both the lower margin goes a further 1.1 mm
+and a steep end on the edge). On the male the lower margin goes a further 1.1 mm
 down in the middle of the lid (`LOWER_CUT`, less towards the corners) for a deeper curve: only the margin moves (the
 row next to it half as much), the lid in front of it with the lashes' skin stays, so the opening is larger; towards
 the corners it is raised (`LOWER_END_RAISE`): on the male up to 0.6 mm by the inner corner, rising over a short
 stretch, so the edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder
 in the photo), and up to 0.8 mm by the outer corner. The whole male lower lid is then raised (`LOWER_OFFSET`, 0.6 mm,
-fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept. The female's
-lower margin is drawn instead of traced (`LOWER_SHAPE`, the cut above still applied): a straight edge from 2 to
-22.5 % of the way from the inner corner (~5 mm, 0.7-1.65 mm below the corner, reached from it by a short curve), then
-a steeper rise out of the middle, so it rises and then straightens out before the caruncle; through the middle and
-the outer half one smooth curve (C2 spline), its bend spread evenly up to the outer corner (the trace bent sharply
-about halfway out and ran flatter again beside the corner). Its lower lid's top (the strip between the margin
-and the lid's front edge, the lash line) is kept as tall as in the middle (~1.1 mm) on the inner half
-(`LOWER_STRIP_EVEN`): the front edge, the rows between in proportion and the crease a little, move up where it was
-taller (up to 1.2 mm; it grew to 2.2 mm towards the inner corner, poking up behind the lid's front); the drawn
-shape's change from the trace is carried to the lid's front in full (`SHAPE_FALLOFF`). On the male
+fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept.
+The female's eye area is fitted to lines traced by hand on her head close-ups instead (`TRACED`;
+`front.eye_trace` / `side.eye_trace` in `scripts/face_landmarks.json`), without the hand-tuned shapes above
+(`LOWER_SHAPE` and the female's `LOWER_STRIP_EVEN` / `LOWER_CUT` / `LOWER_END_RAISE` / `LOWER_OFFSET` / `UPPER_*` are
+off for her; the code stays for later tweaks). The margins lie on the traced upper and lower lid edges (where the lids
+meet the white, the iris and the caruncle; the lower one between the caruncle and the outer corner is the
+`front.lower_lid` trace), smoothed like the male's lower margin (0.14 / 0.11 mm rms off the traces). Their corners
+are where the white ends at the outer corner (~2.5 mm further in than the landmark corner, which lay out on the
+lashes' dark wing) and 6 px (1.2 mm) short of the caruncle's tip at the inner one (past the ball's outline the rim
+groove showed as a deep pit). The rings around the margin follow the other traces, each vertex in its direction from
+the opening's centre, each ring scaled onto its line (so vertices lying one behind the other keep apart): the
+lid's front edge (ring 2) on the lash lines (the lower lash line; the upper lid's edge 0.2 mm above its margin, as
+seen from the front), the subdivision's row between them, ring 3 on the upper lid crease and the fold under the
+lower lid, keeping a minimum distance from the ring inside it towards the corners (`TRACE_GAP`); rings 4 and 5 get
+half and a fifth of that move. In depth the lids' fronts stand in front of the margin by the lid thickness the side
+close-up shows at the middle of each lid (1.4 mm upper, 1.2 mm lower, tapering to none at the corners), the row
+between three quarters of the way (a rounded edge); the crease sits a little behind the upper lid's front as in the
+side photo, the fold halfway out to the next ring. Her eyeball sits ~1.4 mm further forward than before:
+`side.cornea_front` is now the front of the dark iris in the side close-up (it was on its back edge). On the male
 the upper margin's middle is on the landmark lid line (`UPPER_DROP` can raise or lower it, less towards the corners,
 which stay), its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
 lid); its height follows
 `(1 - |w|^p)^(UPPER_FULL / 2)` (`UPPER_FULL` 2 on the male, so 1 - |w|^p; p per half, `UPPER_POW`, inner / outer:
 2.4 on the inner half and 1.6 on the outer, w from the middle to each corner), so it falls slowly from its
 highest point (a broad top), the outer half lower than the inner, and both curve the same way all the way into the
-corners, without an inflection. The female's upper margin has the same form with p 2.4 on both halves (`UPPER_FULL`
-2; as a plain ellipse, `UPPER_FULL` 1, nearly all its bending was in the corners, ~18° per mm there against ~2° in
-the middle, now ~3-4° all along). The margin sits just outside the ball including the
+corners, without an inflection. The margin sits just outside the ball including the
 corneal bulge, so where the lid crosses the iris the cornea doesn't poke through it; towards the ends its depth goes
 smoothly over into the canthus depth (a smooth maximum of the two, `LID_DEPTH_SOFT`; a blend by distance from the
 ball's centre sank it ~1.5 mm back by the ball's outline, a notch by each corner). The eye opening is ~2.5 mm wider
@@ -89,8 +96,8 @@ block facing forward below the upper lid's ends, and left a gap below the corner
 inside showed); the groove's faces are white (the eye material, UVs from their direction from the ball's centre),
 so the white of the eye runs on along the margin into each corner instead of ending on the ball's round outline. The
 lower rim reaches the corner line only around the outline (0.4 mm either side of it) and goes straight back further
-in: slanted up towards the line there, its white faces showed in front of the ball as a jagged strip above the
-female's lowered inner lower margin.
+in: slanted up towards the line there, its white faces showed in front of the ball as a jagged strip above a
+lowered inner lower margin.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
