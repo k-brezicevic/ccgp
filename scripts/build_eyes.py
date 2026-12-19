@@ -158,6 +158,16 @@ TRACE_FALLOFF = (0.5, 0.2)
 # crease and the fold close past them), which folded the rings over the margin there
 TRACE_GAP = (0.0003, 0.0003, 0.001)
 TRACE_GAP_SOFT = 0.0003
+# the rows of the upper lid spaced as the male's: rings 1, 2 this far (m, seen from the front, across the margin)
+# outside the upper margin and parallel to it (the male's rows lie 0.7 mm apart; with ring 2 LASH_UP above the margin
+# and ring 1 between, the female's lay 0.3 and 0.15 mm apart, down to 0.02 mm, so that their small irregularities
+# showed as jagged, crossing rows next to the ball). Towards the corners eased into TRACE_GAP (full from UPPER_ROWS_FULL,
+# the sine of the direction above the corner line, on the opening's shape), where the lid has no thickness.
+# ROW_EVEN: a vertex's place in its ring (rings 1, 2) within this of the ring's mean distance is dropped, so the rows
+# run smooth; only a vertex lying behind another of its ring (further off) keeps its distance
+UPPER_ROWS = (0.0007, 0.0014)
+UPPER_ROWS_FULL = 0.35
+ROW_EVEN = 0.03
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
 
@@ -540,10 +550,18 @@ def trace_rings(P, layers, nb, eyes, E, tr, ty):
             ph, rho = polar(frame(idx))
             scale = rho / mean_radius(ph, rho)(ph)   # each vertex's place in its ring kept (onto the line itself, vertices
             g, sg = np.cumsum(TRACE_GAP) * 100, TRACE_GAP_SOFT * 100
+            if r < 3:
+                scale = 1 + np.sign(scale - 1) * np.maximum(np.abs(scale - 1) - ROW_EVEN, 0)
             soft = lambda v, lo: 0.5 * (v + lo + np.sqrt((v - lo) ** 2 + sg * sg))
             r2 = soft(Rl[2](ph), R0(ph) + g[1])
             rad = {1: soft(0.5 * (R0(ph) + r2) * scale, R0(ph) + g[0]), 2: soft(r2 * scale, R0(ph) + g[1]),
                    3: soft(Rl[3](ph) * scale, r2 + TRACE_GAP[2] * 100)}[r]  # in one direction collapsed into one)
+            if r < 3:                          # the upper lid's rows parallel to its margin
+                up_ = np.clip(np.sin(ph) / UPPER_ROWS_FULL, 0, 1)
+                up_ = up_ * up_ * (3 - 2 * up_)
+                across = np.hypot(np.cos(ph), k * np.sin(ph))      # a distance across the margin -> along the direction
+                rows = (R0(ph) + (1 - up_) * g[r - 1] + up_ * UPPER_ROWS[r - 1] * 100 * across) * scale
+                rad = np.where(np.sin(ph) > 0, rows, rad)
             x0, z0 = rad * np.cos(ph), rad * np.sin(ph) / k
             w = np.clip(1 - (x0 / a) ** 2, 0, 1) ** THICK_POW
             hi = z0 > 0
@@ -826,7 +844,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     for e, ue in zip(eyes, U):
         e["rim"], e["white"] = rim_points(P[e["loop"]], e["centre"])
     D = D - last                              # the change to the file's positions
-    geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks)
+    geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks, P=P.copy())
     for e, side in zip(eyes, "rl"):
         d = np.linalg.norm(P[e["loop"]] - e["centre"], axis=1)
         dl = D[e["loop"], 1] * 100
@@ -894,13 +912,18 @@ def build(blend, obj_name, sexes):
     for v, d in zip(bm.verts, geo[sexes[0]]["low"]):          # this run's lower lid offset (base_shared: the male's)
         v[low_lay] = Vector(d)
     moved = np.nonzero(np.abs(geo["male"]["D"]).max(1) + np.abs(geo["female"]["D"]).max(1) > 0)[0]
+    deform = bm.verts.layers.deform.verify()
+    if len(sexes) == 2:                                       # and every lid subdivision vertex (see below)
+        moved = np.union1d(moved, [v.index for v in bm.verts if v[sub_lay] > 0]).astype(int)
     for i in moved:                                           # lids onto the balls
         v = bm.verts[i]
         v.co += Vector(geo[sexes[0]]["D"][i])
-        if len(sexes) == 2:                                   # base_shared: Basis = male, Body_Sex += female change
-            v[shape["Basis"]] = v.co.copy()
-            v[shape["Body_Sex"]] += Vector(geo["female"]["D"][i])
-    deform = bm.verts.layers.deform.verify()
+        if len(sexes) == 2:                                   # base_shared: Basis = male, Body_Sex = female, joint-
+            v[shape["Basis"]] = v.co.copy()                   # compensated like the rims and balls. Set, not added
+            skin = sum((w * OFF[ob.vertex_groups[g].name] for g, w in v[deform].items()), np.zeros(3))
+            v[shape["Body_Sex"]] = Vector(geo["female"]["P"][i] - skin)   # to: the subdivision vertices' Body_Sex
+            # came from interpolating the key when the lids were subdivided, up to 0.9 mm off female_base, and adding
+            # each run's change kept that (a wavy lid edge against the ball at Body_Sex 1)
     uvl = bm.loops.layers.uv["UVMap"]
     eye_lay = bm.verts.layers.int["eye"]
     Pn = eye_points(sexes[0])

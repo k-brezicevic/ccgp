@@ -71,8 +71,10 @@ are where the white ends at the outer corner (~2.5 mm further in than the landma
 lashes' dark wing) and 6 px (1.2 mm) short of the caruncle's tip at the inner one (past the ball's outline the rim
 groove showed as a deep pit). The rings around the margin follow the other traces, each vertex in its direction from
 the opening's centre, each ring scaled onto its line (so vertices lying one behind the other keep apart): the
-lid's front edge (ring 2) on the lash lines (the lower lash line; the upper lid's edge 0.2 mm above its margin, as
-seen from the front), the subdivision's row between them, ring 3 on the upper lid crease and the fold under the
+lid's front edge (ring 2) on the lower lash line, the subdivision's row between it and the margin; on the upper lid
+both rows parallel to the margin, 0.7 and 1.4 mm outside it as seen from the front (`UPPER_ROWS`: the male's row
+spacing; 0.2 mm above the margin and half way, they lay 0.3 and 0.15 mm apart and their small irregularities showed
+as jagged, crossing rows next to the ball), a vertex's own small offset in its row dropped (`ROW_EVEN`); ring 3 on the upper lid crease and the fold under the
 lower lid, keeping a minimum distance from the ring inside it towards the corners (`TRACE_GAP`); rings 4 and 5 get
 half and a fifth of that move. In depth the lids' fronts stand in front of the margin by the lid thickness the side
 close-up shows at the middle of each lid (1.4 mm upper, 1.2 mm lower, tapering to none at the corners), the row
@@ -100,6 +102,10 @@ in: slanted up towards the line there, its white faces showed in front of the ba
 lowered inner lower margin.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
+
+To change the traced lines, draw over them: `scripts/lid_draw.py` writes `work/lid_draw/female_eyes.png` (both eyes
+enlarged, a 1 mm grid, the current lines and numbered margin points), reads back strokes painted on it in the lines'
+colours, and stores them in `front.eye_trace` (see the script's docstring).
 
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the
