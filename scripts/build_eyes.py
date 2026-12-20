@@ -116,7 +116,7 @@ UPPER_FULL = {"male": 2.0, "female": 1.0}
 # more: a flatter top, falling more slowly from it and more steeply into the corner; less: lower, the middle and the
 # corner staying). Either way it curves the same way all the way into the corner, no inflection (t^2 times a factor
 # that lowered it towards the corner made it run flatter again just before it)
-UPPER_POW = {"male": (2.4, 1.6), "female": (2.0, 2.0)}
+UPPER_POW = {"male": (2.4, 1.4), "female": (2.0, 2.0)}
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
 LOWER_OFFSET = {"male": 0.0006, "female": 0.0}

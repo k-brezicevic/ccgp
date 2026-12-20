@@ -45,7 +45,7 @@ material slot `Eye` with its own 0-1 UV square (pupil at the centre). The ball i
 its centre at the iris of the front photo, the corneal apex at the cornea of the side photo, looking straight ahead.
 The iris and pupil are sized as measured on the front photos (`EYE_IRIS_MM`, `EYE_PUPIL_MM` in `scripts/common.py`;
 circles fitted to where the brightness crosses half way between iris and white, pupil and iris): iris 11.5 mm male,
-10.0 mm female (smaller than the measured 11.9 / 10.8, by eye); pupil 4.0 mm male, 3.55 mm female. The corneal bulge spans the iris.
+9.7 mm female (smaller than the measured 11.9 / 10.8, by eye); pupil 4.0 mm male, 3.55 mm female. The corneal bulge spans the iris.
 The lids are fitted to it (the photo hull filled the sockets): the lid margin follows the eye outline of the front
 photo and lies on the ball, 0.3 mm off it, reaching the canthus depth of the side photo at the corners; the next
 rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge of the eye opening traced in the
@@ -90,7 +90,7 @@ the upper margin's middle is on the landmark lid line (`UPPER_DROP` can raise or
 which stay), its highest point midway between the corners, over the iris centre (`UPPER_PEAK` can move it along the
 lid); its height follows
 `(1 - |w|^p)^(UPPER_FULL / 2)` (`UPPER_FULL` 2 on the male, so 1 - |w|^p; p per half, `UPPER_POW`, inner / outer:
-2.4 on the inner half and 1.6 on the outer, w from the middle to each corner), so it falls slowly from its
+2.4 on the inner half and 1.4 on the outer, w from the middle to each corner), so it falls slowly from its
 highest point (a broad top), the outer half lower than the inner, and both curve the same way all the way into the
 corners, without an inflection. The margin sits just outside the ball including the
 corneal bulge, so where the lid crosses the iris the cornea doesn't poke through it; towards the ends its depth goes

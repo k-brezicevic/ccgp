@@ -25,7 +25,7 @@ EYE_R_MM, CORNEA_MM = 12.0, 1.0     # eyeball radius, corneal bulge (apex height
 # iris and pupil diameters as seen in the front close-ups (mm): circles fitted to where the brightness crosses half
 # way between iris and sclera / pupil and iris (the limbus on the arcs clear of the lids, the pupil on its lower arc,
 # clear of the lid shadow and the highlights); both eyes averaged. The irises smaller than the measured 11.9 / 10.8 (by eye)
-EYE_IRIS_MM = {"male": 11.5, "female": 10.0}
+EYE_IRIS_MM = {"male": 11.5, "female": 9.7}
 EYE_PUPIL_MM = {"male": 4.0, "female": 3.55}
 
 
