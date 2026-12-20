@@ -43,6 +43,9 @@ Eyes: the lid openings are open, with an inner lid rim (a strip from the lid mar
 shows), and each holds an eyeball (12 mm radius, 1 mm corneal bulge, 24 x 16 segments, pole forward) in the third
 material slot `Eye` with its own 0-1 UV square (pupil at the centre). The ball is placed from the head close-ups:
 its centre at the iris of the front photo, the corneal apex at the cornea of the side photo, looking straight ahead.
+The iris and pupil are sized as measured on the front photos (`EYE_IRIS_MM`, `EYE_PUPIL_MM` in `scripts/common.py`;
+circles fitted to where the brightness crosses half way between iris and white, pupil and iris): iris 11.5 mm male,
+10.0 mm female (smaller than the measured 11.9 / 10.8, by eye); pupil 4.0 mm male, 3.55 mm female. The corneal bulge spans the iris.
 The lids are fitted to it (the photo hull filled the sockets): the lid margin follows the eye outline of the front
 photo and lies on the ball, 0.3 mm off it, reaching the canthus depth of the side photo at the corners; the next
 rings (lid, crease, orbital rim) follow. The lower margin lies on the lower edge of the eye opening traced in the

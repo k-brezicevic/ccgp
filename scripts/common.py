@@ -4,7 +4,7 @@ World convention (Blender): Z up, feet on Z=0, character faces -Y, character's l
 Units: centimetres in analysis, metres in the .blend (scale 0.01 at the end).
 Front photo: image right = +X.  Side photo: face points image-left, image right = +Y.
 """
-import os, json
+import os, json, math
 import numpy as np
 import imgutil as iu
 
@@ -18,9 +18,33 @@ os.makedirs(OUTPUT, exist_ok=True)
 
 HEIGHT = {"male": 178.0, "female": 165.0}
 # eyeball UVs (build_eyes.py) and texture (build_textures.py): UV radius = 0.5 (theta / pi)^EYE_UV_POW around the
-# front pole (theta: angle from the gaze axis); the cornea / iris edge at EYE_IRIS_DEG
+# front pole (theta: angle from the gaze axis); the cornea / iris edge at eye_iris_deg(sex), the pupil's at
+# eye_pupil_deg(sex)
 EYE_UV_POW = 0.6
-EYE_IRIS_DEG = 30.0
+EYE_R_MM, CORNEA_MM = 12.0, 1.0     # eyeball radius, corneal bulge (apex height over the ball)
+# iris and pupil diameters as seen in the front close-ups (mm): circles fitted to where the brightness crosses half
+# way between iris and sclera / pupil and iris (the limbus on the arcs clear of the lids, the pupil on its lower arc,
+# clear of the lid shadow and the highlights); both eyes averaged. The irises smaller than the measured 11.9 / 10.8 (by eye)
+EYE_IRIS_MM = {"male": 11.5, "female": 10.0}
+EYE_PUPIL_MM = {"male": 4.0, "female": 3.55}
+
+
+def eye_iris_deg(sex):
+    """angle of the iris edge (= the corneal bulge's edge) from the gaze axis"""
+    return math.degrees(math.asin(EYE_IRIS_MM[sex] / 2 / EYE_R_MM))
+
+
+def eye_pupil_deg(sex):
+    """angle of the pupil edge from the gaze axis: where the bulged surface lies EYE_PUPIL_MM / 2 off the axis"""
+    tc = math.radians(eye_iris_deg(sex))
+    def off_axis(th):
+        t = (math.cos(th) - math.cos(tc)) / (1 - math.cos(tc))
+        return (EYE_R_MM + CORNEA_MM * t * t * (3 - 2 * t)) * math.sin(th)
+    lo, hi = 0.0, tc
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if off_axis(mid) < EYE_PUPIL_MM[sex] / 2 else (lo, mid)
+    return math.degrees(lo)
 LASH_V_UP = (0.52, 0.98)  # eyelash cards (build_lashes.py, build_textures.lash_texture): v of the root and
 LASH_V_LO = (0.48, 0.02)  # the tip, upper lid in the upper half of the UV square, lower lid in the lower half
 TRI_BUDGET = (5000, 10000)

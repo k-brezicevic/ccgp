@@ -51,8 +51,8 @@ import head as HEAD  # noqa: E402
 import profile_fit as PF  # noqa: E402
 from fbx_export import export_ue_fbx  # noqa: E402
 
-EYE_R = 0.0120          # m, eyeball radius (adult ~12 mm)
-CORNEA = (C.EYE_IRIS_DEG, 0.0010)  # corneal bulge: angular radius (deg, = the iris edge in the texture), apex height (m)
+EYE_R = C.EYE_R_MM / 1000     # m, eyeball radius (adult ~12 mm)
+CORNEA_H = C.CORNEA_MM / 1000  # m, corneal bulge apex height; its angular radius: the iris edge, C.eye_iris_deg(sex)
 GAP = 0.0003            # lid margin outside the ball
 LID_DEPTH_SOFT = 0.0008  # m: the rounding where the margin's depth goes from on the ball to the corners' (lid_depth)
 RIM_IN = 0.0004         # the rim's inner edge: this far inside the ball surface (tucked in, no gap)
@@ -174,9 +174,10 @@ BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", 
           ("base_shared", "base", ("male", "female")))
 
 
-def ball_radius(theta):
-    """radius of the eyeball surface at angle theta from the front axis (corneal bulge, smooth to 0 at its edge)"""
-    tc, h = math.radians(CORNEA[0]), CORNEA[1]
+def ball_radius(theta, tc_deg):
+    """radius of the eyeball surface at angle theta from the front axis (corneal bulge out to tc_deg, the iris
+    edge, smooth to 0 there)"""
+    tc, h = math.radians(tc_deg), CORNEA_H
     t = np.clip((np.cos(theta) - math.cos(tc)) / (1 - math.cos(tc)), 0, 1)
     return EYE_R + h * t * t * (3 - 2 * t)
 
@@ -261,10 +262,10 @@ def place(sex, side):
     the visible iris edge; the corneal apex is CORNEA_AHEAD in front of it)"""
     f = face_marks(sex)
     apex = f["cornea_front_y"] - CORNEA_AHEAD * 100
-    return np.array([side * f["iris"][0], apex + (EYE_R + CORNEA[1]) * 100, f["iris"][1]]) / 100
+    return np.array([side * f["iris"][0], apex + (EYE_R + CORNEA_H) * 100, f["iris"][1]]) / 100
 
 
-def lid_depth(M, c, corner):
+def lid_depth(M, c, corner, tc):
     """lid margin depth (y, m) for margin points M (x, z kept): on the ball (GAP outside) where the ball is behind
     them (over the corneal bulge too, where the lid crosses the iris), and towards the ends, where the ball falls
     away behind them, `corner` (m in front of the ball centre: the canthi, from the side close-up's outer eye
@@ -272,7 +273,7 @@ def lid_depth(M, c, corner):
     blend by distance from the ball's centre sank the margin ~1.5 mm back by the ball's outline: a notch by each
     corner)"""
     rho = np.hypot(M[:, 0] - c[0], M[:, 2] - c[2])
-    rg = ball_radius(np.arcsin(np.clip(rho / EYE_R, 0, 1))) + GAP
+    rg = ball_radius(np.arcsin(np.clip(rho / EYE_R, 0, 1)), tc) + GAP
     on_ball = np.sqrt(np.maximum(rg * rg - rho * rho, 0))
     k = LID_DEPTH_SOFT
     return c[1] - 0.5 * (on_ball + corner + np.sqrt((on_ball - corner) ** 2 + k * k))
@@ -471,7 +472,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
             t = np.cos(ue)
             M[:, [0, 2]] = np.where((np.sin(ue) > 0)[:, None],
                                     frame_xz(E, E[2] * t, lower_curve(E, upper, TRACE_FIT_DEG)(t), side), M[:, [0, 2]])
-        M[:, 1] = lid_depth(M, e["centre"], corner)
+        M[:, 1] = lid_depth(M, e["centre"], corner, e["tc"])
         D[e["loop"]] = M - P[e["loop"]]
         if low is not None:                   # across the major axis onto the traced lower edge
             lo = np.sin(ue) < 0
@@ -484,7 +485,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
                 Q = M.copy()
                 Q[:, 0] -= side * dz0 * math.sin(E[5])
                 Q[:, 2] += dz0 * math.cos(E[5])
-                Q[:, 1] = lid_depth(Q, e["centre"], corner)
+                Q[:, 1] = lid_depth(Q, e["centre"], corner, e["tc"])
                 return Q
             Q = across(zl)
             DL[e["loop"]] = Q - M
@@ -497,7 +498,7 @@ def fit_lids(P, layers, eyes, corner, nb, E, u, low, mid=frozenset(), cut=0.0, l
                 Qc = Q.copy()
                 Qc[:, 0] -= side * dc * math.sin(E[5])
                 Qc[:, 2] += dc * math.cos(E[5])
-                Qc[:, 1] = lid_depth(Qc, e["centre"], corner)
+                Qc[:, 1] = lid_depth(Qc, e["centre"], corner, e["tc"])
                 DC[e["loop"]] = Qc - Q
     return (carry(D, layers, nb, LID_FALLOFF, mid, MID_FALLOFF[0]),
             carry(DL, layers, nb, LOWER_FALLOFF, mid, MID_FALLOFF[1])
@@ -673,8 +674,8 @@ def eye_uv(d):
     return (0.5 + rr * math.cos(p), 0.5 + rr * math.sin(p))
 
 
-def ball_geometry():
-    """unit-free eyeball: vertex directions + radii (pole at -Y), faces, per-corner UVs"""
+def ball_geometry(tc):
+    """eyeball: vertex directions + radii (pole at -Y; corneal bulge out to tc deg), faces, per-corner UVs"""
     th = [math.pi * (i / RINGS) ** RING_POW for i in range(1, RINGS)]
     th = np.array(th)
     phi = np.linspace(0, 2 * math.pi, SEG, endpoint=False)
@@ -686,7 +687,7 @@ def ball_geometry():
             ph.append(p)
     dirs.append((0.0, 1.0, 0.0)); theta.append(math.pi); ph.append(0.0)
     dirs, theta, ph = np.array(dirs), np.array(theta), np.array(ph)
-    pts = dirs * ball_radius(theta)[:, None]
+    pts = dirs * ball_radius(theta, tc)[:, None]
     back = len(dirs) - 1
     ring = lambda i, j: 1 + i * SEG + (j % SEG)
     faces, uvs = [], []
@@ -710,7 +711,7 @@ def ball_geometry():
     return pts, faces, uvs
 
 
-def rim_points(M, c):
+def rim_points(M, c, tc):
     """inner rim: each margin vertex straight back onto the ball, RIM_IN inside its surface, so that seen from the
     front the rim lies behind the margin and does not cover the ball (pulled towards the ball's centre instead, it
     hid up to ~1 mm below the lower margin, and by the upper lid's ends, where the margin lies well in front of the
@@ -724,7 +725,7 @@ def rim_points(M, c):
     r = np.full(len(M), rs)
     for _ in range(3):                         # straight back onto the ball (its radius there: the cornea bulge)
         y = -np.sqrt(np.maximum(r * r - rho * rho, 0))
-        r = ball_radius(np.arccos(np.clip(-y / np.maximum(r, 1e-9), -1, 1))) - RIM_IN
+        r = ball_radius(np.arccos(np.clip(-y / np.maximum(r, 1e-9), -1, 1)), tc) - RIM_IN
     R = np.stack([c[0] + d[:, 0] * k, c[1] + y, c[2] + d[:, 2] * k], 1)
     # by the corners, beyond the ball's outline (the canthi lie in front of the ball's sides), the rim pulled onto
     # the outline turned the lid's inside there into a wall facing forward (a block hanging below the upper lid's
@@ -744,7 +745,10 @@ def rim_points(M, c):
     # (full from RIM_GROOVE inside the outline, blended in over the RIM_GROOVE before: a margin vertex just inside
     # it otherwise went (part of the way) straight back behind the ball, leaving a gap beside the ball's side, below
     # the corner line, through which the head's inside showed)
-    g = np.clip((np.hypot(d[:, 0], d[:, 2]) - rs) / (RIM_GROOVE / 100) + 2, 0, 1)
+    # (the upper lid's one RIM_GROOVE earlier still: its margin vertices by the outer corner lie ~1.7 mm apart, and
+    # the rim edge from one on the ball to the next, already in the groove, cut past the ball's side, a sliver
+    # through which the head's inside showed)
+    g = np.clip((np.hypot(d[:, 0], d[:, 2]) - rs) / (RIM_GROOVE / 100) + np.where(zl > M[:, 2], 2, 3), 0, 1)
     g = g * g * (3 - 2 * g)
     # the groove's rim faces white (eye material): past the ball's side the white of the eye then runs on along
     # the margin into each corner
@@ -806,7 +810,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
         NB = {v.index: [e.other_vert(v).index for e in v.link_edges] for v in bm.verts}
     bm.free()
     f = face_marks(sex)
-    eyes = [dict(loop=loop, centre=place(sex, side)) for loop, side in zip(loops, (1, -1))]
+    eyes = [dict(loop=loop, centre=place(sex, side), tc=C.eye_iris_deg(sex)) for loop, side in zip(loops, (1, -1))]
     corner = (eyes[0]["centre"][1] * 100 - f["eye_outer_y"]) / 100
     if sex == "male":                         # margin vertex positions along the lid ellipse: the male template's
         U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
@@ -845,7 +849,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     D = D + DL
     P = P + D
     for e, ue in zip(eyes, U):
-        e["rim"], e["white"] = rim_points(P[e["loop"]], e["centre"])
+        e["rim"], e["white"] = rim_points(P[e["loop"]], e["centre"], e["tc"])
     D = D - last                              # the change to the file's positions
     geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks, P=P.copy())
     for e, side in zip(eyes, "rl"):
@@ -861,7 +865,9 @@ assert geo["male"]["n"] == geo["female"]["n"]
 for ob in list(bpy.data.objects):
     bpy.data.objects.remove(ob)
 
-BALL_P, BALL_F, BALL_UV = ball_geometry()
+BALL = {sex: ball_geometry(C.eye_iris_deg(sex)) for sex in ("male", "female")}   # per sex: the corneal bulge
+_, BALL_F, BALL_UV = BALL["male"]                                               # (faces, UVs: the same)
+BALL_N = len(BALL["male"][0])
 J = json.load(open(os.path.join(C.WORK, "rig_joints.json")))["joints"]
 OFF = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
 
@@ -872,7 +878,7 @@ def eye_points(sex):
     for e in geo[sex]["eyes"]:
         out.append(e["rim"])
     for e in geo[sex]["eyes"]:
-        out.append(e["centre"] + BALL_P)
+        out.append(e["centre"] + BALL[sex][0])
     return np.concatenate(out)
 
 
@@ -945,11 +951,11 @@ def build(blend, obj_name, sexes):
         k += len(loop)
     balls = []
     for _ in loops:
-        balls.append(new[k:k + len(BALL_P)])
+        balls.append(new[k:k + BALL_N])
         for v in balls[-1]:
             v[deform][head] = 1.0
             v[eye_lay] = 1
-        k += len(BALL_P)
+        k += BALL_N
     n_white = 0
     for li, (loop, rim) in enumerate(zip(mverts, rim_of)):    # rim quads, winding against the neighbouring face
         white = geo["male"]["eyes"][li]["white"]              # (the male's: one material layout in all files)

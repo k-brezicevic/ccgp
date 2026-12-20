@@ -1,5 +1,5 @@
 {
- "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed). front.iris: iris centres (template match, 6 mm dark disc); side.cornea_front: front of the cornea at the eye. side.ear_antihelix (lower end -> fork), ear_crus_sup / ear_crus_inf (fork -> end), ear_scapha (the groove inside the helix: top -> bottom), ear_concha (closed, cymba + cavum), ear_fossa (closed, triangular fossa), ear_tragus, ear_canal: traced on the bald side close-up for build_ears.py. front.lower_lid: the lower edge of the eye opening (where the sclera / iris meets the lower lid's wet margin, not the lash line), per eye from the inner to the outer corner, 21 points evenly spaced in column: traced per column (sclera: redness (R-G)/R half way from the sclera's to the lid's; iris: where G rises past it; the iris edges skipped), outliers dropped, Gaussian-smoothed (4 px), corners pinned. build_eyes.py puts the lower lid margin on it. front.eye_trace (female): the eye area traced by hand on the front close-up, per eye from the inner to the outer corner, 17 points evenly spaced in column: upper / lower (the lid margins: where the lids meet the sclera / iris / caruncle, the lower from front.lower_lid between the caruncle and the outer corner; both from the inner corner (6 px short of the caruncle's tip, where the eyeball still lies behind it: past its outline the lid rim showed a deep groove) to the outer corner where the white ends), crease (the upper lid crease), lower_lash (the lower lash line: the lower lid's front edge), fold (the fold under the lower lid). side.eye_trace (female): [col, row] on the side close-up: upper_lid_front (the upper lid's front at the lash line), crease_front (the crease's groove at the front), lower_lid_front (the lower lid's front at the lash line); build_eyes.py fits the female eye area to these.",
+ "_doc": "Pixel coords [col, row] in the ORIGINAL close-up images. front: both sides are averaged (model is symmetric). side: images face right as shot. Edit + rerun scripts/check_landmarks.py to verify. side.ear_contour: helix top -> back -> lobe -> front attachment/tragus -> helix root (closed). front.iris: iris centres (circles fitted to the limbus: where the brightness crosses half way between iris and sclera, on the arcs clear of the lids; their diameters: common.EYE_IRIS_MM; then moved by eye: the male's 0.6 mm towards the nose and 0.15 mm down, the female's 0.3 mm towards the nose and 0.3 mm down); side.cornea_front: front of the cornea at the eye. side.ear_antihelix (lower end -> fork), ear_crus_sup / ear_crus_inf (fork -> end), ear_scapha (the groove inside the helix: top -> bottom), ear_concha (closed, cymba + cavum), ear_fossa (closed, triangular fossa), ear_tragus, ear_canal: traced on the bald side close-up for build_ears.py. front.lower_lid: the lower edge of the eye opening (where the sclera / iris meets the lower lid's wet margin, not the lash line), per eye from the inner to the outer corner, 21 points evenly spaced in column: traced per column (sclera: redness (R-G)/R half way from the sclera's to the lid's; iris: where G rises past it; the iris edges skipped), outliers dropped, Gaussian-smoothed (4 px), corners pinned. build_eyes.py puts the lower lid margin on it. front.eye_trace (female): the eye area traced by hand on the front close-up, per eye from the inner to the outer corner, 17 points evenly spaced in column: upper / lower (the lid margins: where the lids meet the sclera / iris / caruncle, the lower from front.lower_lid between the caruncle and the outer corner; both from the inner corner (6 px short of the caruncle's tip, where the eyeball still lies behind it: past its outline the lid rim showed a deep groove) to the outer corner where the white ends), crease (the upper lid crease), lower_lash (the lower lash line: the lower lid's front edge), fold (the fold under the lower lid). side.eye_trace (female): [col, row] on the side close-up: upper_lid_front (the upper lid's front at the lash line), crease_front (the crease's groove at the front), lower_lid_front (the lower lid's front at the lash line); build_eyes.py fits the female eye area to these.",
  "male": {
   "front": {
    "eye_outer": [
@@ -56,12 +56,12 @@
    "ear_bottom_row": 805,
    "iris": [
     [
-     363,
-     565
+     365.8,
+     566.8
     ],
     [
-     661,
-     567
+     658.2,
+     567.6
     ]
    ],
    "lower_lid": [
@@ -526,12 +526,12 @@
    "ear_bottom_row": 800,
    "iris": [
     [
-     383,
-     594
+     385.3,
+     598.1
     ],
     [
-     640,
-     593
+     639.4,
+     596.5
     ]
    ],
    "lower_lid": [

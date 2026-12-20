@@ -2941,7 +2941,7 @@ def smooth(e0, e1, x):
 
 
 def eye_texture(sex, view, gain):
-    """eyeball colour map (UVs from build_eyes.py: the pupil at the centre, the iris out to common.EYE_IRIS_DEG,
+    """eyeball colour map (UVs from build_eyes.py: the pupil at the centre out to common.eye_pupil_deg, the iris out to common.eye_iris_deg,
     then the sclera). Procedural (pupil, radial iris fibres, collarette, limbal ring, sclera reddening towards the
     back) with the iris and sclera colours of the bald front close-up inside the lid opening"""
     lm = json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json")))
@@ -2977,8 +2977,8 @@ def eye_texture(sex, view, gain):
     rho = np.clip(2 * np.hypot(U - 0.5, V - 0.5), 0, 1)
     th = math.pi * rho ** (1 / C.EYE_UV_POW)
     ph = np.arctan2(V - 0.5, U - 0.5)
-    ti = math.radians(C.EYE_IRIS_DEG)
-    tp = 0.32 * ti
+    ti = math.radians(C.eye_iris_deg(sex))
+    tp = math.radians(C.eye_pupil_deg(sex))                                      # the measured sizes (common.py)
     s = (th - tp) / (ti - tp)                                                     # 0 pupil edge .. 1 limbus
     rng = np.random.default_rng(7 if sex == "male" else 11)
     fib = np.zeros_like(th)
