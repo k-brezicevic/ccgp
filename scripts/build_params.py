@@ -63,6 +63,40 @@ def group(b):
 
 
 # ------------------------------------------------------------------ mesh
+def sync_body_sex(ob):
+    """Body_Sex set so that base_shared at Body_Sex 1 is female_base exactly, every vertex: her position minus what
+    the moved joints already give (sum of weight x joint offset, work/rig_joints.json), as the rig makes it. The head
+    steps each move their own vertices in Body_Sex; this catches what they leave off (the mouth's new vertices took
+    one mean offset: up to 1.7 mm; the armpits' key still came from the weights before the shoulder smoothing: up to
+    8 mm)"""
+    with bpy.data.libraries.load(os.path.join(C.OUTPUT, "female_base.blend")) as (src, dst):
+        dst.objects = ["female_base"]
+    fo = dst.objects[0]
+    fme = fo.data
+    Pf = np.zeros(len(fme.vertices) * 3)
+    fme.vertices.foreach_get("co", Pf)
+    Pf = Pf.reshape(-1, 3)
+    bpy.data.objects.remove(fo)
+    bpy.data.meshes.remove(fme)
+    me = ob.data
+    assert len(Pf) == len(me.vertices), "female_base and base_shared differ in vertex count"
+    J = json.load(open(os.path.join(C.WORK, "rig_joints.json")))["joints"]
+    off = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
+    names = {g.index: g.name for g in ob.vertex_groups}
+    skin = np.zeros_like(Pf)
+    for v in me.vertices:
+        for g in v.groups:
+            skin[v.index] += g.weight * off[names[g.group]]
+    kb = me.shape_keys.key_blocks["Body_Sex"]
+    K = np.zeros(len(Pf) * 3)
+    kb.data.foreach_get("co", K)
+    new = Pf - skin
+    d = np.linalg.norm(new - K.reshape(-1, 3), axis=1) * 1000
+    kb.data.foreach_set("co", new.ravel())
+    print("Body_Sex synced to female_base: %d vertices moved (> 0.01 mm), up to %.2f mm" % ((d > 0.01).sum(), d.max()),
+          flush=True)
+
+
 def load():
     ob = bpy.data.objects["base"]
     arm = ob.parent
@@ -445,6 +479,7 @@ def render_grid(ob, name, cols):
 
 # ------------------------------------------------------------------ main
 bpy.ops.wm.open_mainfile(filepath=os.path.join(C.OUTPUT, "base_shared.blend"))
+sync_body_sex(bpy.data.objects["base"])
 ob, arm, P, F, W, faces, skin, mouth, mouth_w = load()
 E, deg = edges(faces, len(P))
 H = {b.name: np.array(b.head_local) for b in arm.data.bones}

@@ -4,6 +4,8 @@
   mouth: only the mouth interior's map (procedural)
   hair: only the brow, lash and scalp hair textures (with the photo colour gains of the last full run,
         work/<sex>_tex_gains.json)
+  eye: only the eyeball map (iris / pupil sizes: common.EYE_IRIS_MM, EYE_PUPIL_MM), with those gains: seconds,
+       the same map as a full run
   env: TEX_ALIGN_DEBUG=1 (work/renders/<sex>_align_<view>.png), TEX_RES=2048 (texture size), TEX_PREVIEW=1 (also render the textured mesh next to the photos into
        work/renders/<sex>_tex_*.png), TEX_SEEN_DEBUG=1 (photo coverage per set: work/renders/<sex>_<set>_seen.png,
        grey = photo, red = fill; and the fill's skin detail, _detail.png), TEX_FILL_DETAIL=0 (smooth fill)
@@ -3000,6 +3002,10 @@ def eye_texture(sex, view, gain):
     path = os.path.join(TEX_DIR, f"{sex}_Eye_BaseColor.png")
     iu.save_rgb(path, lin_to_srgb(np.clip(out, 0, 1)))
     print(f"{sex} Eye: -> {path}", flush=True)
+    rad = {"_doc": "UV radii of the pupil and iris edges in the eye maps (common.eye_uv_radii); the UE eye material "
+                   "remaps each map's radius so both line up at the BodySex blend", **C.eye_uv_radii()}
+    with open(os.path.join(TEX_DIR, "eye_uv.json"), "w") as fh:
+        fh.write(json.dumps(rad, indent=1) + "\n")
 
 
 MOUTH_RES = 1024
@@ -4020,6 +4026,13 @@ sexes = [a for a in ARGS if a in ("male", "female")] or ["male", "female"]
 for sx in sexes:
     if "mouth" in ARGS:                  # the mouth interior's map only (procedural)
         mouth_texture(sx)
+        continue
+    if "eye" in ARGS:                    # the eyeball map only, with the colour gains of the last full run
+        gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}
+        m = load_mesh(sx)
+        z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()
+        eye_texture(sx, next(v for v in views_for(sx, z_neck, m["nape"]) if v.name == "head_front"),
+                    gains["head_front"])
         continue
     if "hair" in ARGS:                   # hair textures only (brows, lashes, scalp), with the colour gains of the last full run
         gains = {k: np.array(g) for k, g in json.load(open(os.path.join(C.WORK, f"{sx}_tex_gains.json"))).items()}

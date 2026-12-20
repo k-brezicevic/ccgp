@@ -3,6 +3,8 @@
   blender -b --python scripts/lid_draw.py -- make  [sex]           write the template and the copy to draw on
   blender -b --python scripts/lid_draw.py -- read  [sex] [--apply] read the drawing (--apply: store it)
 
+(male: only the margins, red upper / blue lower, act on the model; build_eyes.TRACE_RINGS)
+
 work/lid_draw/<sex>_eyes.png is the picture to draw on: both eyes of the front close-up, enlarged SCALE times, a
 1 mm grid over it (every 5th line stronger), the current traced lines of front.eye_trace drawn thin, and the
 17 points of each lid margin numbered from the inner corner. Draw in any paint program, in the colour of the

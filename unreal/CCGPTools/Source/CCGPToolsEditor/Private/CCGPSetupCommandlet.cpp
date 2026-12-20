@@ -50,6 +50,7 @@
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionStaticSwitchParameter.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -230,12 +231,14 @@ UMaterial* NewMaterial(const FString& Name, EMaterialShadingModel Shading)
 }
 
 /** <Prefix>_Male / <Prefix>_Female colour texture parameters, lerped by BodySex (Custom Primitive Data 0); Alpha:
- * also their alpha, lerped */
+ * also their alpha, lerped. UVs: per sex an expression to sample its texture at (default the mesh UVs) */
 UMaterialExpressionLinearInterpolate* SexBlend(UMaterial* M, const TCHAR* Prefix, UTexture2D* DefaultMale,
-	UTexture2D* DefaultFemale, bool& bOk, UMaterialExpressionLinearInterpolate** Alpha = nullptr)
+	UTexture2D* DefaultFemale, bool& bOk, UMaterialExpressionLinearInterpolate** Alpha = nullptr,
+	UMaterialExpression* const* UVs = nullptr)
 {
 	UMaterialExpressionTextureSampleParameter2D* Tex[2];
 	UTexture2D* TexDefaults[2] = {DefaultMale, DefaultFemale};
+	bool bUVs = true;
 	for (int32 i = 0; i < 2; ++i)
 	{
 		Tex[i] = NewExpression<UMaterialExpressionTextureSampleParameter2D>(M, -1200, -400 + 300 * i);
@@ -243,10 +246,14 @@ UMaterialExpressionLinearInterpolate* SexBlend(UMaterial* M, const TCHAR* Prefix
 		Tex[i]->Group = TEXT("CCGP");
 		Tex[i]->Texture = TexDefaults[i];
 		Tex[i]->SamplerType = SAMPLERTYPE_Color;
+		if (UVs && UVs[i])
+		{
+			bUVs = bUVs && UMaterialEditingLibrary::ConnectMaterialExpressions(UVs[i], TEXT(""), Tex[i], TEXT("UVs"));
+		}
 	}
 	UMaterialExpressionScalarParameter* BodySex = Scalar(M, TEXT("BodySex"), 0.f, 0, 200);
 	UMaterialExpressionLinearInterpolate* Lerp = NewExpression<UMaterialExpressionLinearInterpolate>(M, -850, -250);
-	bOk = UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[0], TEXT("RGB"), Lerp, TEXT("A")) &&
+	bOk = bUVs && UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[0], TEXT("RGB"), Lerp, TEXT("A")) &&
 		UMaterialEditingLibrary::ConnectMaterialExpressions(Tex[1], TEXT("RGB"), Lerp, TEXT("B")) &&
 		UMaterialEditingLibrary::ConnectMaterialExpressions(BodySex, TEXT(""), Lerp, TEXT("Alpha"));
 	if (Alpha)
@@ -478,19 +485,76 @@ UMaterial* SkinMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, cons
 }
 
 /**
- * M_CCGP_Eye (the eyeballs): lerp(Eye_Male, Eye_Female, BodySex), no skin tone; Clear Coat shading: a glossy coat
- * (the wet cornea, ClearCoatRoughness) over a satin sclera / iris (Roughness, low Specular: the reflection is the
- * coat's), as the Blender material.
+ * output/textures/eye_uv.json (scripts/build_textures.py): per sex the UV radii of the eye map's pupil and iris
+ * edges -> per sex a Custom expression giving the UVs to sample its map at, so that both maps' pupil and iris edges
+ * sit at the BodySex blend of the radii (one iris edge at in-between values, not two): the radius from the centre
+ * remapped piecewise linearly (0 .. pupil .. iris .. 0.5 of the blend onto the map's own), the direction kept; as
+ * the Blender material (build_materials.eye_uvs). Without the file: nullptrs (the mesh UVs).
  */
-UMaterial* EyeMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale)
+void EyeUVs(UMaterial* M, const FString& Dir, UMaterialExpression* Out[2], bool& bOk)
+{
+	Out[0] = Out[1] = nullptr;
+	FString Text;
+	TSharedPtr<FJsonObject> Root;
+	const FString File = Dir / TEXT("eye_uv.json");
+	if (!FFileHelper::LoadFileToString(Text, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root)
+		|| !Root.IsValid())
+	{
+		UE_LOG(LogCCGP, Warning, TEXT("no %s: the eye maps blend unaligned"), *File);
+		return;
+	}
+	double P[2], I[2];
+	const TCHAR* Sexes[2] = {TEXT("male"), TEXT("female")};
+	for (int32 i = 0; i < 2; ++i)
+	{
+		const TSharedPtr<FJsonObject>& S = Root->GetObjectField(Sexes[i]);
+		P[i] = S->GetNumberField(TEXT("pupil"));
+		I[i] = S->GetNumberField(TEXT("iris"));
+	}
+	UMaterialExpressionTextureCoordinate* UV = NewExpression<UMaterialExpressionTextureCoordinate>(M, -1800, -250);
+	UMaterialExpressionScalarParameter* BodySex = Scalar(M, TEXT("BodySex"), 0.f, 0, -100);
+	for (int32 i = 0; i < 2; ++i)
+	{
+		UMaterialExpressionCustom* C = NewExpression<UMaterialExpressionCustom>(M, -1500, -400 + 300 * i);
+		C->Description = FString::Printf(TEXT("Eye UV %s"), Sexes[i]);
+		C->OutputType = CMOT_Float2;
+		C->Code = FString::Printf(TEXT(
+			"float2 d = UV - 0.5;\n"
+			"float r = length(d);\n"
+			"float p = lerp(%.9g, %.9g, S), i = lerp(%.9g, %.9g, S);\n"
+			"float q = saturate(r / p) * %.9g + saturate((r - p) / (i - p)) * %.9g + saturate((r - i) / (0.5 - i)) * %.9g;\n"
+			"return 0.5 + d * (r > 0 ? q / r : 1);"),
+			P[0], P[1], I[0], I[1], P[i], I[i] - P[i], 0.5 - I[i]);
+		C->Inputs.Reset();
+		for (const TCHAR* In : {TEXT("UV"), TEXT("S")})
+		{
+			FCustomInput& CI = C->Inputs.AddDefaulted_GetRef();
+			CI.InputName = In;
+		}
+		bOk = bOk && UMaterialEditingLibrary::ConnectMaterialExpressions(UV, TEXT(""), C, TEXT("UV")) &&
+			UMaterialEditingLibrary::ConnectMaterialExpressions(BodySex, TEXT(""), C, TEXT("S"));
+		Out[i] = C;
+	}
+}
+
+/**
+ * M_CCGP_Eye (the eyeballs): lerp(Eye_Male, Eye_Female, BodySex) with the irises lined up (EyeUVs), no skin tone;
+ * Clear Coat shading: a glossy coat (the wet cornea, ClearCoatRoughness) over a satin sclera / iris (Roughness, low
+ * Specular: the reflection is the coat's), as the Blender material.
+ */
+UMaterial* EyeMaterial(UTexture2D* DefaultMale, UTexture2D* DefaultFemale, const FString& TexDir)
 {
 	UMaterial* M = NewMaterial(TEXT("M_CCGP_Eye"), MSM_ClearCoat);
 	if (!M)
 	{
 		return nullptr;
 	}
+	bool bUVs = true;
+	UMaterialExpression* UVs[2];
+	EyeUVs(M, TexDir, UVs, bUVs);
 	bool bOk = false;
-	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("Eye"), DefaultMale, DefaultFemale, bOk);
+	UMaterialExpressionLinearInterpolate* Lerp = SexBlend(M, TEXT("Eye"), DefaultMale, DefaultFemale, bOk, nullptr, UVs);
+	bOk = bOk && bUVs;
 	UMaterialExpressionScalarParameter* Roughness = Scalar(M, TEXT("Roughness"), 0.35f, -1, 550);
 	UMaterialExpressionScalarParameter* Coat = Scalar(M, TEXT("ClearCoat"), 1.f, -1, 650);
 	UMaterialExpressionScalarParameter* CoatRoughness = Scalar(M, TEXT("ClearCoatRoughness"), 0.03f, -1, 750);
@@ -2529,7 +2593,7 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	UMaterial* Skin = SkinMaterial(Tex[TEXT("MaleBody")], Tex[TEXT("FemaleBody")], Wrinkles);
-	UMaterial* EyeM = EyeMaterial(Tex[TEXT("MaleEye")], Tex[TEXT("FemaleEye")]);
+	UMaterial* EyeM = EyeMaterial(Tex[TEXT("MaleEye")], Tex[TEXT("FemaleEye")], OutputDir / TEXT("textures"));
 	UMaterial* BrowM = HairMaterial(TEXT("M_CCGP_Brow"), TEXT("Brow"), false, 0.55f, Tex[TEXT("MaleBrow")], Tex[TEXT("FemaleBrow")]);
 	UMaterial* LashM = HairMaterial(TEXT("M_CCGP_Lash"), TEXT("Lash"), true, 0.55f, Tex[TEXT("MaleLash")], Tex[TEXT("FemaleLash")]);
 	UMaterial* HairM = HairMaterial(TEXT("M_CCGP_Hair"), TEXT("Hair"), false, 0.6f, Tex[TEXT("MaleHair")], Tex[TEXT("FemaleHair")]);

@@ -45,6 +45,19 @@ def eye_pupil_deg(sex):
         mid = (lo + hi) / 2
         lo, hi = (mid, hi) if off_axis(mid) < EYE_PUPIL_MM[sex] / 2 else (lo, mid)
     return math.degrees(lo)
+
+
+def eye_uv_radius(deg):
+    """UV radius (from the centre 0.5, 0.5) of the eyeball direction deg off the gaze axis (build_eyes.eye_uv)"""
+    return 0.5 * (math.radians(deg) / math.pi) ** EYE_UV_POW
+
+
+def eye_uv_radii():
+    """per sex the UV radii of the pupil and the iris edge in the eye maps (base_shared lines both up by Body_Sex)"""
+    return {sx: {"pupil": eye_uv_radius(eye_pupil_deg(sx)), "iris": eye_uv_radius(eye_iris_deg(sx))}
+            for sx in EYE_IRIS_MM}
+
+
 LASH_V_UP = (0.52, 0.98)  # eyelash cards (build_lashes.py, build_textures.lash_texture): v of the root and
 LASH_V_LO = (0.48, 0.02)  # the tip, upper lid in the upper half of the UV square, lower lid in the lower half
 TRI_BUDGET = (5000, 10000)

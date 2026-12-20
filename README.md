@@ -64,6 +64,14 @@ the corners it is raised (`LOWER_END_RAISE`): on the male up to 0.6 mm by the in
 stretch, so the edge runs flat into the inner end of the white beside the caruncle and then bends down (the shoulder
 in the photo), and up to 0.8 mm by the outer corner. The whole male lower lid is then raised (`LOWER_OFFSET`, 0.6 mm,
 fading only into the corners) so its lowest point just touches the bottom of the iris, the curve kept.
+These male shapes are now baked into his traced margins (below): the male is in `TRACED` as well, his `front.eye_trace`
+upper / lower being the margins they gave (the edge of the eyeball seen from the front, within 0.03 mm of the margin,
+its ends on the margin's corner vertices), so the values above are off for him too (kept in a comment in
+`build_eyes.py`). His rings still follow the margins as before (`TRACE_RINGS` is the female only): traced onto his
+photo's crease, lower lash line and fold, his hooded upper lid became a puffy roll hiding most of the upper lashes
+(the crease he shows is the fold's edge 2.6 mm above the margin). Those traces are kept in `front.eye_trace` /
+`side.eye_trace` for later. The one difference to before: the rows just below his lower margin follow it like the
+female's (up to 0.6 mm lower where `LOWER_CUT` used to move the margin alone).
 The female's eye area is fitted to lines traced by hand on her head close-ups instead (`TRACED`;
 `front.eye_trace` / `side.eye_trace` in `scripts/face_landmarks.json`), without the hand-tuned shapes above
 (`LOWER_SHAPE` and the female's `LOWER_STRIP_EVEN` / `LOWER_CUT` / `LOWER_END_RAISE` / `LOWER_OFFSET` / `UPPER_*` are
@@ -108,9 +116,10 @@ lowered inner lower margin.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
-To change the traced lines, draw over them: `scripts/lid_draw.py` writes `work/lid_draw/female_eyes.png` (both eyes
+To change the traced lines, draw over them: `scripts/lid_draw.py` writes `work/lid_draw/<sex>_eyes.png` (both eyes
 enlarged, a 1 mm grid, the current lines and numbered margin points), reads back strokes painted on it in the lines'
-colours, and stores them in `front.eye_trace` (see the script's docstring).
+colours, and stores them in `front.eye_trace` (see the script's docstring). On the male only the margins (red upper,
+blue lower) change the model; his crease, lash line and fold are not used (`TRACE_RINGS`).
 
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the
@@ -474,7 +483,9 @@ UVs, so every texture fits every mesh. The `Head` / `Body` materials: photo colo
 with subsurface scattering; in `base_shared` the male and female maps blend by `Body_Sex`. The `Eye` material:
 `<sex>_Eye_BaseColor.png` (procedural: pupil, iris fibres, limbal ring, sclera; the iris colour from the
 bald front close-up, the sclera an off-white of its tint), no skin tone, satin (roughness 0.35, low specular) under a
-glossy clear coat (the wet cornea). The `Brow` material: `<sex>_Brow_BaseColor.png` (procedural hair strands with
+glossy clear coat (the wet cornea). In `base_shared` each sex's eye map is sampled with its radius remapped so that
+both maps' pupil and iris edges sit at the `Body_Sex` blend of their sizes (`common.eye_uv_radii`, also written to
+`output/textures/eye_uv.json` for UE): in-between values show one iris, not two overlaid. The `Brow` material: `<sex>_Brow_BaseColor.png` (procedural hair strands with
 alpha: density from the darkness of the photo's brow, directions by the usual growth pattern: upright at the head,
 flattening towards the tail; the colour of the photo's brow hair), alpha dithered, no skin tone. The `Lash` material:
 `<sex>_Lash_BaseColor.png` (procedural lashes with alpha, leaning towards the outer corner, tapering; the brow hair
@@ -544,7 +555,8 @@ It also imports the skin textures (`T_CCGP_<Male|Female>_<Head|Body|Eye|Brow|Las
 `SKM_CCGP_Female`. `BodySex`, `Melanin` and `Haemoglobin` are read from the mesh component's Custom Primitive Data
 0, 1, 2 (Set Custom Primitive Data Float: per character, no dynamic material instance); `Roughness` is a material
 parameter. The eyeballs: `T_CCGP_<Sex>_Eye_BaseColor` -> `M_CCGP_Eye` (Clear Coat shading: `Roughness` 0.35,
-`ClearCoatRoughness` 0.03; male / female maps blended by `BodySex`) -> `MI_CCGP_Eye` / `MI_CCGP_Female_Eye`. The
+`ClearCoatRoughness` 0.03; male / female maps blended by `BodySex`, each sampled with its pupil and iris lined up
+at the blended size from `output/textures/eye_uv.json`, as in Blender) -> `MI_CCGP_Eye` / `MI_CCGP_Female_Eye`. The
 brows: `T_CCGP_<Sex>_Brow_BaseColor` -> `M_CCGP_Brow` (Masked, dithered opacity mask from the texture's alpha,
 `Roughness` 0.55) -> `MI_CCGP_Brow` / `MI_CCGP_Female_Brow`; the lashes the same way, two-sided: `M_CCGP_Lash` ->
 `MI_CCGP_Lash` / `MI_CCGP_Female_Lash`; the scalp hair too (`Roughness` 0.6): `M_CCGP_Hair` -> `MI_CCGP_Hair` /
@@ -709,6 +721,8 @@ the wrinkle maps, textures and long hair). `scripts/stages.sh` runs the steps af
 scripts/stages.sh --preview eyes      # ~3 min: the step on copies in work/preview (outputs untouched), then before / after
                                       # sheets against the front close-up: work/preview/<sex>_<region>.png
 scripts/stages.sh --changed eyes      # ~6 min: the step and the steps it affects (the slow ones only if they depend on it)
+scripts/stages.sh --changed eyes --with textures --sex female   # ~13 min: textures of one sex only (both: ~21)
+scripts/stages.sh --changed eyes --with textures --tex eye      # ~7 min: the eyeball maps only (iris / pupil sizes)
 scripts/stages.sh --from textures     # from the checkpoint before a step, every step after it
 scripts/stages.sh --only materials    # just these steps
 scripts/stages.sh --list              # the steps, their last run times, what --changed runs, the checkpoints

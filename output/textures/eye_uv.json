@@ -1,0 +1,11 @@
+{
+ "_doc": "UV radii of the pupil and iris edges in the eye maps (common.eye_uv_radii); the UE eye material remaps each map's radius so both line up at the BodySex blend",
+ "male": {
+  "pupil": 0.08213177933451853,
+  "iris": 0.16592365999736944
+ },
+ "female": {
+  "pupil": 0.07644196932210497,
+  "iris": 0.14865462003682073
+ }
+}

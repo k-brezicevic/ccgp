@@ -93,13 +93,13 @@ LOWER_FIT_DEG = 3
 # the lower margin lowered further in the middle of the lid (a deeper curve, more of the ball showing): m at the
 # centre, (1 - u^2) along the lid (u: -1..1 corner to corner); only the subdivision's row next to the margin follows
 # (LOWER_CUT_MID of it), the rings beyond (the lid's front with the lashes' skin) stay: a larger opening
-LOWER_CUT = {"male": 0.0011, "female": 0.0}
+LOWER_CUT = {"male": 0.0, "female": 0.0}
 LOWER_CUT_MID = 0.5
 # the lower margin raised towards the corners (m, above the smoothed trace), (inner, outer): full over END_RAISE_FULL
 # of the way from the middle to the corner, rising over END_RAISE_RAMP before it (inner: short, a shoulder beside the
 # caruncle as in the photo, where the edge runs flat into the inner end of the white and then bends down), fading into
 # the corner itself over the last 0.1
-LOWER_END_RAISE = {"male": (0.0006, 0.0008), "female": (0.0, 0.0)}
+LOWER_END_RAISE = {"male": (0.0, 0.0), "female": (0.0, 0.0)}
 END_RAISE_FULL = (0.6, 0.75)
 # the upper margin lowered (m, in the middle; sin(u) along the lid, the corners stay): the landmark lid_top_row is the
 # lash line, above where the lid meets the ball in the photo; the lid then covers more of the iris
@@ -111,15 +111,15 @@ UPPER_PEAK = {"male": 0.0, "female": 0.0}
 # the upper margin's fullness: height (1 - w^2)^(UPPER_FULL / 2) along it (1: the ellipse; less: a rounder arch, higher
 # beside the middle and falling more steeply into both corners; 2: a parabola, more curved in the middle and running
 # flatter into the corners, like the lower lid)
-UPPER_FULL = {"male": 2.0, "female": 1.0}
+UPPER_FULL = {"male": 1.0, "female": 1.0}
 # the upper margin's halves (inner, outer): w^2 in the height above replaced by |w|^UPPER_POW (2: the plain curve;
 # more: a flatter top, falling more slowly from it and more steeply into the corner; less: lower, the middle and the
 # corner staying). Either way it curves the same way all the way into the corner, no inflection (t^2 times a factor
 # that lowered it towards the corner made it run flatter again just before it)
-UPPER_POW = {"male": (2.4, 1.4), "female": (2.0, 2.0)}
+UPPER_POW = {"male": (2.0, 2.0), "female": (2.0, 2.0)}
 # the whole lower margin raised (m; the curve kept): its lowest point onto the bottom of the iris; fading into the
 # corners over the last LOWER_OFFSET_FADE of the way from the middle
-LOWER_OFFSET = {"male": 0.0006, "female": 0.0}
+LOWER_OFFSET = {"male": 0.0, "female": 0.0}
 LOWER_OFFSET_FADE = 0.3
 END_RAISE_RAMP = (0.15, 0.35)
 # the lower margin drawn instead (per sex; replaces the smoothed trace, LOWER_END_RAISE and LOWER_OFFSET, LOWER_CUT
@@ -146,7 +146,15 @@ LOWER_SHAPE = {}
 # lash line to the next ring out (both faded into the corners as the thickness). Rings 4, 5 get TRACE_FALLOFF of it.
 # Each ring is scaled onto its line (by direction, its distances from the centre over their binned mean), so vertices
 # of a ring lying one behind the other keep apart.
-TRACED = {"female"}
+# The male's margins came from his tuned shape before he was traced (face_landmarks.json: front.eye_trace upper /
+# lower are the margin vertices it gave); his values of the shapes above were then (kept for an untraced male):
+#   LOWER_CUT 0.0011, LOWER_END_RAISE (0.0006, 0.0008), UPPER_FULL 2.0, UPPER_POW (2.4, 1.4), LOWER_OFFSET 0.0006
+TRACED = {"female", "male"}
+# of those, the sexes whose rings 1-3 go onto the traced lash lines, crease and fold (trace_rings); the others' rings
+# follow their margins as untraced (LID_FALLOFF, LOWER_FALLOFF). The male's traced rings made his upper lid a puffy roll
+# that hid most of the upper lashes (his hooded lid: the traced crease is the fold's edge 2.6 mm above the margin, the
+# lid 2 mm thick in the side close-up), so his stay as tuned; his crease, lash line and fold traces are kept for later
+TRACE_RINGS = {"female"}
 TRACE_FIT_DEG = 8       # the traced upper margin (4 cut the drawn turn by the outer corner by up to 0.26 mm; 8: 0.03)
 TRACE_LOWER_DEG = 7     # the traced lower margin: a cubic (LOWER_FIT_DEG) flattened the drawn S-bend by the inner
                         # corner by up to 0.16 mm; 7 keeps it (0.01-0.02 mm rms off the trace)
@@ -307,11 +315,11 @@ def trace_frame(tr):
     return E0[:3] + (float(zu.max()), float(-zl.min()), tilt)
 
 
-def lid_ellipse(sex):
+def lid_ellipse(sex, traced=True):
     """the lid-margin ellipse of face_build.build_eye for that sex's landmarks: (cx, cz, a, up, dn, tilt), cm (TRACED:
-    the traced margins' frame)"""
+    the traced margins' frame; traced False: the landmarks' always)"""
     f = face_marks(sex)
-    if sex in TRACED and f.get("eye_trace"):
+    if traced and sex in TRACED and f.get("eye_trace"):
         return trace_frame(f["eye_trace"])
     eo, ei = f["eye_outer"], f["eye_inner"]
     return ((eo[0] + ei[0]) / 2, (eo[1] + ei[1]) / 2, abs(eo[0] - ei[0]) / 2,
@@ -596,7 +604,7 @@ def lid_faces(bm, loops, P, part):
     (male_base, before that part's subdivision). Lower: by the side of the corner line; upper (after the lower
     subdivision, which split every lower margin edge): the margin edges without a lower subdivision margin vertex
     (the fitted lower margin rises above the corner line towards the corners)"""
-    E = lid_ellipse("male")
+    E = lid_ellipse("male", traced=False)           # the topology: the same, traced or not
     lay = bm.verts.layers.int.get(SUB_ATTR)
     lo1 = {v.index for v in bm.verts if lay is not None and v[lay] == dict(SUB_PARTS)["lower"]}
     assert part == "lower" or lo1, "the upper lid is subdivided after the lower"
@@ -813,7 +821,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     eyes = [dict(loop=loop, centre=place(sex, side), tc=C.eye_iris_deg(sex)) for loop, side in zip(loops, (1, -1))]
     corner = (eyes[0]["centre"][1] * 100 - f["eye_outer_y"]) / 100
     if sex == "male":                         # margin vertex positions along the lid ellipse: the male template's
-        U = [ellipse_param(lid_ellipse("male"), P[l]) for l in loops]
+        U = [ellipse_param(lid_ellipse("male", traced=False), P[l]) for l in loops]   # (the same, traced or not)
     tr = f.get("eye_trace") if sex in TRACED else None
     D, DL = fit_lids(P, LAYERS, eyes, corner, NB, lid_ellipse(sex), U, tr["lower"] if tr else f.get("lower_lid"), MID,
                      LOWER_CUT[sex], LOWER_END_RAISE[sex], LOWER_OFFSET[sex], UPPER_PEAK[sex], UPPER_FULL[sex],
@@ -826,7 +834,8 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
             res = lower_curve(E_, tr[part], deg)(np.clip(lx0 / E_[2], -1, 1)) - lz0
             print("%s %s lids: traced margin smoothed, %.3f mm rms (max %.3f) off the trace" % (
                 sex, part, np.sqrt(np.mean(res ** 2)) * 10, np.abs(res).max() * 10), flush=True)
-        DL = DL + trace_rings(P + D + DL, LAYERS, NB, eyes, E_, tr, f["eye_trace_y"])
+        if sex in TRACE_RINGS:
+            DL = DL + trace_rings(P + D + DL, LAYERS, NB, eyes, E_, tr, f["eye_trace_y"])
     elif sex in LOWER_SHAPE:
         print("%s lower lids: margin drawn (LOWER_SHAPE), straight from %.0f to %.0f %% of the way from the inner "
               "corner" % (sex, (LOWER_SHAPE[sex]["line"][0][0] + 1) * 50, (LOWER_SHAPE[sex]["line"][1][0] + 1) * 50),

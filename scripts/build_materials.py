@@ -110,14 +110,17 @@ def body_sex_driver(socket, ob):
     v.targets[0].id = ob.data.shape_keys
     v.targets[0].data_path = 'key_blocks["Body_Sex"].value'
     fc.driver.expression = "s"
+    return fc
 
 
-def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True, alpha=False):
+def sex_texture(nt, ob, set_name, sexes, kind, y, colour=True, alpha=False, uvs=None):
     """the per-sex <sex>_<set>_<kind>.png maps; in base_shared blended by the Body_Sex shape key -> colour socket
-    (alpha: -> (colour, alpha) sockets)"""
+    (alpha: -> (colour, alpha) sockets). uvs: per sex a vector socket to sample its map at (default the UV map)"""
     texs = []
     for i, sx in enumerate(sexes):
         t = nt.nodes.new("ShaderNodeTexImage")
+        if uvs:
+            nt.links.new(uvs[i], t.inputs["Vector"])
         t.image = image(os.path.join(C.OUTPUT, "textures", f"{sx}_{set_name}_{kind}.png"))
         if not colour:
             t.image.colorspace_settings.name = "Non-Color"
@@ -236,6 +239,56 @@ def skin_material(mat, ob, set_name, sexes):
     L(bsdf.outputs[0], out.inputs[0])
 
 
+def eye_uvs(nt, ob, sexes, y):
+    """base_shared: per sex the UV to sample its eye map at so that both maps' pupil and iris edges sit at the
+    Body_Sex blend of their UV radii (common.eye_uv_radii) -> one iris edge at in-between values, not two. The
+    radius r from the centre is remapped piecewise linearly: 0 .. pupil .. iris .. 0.5 (the back) of the blend onto
+    those of the sex's map (a sum of clamped Map Range nodes), the direction kept."""
+    rad = C.eye_uv_radii()
+    m, f = rad[sexes[0]], rad[sexes[1]]
+    n, L = nt.nodes, nt.links.new
+    uv = n.new("ShaderNodeUVMap"); uv.uv_map = "UVMap"; uv.location = (-2100, y)
+    d = n.new("ShaderNodeVectorMath"); d.operation = "SUBTRACT"; d.location = (-1900, y)
+    L(uv.outputs["UV"], d.inputs[0]); d.inputs[1].default_value = (0.5, 0.5, 0)
+    r = n.new("ShaderNodeVectorMath"); r.operation = "LENGTH"; r.location = (-1750, y - 150)
+    L(d.outputs[0], r.inputs[0])
+
+    def blend(socket, k):                              # the Body_Sex blend of both sexes' radius k
+        body_sex_driver(socket, ob).driver.expression = "%r + (%r - %r) * s" % (m[k], f[k], m[k])
+
+    out = []
+    for i, sx in enumerate(sexes):
+        own = rad[sx]
+        tops = (own["pupil"], own["iris"] - own["pupil"], 0.5 - own["iris"])
+        total = None
+        for j, (lo, hi) in enumerate(((None, "pupil"), ("pupil", "iris"), ("iris", None))):
+            mr = n.new("ShaderNodeMapRange"); mr.location = (-1550, y - 200 * (3 * i + j))
+            mr.label = "%s: %s .. %s" % (sx, lo or "centre", hi or "back")
+            L(r.outputs["Value"], mr.inputs["Value"])
+            if lo:
+                blend(mr.inputs["From Min"], lo)
+            else:
+                mr.inputs["From Min"].default_value = 0.0
+            if hi:
+                blend(mr.inputs["From Max"], hi)
+            else:
+                mr.inputs["From Max"].default_value = 0.5
+            mr.inputs["To Min"].default_value = 0.0
+            mr.inputs["To Max"].default_value = tops[j]
+            if total is None:
+                total = mr.outputs["Result"]
+            else:
+                add = n.new("ShaderNodeMath"); add.operation = "ADD"; add.location = (-1350, y - 200 * (3 * i + j))
+                L(total, add.inputs[0]); L(mr.outputs["Result"], add.inputs[1])
+                total = add.outputs[0]
+        k = n.new("ShaderNodeMath"); k.operation = "DIVIDE"; k.location = (-1200, y - 600 * i)   # r' / r (0 at r = 0)
+        L(total, k.inputs[0]); L(r.outputs["Value"], k.inputs[1])
+        sc = n.new("ShaderNodeVectorMath"); sc.operation = "MULTIPLY_ADD"; sc.location = (-1050, y - 600 * i)
+        L(d.outputs[0], sc.inputs[0]); L(k.outputs[0], sc.inputs[1]); sc.inputs[2].default_value = (0.5, 0.5, 0)
+        out.append(sc.outputs[0])
+    return out
+
+
 def eye_material(mat, ob, sexes):
     """eyeball: the eye map, no skin tone; a glossy clear coat (the wet cornea) over a satin sclera / iris"""
     mat.use_nodes = True
@@ -243,7 +296,8 @@ def eye_material(mat, ob, sexes):
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (600, 0)
-    nt.links.new(sex_texture(nt, ob, "Eye", sexes, "BaseColor", 300), bsdf.inputs["Base Color"])
+    uvs = eye_uvs(nt, ob, sexes, 300) if len(sexes) == 2 else None
+    nt.links.new(sex_texture(nt, ob, "Eye", sexes, "BaseColor", 300, uvs=uvs), bsdf.inputs["Base Color"])
     bsdf.inputs["Roughness"].default_value = EYE_ROUGHNESS
     bsdf.inputs["Coat Weight"].default_value = 1.0
     bsdf.inputs["Coat Roughness"].default_value = EYE_COAT_ROUGHNESS

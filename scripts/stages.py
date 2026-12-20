@@ -15,8 +15,10 @@ Python through scripts/stages.sh (Git Bash, from anywhere):
   scripts/stages.sh --list             the steps, what each affects, their last run time, the checkpoints
   scripts/stages.sh --undo             put the outputs back as they were before the last run (.blend, .fbx, joint
                                        offsets; textures are in git, grooms are rebuilt by hair_groom / export_grooms)
-Options: --with STEP... (add steps --changed would skip), --to STEP (stop after it), --sex male|female (preview),
---regions eyes,eye_r,... (preview crops: eyes, eye_r, eye_l, nose, mouth, face), -n (print the plan only).
+Options: --with STEP... (add steps --changed would skip), --to STEP (stop after it), --sex male|female (preview; and
+the textures step: that sex's maps only, about half the time), --tex eye (the textures step: the eyeball maps only, in
+seconds: after a change of the iris / pupil sizes), --regions eyes,eye_r,... (preview crops: eyes, eye_r, eye_l, nose,
+mouth, face), -n (print the plan only).
 
 Checkpoints (work/checkpoints/before_<step>/): the outputs as they were just before each step ran (about 30 MB each).
 A run deletes the checkpoints of the steps after its first one and writes them again as it goes, so a skipped step
@@ -145,14 +147,16 @@ def restore(d, dest=OUT):
             shutil.copy2(os.path.join(d, f), dest)
 
 
-def run_stage(name, env=None, quiet=False):
-    """blender on the step's script; True if it succeeded"""
+def run_stage(name, env=None, quiet=False, args=()):
+    """blender on the step's script (args: after --); True if it succeeded"""
     _, script, timeout, show, title = STAGES[NAMES.index(name)]
     cmd = [BLENDER, "-b"]
     if name in BLEND_ARG:
         cmd.append(os.path.join((env or {}).get("CCGP_OUTPUT", OUT), BLEND_ARG[name]))
     cmd += ["--factory-startup", "--python-exit-code", "1", "-P", os.path.join(ROOT, "scripts", script)]
-    print(f"== {name}: {title}", flush=True)
+    if args:
+        cmd += ["--"] + list(args)
+    print(f"== {name}: {title}" + (f" ({' '.join(args)})" if args else ""), flush=True)
     logd = os.path.join(PREVIEW if env else CKPT, "logs")
     os.makedirs(logd, exist_ok=True)
     pat = re.compile(show + r"|Error|Traceback")
@@ -176,13 +180,13 @@ def run_stage(name, env=None, quiet=False):
             ok = False
     dt = time.time() - t0
     print(f"   {name}: {'done' if ok else 'FAILED'} in {fmt(dt)}", flush=True)
-    if ok and env is None:
+    if ok and env is None and not args:      # (a partial run's time is no estimate for the step)
         with open(os.path.join(CKPT, "times.tsv"), "a", encoding="utf-8") as f:
             f.write(f"{name}\t{dt:.1f}\t{time.strftime('%Y-%m-%d %H:%M')}\n")
     return ok
 
 
-def build(run, restore_from=None, dry=False, show_skip=True):
+def build(run, restore_from=None, dry=False, show_skip=True, step_args=None):
     if not os.path.exists(UE_SKELETON):
         skipped = [n for n in run if n in NEEDS_UE]
         if skipped:
@@ -217,7 +221,7 @@ def build(run, restore_from=None, dry=False, show_skip=True):
     t0 = time.time()
     for n in run:
         save_ckpt(n)
-        if not run_stage(n):
+        if not run_stage(n, args=(step_args or {}).get(n, ())):
             print(f"stopped at {n} (log: work/checkpoints/logs/{n}.log); scripts/stages.sh --undo puts the outputs "
                   f"back as before this run")
             return False
@@ -284,7 +288,7 @@ def preview(steps, sexes, regions, extra):
 def main():
     a = sys.argv[1:]
     opts = {"--changed": [], "--from": [], "--only": [], "--with": [], "--to": [], "--sex": [], "--regions": [],
-            "--preview": None}
+            "--tex": [], "--preview": None}
     flags = set()
     cur = None
     for x in a:
@@ -344,7 +348,11 @@ def main():
         run = list(NAMES)
     if opts["--to"]:
         run = [n for n in run if NAMES.index(n) <= NAMES.index(opts["--to"][0])]
-    ok = build(run, restore_from, dry, show_skip=not opts["--only"])
+    bad = [x for x in opts["--sex"] if x not in ("male", "female")] + [x for x in opts["--tex"] if x != "eye"]
+    if bad:
+        sys.exit(f"unknown --sex / --tex value(s) {bad}")
+    tex = opts["--sex"] + opts["--tex"]       # the textures step: these sexes / the eyeball maps only
+    ok = build(run, restore_from, dry, show_skip=not opts["--only"], step_args={"textures": tex} if tex else None)
     sys.exit(0 if ok else 1)
 
 
