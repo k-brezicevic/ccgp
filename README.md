@@ -543,7 +543,11 @@ It imports `base_shared.fbx` -> `/Game/CCGP/SKM_CCGP_Base` (with the morph targe
 skeletons, reads the `Body_Height` ones from `output/ccgp_joint_offsets.json` (written by `build_params.py`; its
 rest joints are checked against the imported skeleton, which also settles the axis convention), builds
 `/Game/CCGP/ABP_CCGP_PostProcess` (Input Pose -> CCGP Body Joints (Body_Sex) -> CCGP Body Joints (Body_Height) -> CCGP
-Face Guard -> Output Pose) and sets it as the Post Process Anim Blueprint of both meshes. Then Set Morph Target
+Face Guard -> Output Pose) and sets it as the Post Process Anim Blueprint of both meshes. It also builds
+`SKM_CCGP_Base_PhysicsAsset` for both meshes: a capsule on each of the Mannequin's 22 body bones (pelvis to head, arms,
+hands, legs, feet), fitted to the skin weighted to that bone and its children without a body (fingers into the hand),
+jointed to the next body up. UE takes a skeletal mesh's bounds from its physics bodies; an earlier auto-generated asset
+had only the pelvis, spine and upper arms, so the head was culled in close-ups. Then Set Morph Target
 `Body_Sex` / `Body_Height` on the mesh component moves the mesh and the joints together, with any animation
 blueprint (`Body_Height` takes -1..1). `-BodyTest` logs the joints of `SKM_CCGP_Base` for a few body settings:
 with `Body_Height` ±1 the pelvis moves ±10.1 cm and the head ±14.6 cm, as in Blender, and the IK bones follow the

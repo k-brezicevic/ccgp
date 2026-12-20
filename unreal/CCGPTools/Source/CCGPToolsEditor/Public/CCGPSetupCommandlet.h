@@ -12,7 +12,7 @@
  *    taken from /Game/CCGP/<slot name>
  * 2. joint offsets (female - male, as local translations of the male skeleton) from the two reference skeletons
  * 3. /Game/CCGP/ABP_CCGP_PostProcess: Input Pose -> CCGP Body Sex (offsets) -> Output Pose
- * 4. SKM_CCGP_Base: Post Process Anim Blueprint = ABP_CCGP_PostProcess; SKM_CCGP_Female gets its physics asset
+ * 4. SKM_CCGP_Base: Post Process Anim Blueprint = ABP_CCGP_PostProcess; both get SKM_CCGP_Base_PhysicsAsset (generated: capsules on the 22 body bones, so the bounds cover the whole body)
  * The editor must be closed while it runs.
  */
 UCLASS()

@@ -57,6 +57,10 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+#include "PhysicsEngine/PhysicsConstraintTemplate.h"
+#include "PhysicsAssetUtils.h"
+#include "MeshUtilitiesCommon.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "SkinnedAssetCompiler.h"
@@ -98,6 +102,93 @@ template <class T>
 T* LoadAsset(const FString& Name)
 {
 	return LoadObject<T>(nullptr, *FString::Printf(TEXT("%s/%s.%s"), DestPath, *Name, *Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+/**
+ * SKM_CCGP_Base_PhysicsAsset (created, or emptied for a rebuild): a capsule on each of the Mannequin's 22 body bones
+ * (PA_Mannequin's set: pelvis, spine, neck, head, clavicles, arms, hands, legs, feet), each fitted to the vertices of
+ * that bone and of its children without a body of their own (fingers -> hand, twist bones -> limb, ball -> foot),
+ * jointed to the nearest parent body (limited, collision off between them). The skeletal mesh component's bounds are
+ * the union of these bodies: an earlier auto-generated asset (UE's default 20 cm minimum bone size) had only pelvis,
+ * spine_04 and the upper arms, so the head, hands and feet lay outside the bounds and were culled in close-ups.
+ * (FPhysicsAssetUtils::CreateFromSkeletalMesh can't run here: its overlap pass needs a scene that renders skinned
+ * meshes, which a commandlet's preview scene doesn't.) Shared by SKM_CCGP_Female (the bones follow Body_Sex).
+ */
+UPhysicsAsset* BodyPhysicsAsset(USkeletalMesh* Base)
+{
+	static const TCHAR* BodyBones[] = {TEXT("pelvis"), TEXT("spine_02"), TEXT("spine_03"), TEXT("spine_04"),
+		TEXT("spine_05"), TEXT("neck_01"), TEXT("neck_02"), TEXT("head"), TEXT("clavicle_l"), TEXT("upperarm_l"),
+		TEXT("lowerarm_l"), TEXT("hand_l"), TEXT("clavicle_r"), TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r"),
+		TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r")};
+	const FString Name = TEXT("SKM_CCGP_Base_PhysicsAsset");
+	UPhysicsAsset* PA = LoadAsset<UPhysicsAsset>(Name);
+	if (!PA)
+	{
+		PA = NewObject<UPhysicsAsset>(CreatePackage(*(FString(DestPath) / Name)), *Name, RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(PA);
+	}
+	PA->Modify();
+	PA->SkeletalBodySetups.Empty();
+	PA->ConstraintSetup.Empty();
+	PA->CollisionDisableTable.Empty();
+	PA->UpdateBodySetupIndexMap();                     // (FindBodyIndex would still find the old bodies)
+	PA->UpdateBoundsBodiesArray();
+	PA->PreviewSkeletalMesh = Base;
+	const FReferenceSkeleton& Ref = Base->GetRefSkeleton();
+	TArray<int32> Physical;                            // bone indices, parents first (the skeleton's order)
+	for (const TCHAR* B : BodyBones)
+	{
+		const int32 I = Ref.FindBoneIndex(B);
+		if (I == INDEX_NONE)
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s: no bone %s"), *Name, B);
+			return nullptr;
+		}
+		Physical.Add(I);
+	}
+	Physical.Sort();
+	FPhysAssetCreateParams Params;                     // capsules, oriented along their vertices, child bones included
+	Params.GeomType = EFG_Sphyl;
+	Params.bDisableCollisionsByDefault = true;
+	TArray<FString> Made;
+	for (const int32 I : Physical)
+	{
+		const FName Bone = Ref.GetBoneName(I);
+		const int32 Body = FPhysicsAssetUtils::CreateNewBody(PA, Bone, Params);
+		if (!FPhysicsAssetUtils::CreateCollisionFromBone(PA->SkeletalBodySetups[Body], Base, I, Params, FBoneVertInfo(), PA, Physical))
+		{
+			UE_LOG(LogCCGP, Error, TEXT("%s: no collision for %s"), *Name, *Bone.ToString());
+			return nullptr;
+		}
+		int32 P = I, ParentBody = INDEX_NONE;
+		FName ParentBone;
+		while (ParentBody == INDEX_NONE && (P = Ref.GetParentIndex(P)) != INDEX_NONE)
+		{
+			ParentBone = Ref.GetBoneName(P);
+			ParentBody = PA->FindBodyIndex(ParentBone);
+		}
+		if (ParentBody != INDEX_NONE && FPhysicsAssetUtils::CanCreateConstraints())
+		{
+			UPhysicsConstraintTemplate* CS = PA->ConstraintSetup[FPhysicsAssetUtils::CreateNewConstraint(PA, Bone)];
+			CS->DefaultInstance.SetAngularSwing1Motion(Params.AngularConstraintMode);
+			CS->DefaultInstance.SetAngularSwing2Motion(Params.AngularConstraintMode);
+			CS->DefaultInstance.SetAngularTwistMotion(Params.AngularConstraintMode);
+			CS->DefaultInstance.ConstraintBone1 = Bone;
+			CS->DefaultInstance.ConstraintBone2 = ParentBone;
+			CS->DefaultInstance.SnapTransformsToDefault(EConstraintTransformComponentFlags::All, PA);
+			CS->SetDefaultProfile(CS->DefaultInstance);
+			PA->DisableCollision(Body, ParentBody);
+		}
+		const FBox Box = PA->SkeletalBodySetups[Body]->AggGeom.CalcAABB(FTransform::Identity);
+		Made.Add(FString::Printf(TEXT("%s %.0f"), *Bone.ToString(), Box.GetSize().GetMax()));
+	}
+	PA->UpdateBodySetupIndexMap();
+	PA->UpdateBoundsBodiesArray();
+	PA->PostEditChange();
+	Base->SetPhysicsAsset(PA);
+	UE_LOG(LogCCGP, Display, TEXT("built %s: %d bodies, %d joints (bone, capsule size cm: %s)"), *PA->GetPathName(),
+		PA->SkeletalBodySetups.Num(), PA->ConstraintSetup.Num(), *FString::Join(Made, TEXT(", ")));
+	return PA;
 }
 
 USkeletalMesh* ImportMesh(const FString& File, const FString& Name, USkeleton* Skeleton, bool bMorphTargets)
@@ -2685,13 +2776,16 @@ int32 UCCGPSetupCommandlet::Main(const FString& Params)
 	}
 	Base->Modify();
 	Base->SetPostProcessAnimBlueprint(ABP->GeneratedClass.Get());
-	if (!Female->GetPhysicsAsset() && Base->GetPhysicsAsset())
-	{
-		Female->SetPhysicsAsset(Base->GetPhysicsAsset());
-	}
 	Female->Modify();                                  // (Body Sex does nothing without the Body_Sex morph target)
 	Female->SetPostProcessAnimBlueprint(ABP->GeneratedClass.Get());
 	FSkinnedAssetCompilingManager::Get().FinishAllCompilation();
+	UPhysicsAsset* PhysicsAsset = BodyPhysicsAsset(Base);
+	if (!PhysicsAsset)
+	{
+		return 1;
+	}
+	Female->SetPhysicsAsset(PhysicsAsset);
+	Packages.Add(PhysicsAsset->GetPackage());
 	Packages.Append({Base->GetPackage(), Female->GetPackage(), ABP->GetPackage()});
 	// the wrinkle curves also drive the same-named material parameters (morph target + material curves): flagged on
 	// the skeleton and on the meshes' own curve metadata (which overrides the skeleton's)
