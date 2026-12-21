@@ -1,7 +1,10 @@
 """Draw the eyelashes you want over the head close-ups, and have them read back into scripts/lash_shape.json.
 
   blender -b --python scripts/lash_draw.py -- make  [sex]           write the templates and the copies to draw on
-  blender -b --python scripts/lash_draw.py -- read  [sex] [--apply] read the drawings (--apply: store them)
+  blender -b --python scripts/lash_draw.py -- read  [sex] [--apply] [--tips inner] [--roots inner]
+                                                       read the drawings (--apply: store them, keep the drawings as
+                                                       <sex>_<view>_drawn.png and their templates as
+                                                       <sex>_<view>_drawn_template.png)
 
 Two pictures in work/lash_draw (each enlarged SCALE times, a 1 mm grid over it, the model's current lashes on it):
 
@@ -16,12 +19,16 @@ Two pictures in work/lash_draw (each enlarged SCALE times, a 1 mm grid over it, 
                    to the stroke) and its length the lid's lash length (the length profile along the lid is kept).
 
 Only the hue counts (a paint program's stock red / blue do); save over the same file as PNG. read compares each
-drawing with its template, so only what was painted counts. The side drawing is read first (curl, length), then the
-front one with the new curl. <sex>_front_result.png / <sex>_side_result.png show the old lashes (thin) and the new
+drawing with its template, so only what was painted counts. Where a lash's line crosses two drawn lines, the outer one
+is its tip (--tips inner: the inner one). --roots inner: where a lash's root, moved straight away from the opening,
+crosses two drawn lines, the inner one is where the root goes (set back onto the skin; build_lashes.py's root), the
+outer one the tip. The side drawing is read first (curl, length); with a front drawing too, the side lash's rise (away from
+the opening) is made what the front line asks at the middle lash, keeping its forward reach (the two pictures see the
+same rise, and hand drawings rarely agree on it): scaled, or, for a lash drawn about flat, added along it; then the front drawing sets the lengths along the lid with that curl. <sex>_front_result.png / <sex>_side_result.png show the old lashes (thin) and the new
 (thick). --apply stores the shape in lash_shape.json (build_lashes.py reads it) and writes fresh templates (drawn
 from the stored shape on the current lid margins); then rebuild the lashes: scripts/stages.sh --changed lashes.
 """
-import sys, os, json
+import sys, os, json, shutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import common as C
@@ -33,6 +40,10 @@ OUT = os.path.join(C.WORK, "lash_draw")
 PAD = 10             # photo px around the lashes
 TAPER = 3.0          # lashes over which a front stroke's change eases out past its ends
 RAY_TOL = 0.6        # photo px: stroke pixels this close to a lash's line (root -> tip, extended) set its tip
+GAP_PX = 1.5         # photo px: crossings of a lash's line further apart are separate lines
+ROOTS = ["margin"]   # read --roots inner: of two lines per lid on the front picture, the inner one is the lash roots
+TIPS = ["outer"]     # which of several lines a lash crosses is its tip: outer (default) or inner (read --tips inner)
+RISE_SCALE_MIN = 0.25    # a side lash rising less than this part of what the front tips ask gets the rest added
 MIN_PX = 6           # painted photo-px samples below which a stroke is ignored
 COLOURS = {"upper": (0, (1, 0, 0)), "lower": (235, (0.1, 0.2, 1))}
 LID = {"upper": 0, "lower": 1}
@@ -180,7 +191,11 @@ def stroke_line(px, start):
     return np.array(pts)
 
 
-def read_side(sex, M, shape, cards, S):
+def read_side(sex, M, shape, cards, S, rise=None):
+    """the side strokes -> shape with each drawn lid's curl and length; rise: per lid, how far (cm, away from the
+    opening) the tip must end up from the root to meet the front drawing's tip line: the drawn lash's rise is scaled
+    to it (forward kept), or, when the drawn lash rises less than RISE_SCALE_MIN of it (a lash drawn flat or dipping),
+    the missing rise is added along the lash in proportion to its length so far"""
     shape = [dict(sh) for sh in shape]
     ss = M["s"]["side"]
     for k, px in S.items():
@@ -195,6 +210,16 @@ def read_side(sex, M, shape, cards, S):
         fwd = (d[:, 0] if M["flipped"] else -d[:, 0]) * ss           # model -y (forward) in the photo
         oz = cd["out"][i, 2]
         F = np.stack([fwd, -d[:, 1] * ss / oz], 1)                    # cm: forward, away from the opening
+        how = ""
+        if rise and k in rise:
+            T, o_end = rise[k], F[-1, 1]
+            if o_end >= RISE_SCALE_MIN * T:
+                F[:, 1] *= T / o_end
+                how = f"; rise x{T / o_end:.2f} to meet the front line"
+            else:
+                arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(F, axis=0), axis=1))])
+                F[:, 1] += (T - o_end) * arc / arc[-1]
+                how = f"; rise {o_end * 10:+.2f} -> {T * 10:.2f} mm (added along the lash) to meet the front line"
         dirs, L, rms = fit_curl(F)
         us = np.linspace(*BL.U_RANGE, BL.NU + 1)
         cur = shape[lid]["length"] * np.interp(us[i], *shape[lid]["profile"])
@@ -202,13 +227,14 @@ def read_side(sex, M, shape, cards, S):
         shape[lid]["length"] = round(shape[lid]["length"] * (L / 100) / cur, 5)
         ang = [np.degrees(np.arctan2(o, f)) for f, o in dirs]
         print(f"  side {k}: lash {L * 10:.2f} mm (was {cur * 1000:.2f}), root {ang[0]:.0f} deg, tip {ang[1]:.0f} deg "
-              f"from forward (fit {rms * 10:.2f} mm rms); longest lash {shape[lid]['length'] * 1000:.2f} mm")
+              f"from forward (fit {rms * 10:.2f} mm rms{how}); longest lash {shape[lid]['length'] * 1000:.2f} mm")
     return shape
 
 
-def read_front(sex, M, shape, cards, S):
-    shape = [dict(sh) for sh in shape]
-    us = np.linspace(*BL.U_RANGE, BL.NU + 1)
+def front_ratios(M, cards, S, quiet=False):
+    """the front strokes -> per lid, each lash's length factor that puts its tip on the drawn line (the eyes' mean
+    where drawn; NaN where no stroke crosses the lash's line); of several lines a lash crosses, TIPS picks"""
+    out = {}
     for k, px in S.items():
         lid = LID[k]
         ratios = []
@@ -223,20 +249,91 @@ def read_front(sex, M, shape, cards, S):
                 n2 = d @ d
                 s = (p - R[i]) @ d / n2
                 perp = np.abs((p - R[i]) @ np.array([-d[1], d[0]])) / np.sqrt(n2)
-                m = (perp < RAY_TOL) & (s > 0.15) & (s < 4)
+                m = (perp < RAY_TOL) & (s > (0.03 if TIPS[0] == "inner" else 0.15)) & (s < 4)   # (not the root line)
                 if m.sum() >= 2:
-                    rt[i] = np.median(s[m])
+                    sv = np.sort(s[m])                              # the lines the lash crosses, inner to outer
+                    cut = np.nonzero(np.diff(sv) * np.sqrt(n2) > GAP_PX)[0]
+                    if not len(cut):
+                        rt[i] = np.median(sv)
+                    elif TIPS[0] == "inner":
+                        rt[i] = np.median(sv[:cut[0] + 1])
+                    else:
+                        rt[i] = np.median(sv[cut[-1] + 1:])
             if np.isfinite(rt).sum() >= 2:
                 ratios.append(rt)
                 ok = np.nonzero(np.isfinite(rt))[0]
-                print(f"  front {k}, eye {'rl'[cd['side'] < 0]}: lashes {ok[0] + 1}-{ok[-1] + 1} of {len(rt)}, "
-                      f"length x{np.nanmin(rt):.2f} .. x{np.nanmax(rt):.2f}")
+                if not quiet:
+                    print(f"  front {k}, eye {'rl'[cd['side'] < 0]}: lashes {ok[0] + 1}-{ok[-1] + 1} of {len(rt)}, "
+                          f"length x{np.nanmin(rt):.2f} .. x{np.nanmax(rt):.2f}")
         if not ratios:
-            print(f"  front {k}: no lash reaches the stroke, ignored")
+            if not quiet:
+                print(f"  front {k}: no lash reaches the stroke, ignored")
             continue
         R = np.array(ratios)
         n = np.isfinite(R).sum(0)
-        rt = np.where(n > 0, np.nansum(R, 0) / np.maximum(n, 1), np.nan)    # the eyes' mean where drawn
+        out[k] = np.where(n > 0, np.nansum(R, 0) / np.maximum(n, 1), np.nan)
+    return out
+
+
+def out_lines(M, cards, S):
+    """the front strokes -> per lid: (inner, outer, count), each per lash (the eyes' mean; NaN where not crossed): how
+    far (mm) from the root on the margin, straight away from the opening, the first / last drawn line lies, and how
+    many lines the lash crosses there; cards: built without root offsets"""
+    out = {}
+    for k, px in S.items():
+        res = []
+        for cd in (c for c in cards if c["lid"] == LID[k]):
+            R3 = cd["P"][:, 0]
+            R = M["front"](R3)
+            O = M["front"](R3 + cd["out"] * 0.001) - R                  # photo px per mm away from the opening
+            mine = np.sign(px[:, 0] - M["front"](np.zeros(3))[0]) == cd["side"]
+            p = px[mine]
+            r = np.full((3, len(R)), np.nan)
+            for i in range(len(R)):
+                n2 = O[i] @ O[i]
+                t = (p - R[i]) @ O[i] / n2
+                perp = np.abs((p - R[i]) @ np.array([-O[i][1], O[i][0]])) / np.sqrt(n2)
+                m = (perp < RAY_TOL) & (t > -0.5) & (t < 15)
+                if m.sum() >= 2:
+                    tv = np.sort(t[m])
+                    cl = np.split(tv, np.nonzero(np.diff(tv) * np.sqrt(n2) > GAP_PX)[0] + 1)
+                    r[:, i] = np.median(cl[0]), np.median(cl[-1]), len(cl)
+            if np.isfinite(r[0]).sum() >= 2:
+                res.append(r)
+        if res:
+            A = np.array(res)
+            n = np.isfinite(A).sum(0)
+            out[k] = np.where(n > 0, np.nansum(A, 0) / np.maximum(n, 1), np.nan)
+    return out
+
+
+def front_roots(M, lines):
+    """out_lines -> per lid, how far (m) each lash's root moves away from the opening to the inner line (ROOTS inner;
+    where the lash crosses two lines; eased out over TAPER lashes past them)"""
+    us = np.linspace(*BL.U_RANGE, BL.NU + 1)
+    out = {}
+    for k, (inner, outer, cnt) in lines.items():
+        o = np.where(cnt >= 1.5, inner / 1000, np.nan)
+        if np.isfinite(o).sum() < 2:
+            print(f"  front {k}: no lash crosses two lines, roots kept")
+            continue
+        ok = np.nonzero(np.isfinite(o))[0]
+        idx = np.arange(len(o))
+        f = np.interp(idx, ok, o[ok])
+        f = np.convolve(np.pad(f, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+        d = np.maximum(np.maximum(ok[0] - idx, idx - ok[-1]), 0)
+        f = np.maximum(f * np.where(d < TAPER, 0.5 + 0.5 * np.cos(np.pi * d / TAPER), 0), 0)
+        out[LID[k]] = ([round(float(u), 4) for u in us], [round(float(v), 6) for v in f])
+        print(f"  front {k}: roots on the inner line: moved {f.min() * 1000:.2f} .. {f.max() * 1000:.2f} mm "
+              f"(lashes {ok[0] + 1}-{ok[-1] + 1} of {len(o)} measured)")
+    return out
+
+
+def read_front(sex, M, shape, cards, S):
+    shape = [dict(sh) for sh in shape]
+    us = np.linspace(*BL.U_RANGE, BL.NU + 1)
+    for k, rt in front_ratios(M, cards, S).items():
+        lid = LID[k]
         ok = np.nonzero(np.isfinite(rt))[0]
         idx = np.arange(len(rt))
         f = np.interp(idx, ok, rt[ok])                                # gaps inside the stroke filled
@@ -258,8 +355,27 @@ def read(sex, apply):
     Ss, Sf = strokes(sex, "side", bx["side"]), strokes(sex, "front", bx["front"])
     if not Ss and not Sf:
         sys.exit("lash_draw: no strokes found (draw in red / blue and save over the same file)")
-    shape = read_side(sex, M, shape0, cards0, Ss) if Ss else shape0
-    cards = BL.lash_geometry(sex, shape) if Ss else cards0
+    roots, lines, bare = {}, {}, None
+    if Sf:
+        bare = BL.lash_geometry(sex, [dict(sh, root=None) for sh in shape0])
+        lines = out_lines(M, bare, Sf)
+        if ROOTS[0] == "inner":
+            roots = front_roots(M, lines)
+
+    def with_roots(sh):
+        return [dict(x, root=roots.get(lid, x.get("root"))) for lid, x in enumerate(sh)]
+    rise = {}         # both drawn: the side lash rises as far as the front tip line asks (forward reach kept)
+    for k in set(lines) & set(Ss or {}):
+        inner, outer, cnt = lines[k]
+        tip = inner if TIPS[0] == "inner" else outer
+        cd = next(c for c in bare if c["side"] == 1 and c["lid"] == LID[k])
+        ok = np.nonzero(np.isfinite(tip))[0]
+        if len(ok) >= 2:
+            i = mid_lash(cd)
+            r0 = np.interp(np.array(roots[LID[k]][0])[i], *roots[LID[k]]) * 1000 if LID[k] in roots else 0.0
+            rise[k] = (float(np.interp(i, ok, tip[ok])) - r0) / 10
+    shape = with_roots(read_side(sex, M, shape0, cards0, Ss, rise) if Ss else shape0)
+    cards = BL.lash_geometry(sex, shape) if (Ss or roots) else cards0
     if Sf:
         shape = read_front(sex, M, shape, cards, Sf)
         cards = BL.lash_geometry(sex, shape)
@@ -272,9 +388,14 @@ def read(sex, apply):
     if apply:
         data = json.load(open(BL.SHAPE_JSON)) if os.path.exists(BL.SHAPE_JSON) else {}
         data[sex] = {name: dict(length=sh["length"], profile=[list(v) for v in sh["profile"]],
-                                dirs=[list(v) for v in sh["dirs"]]) for name, sh in zip(BL.LIDS, shape)}
+                                dirs=[list(v) for v in sh["dirs"]],
+                                **{key: [list(v) for v in sh[key]] for key in ("root", "tilt") if sh.get(key)})
+                     for name, sh in zip(BL.LIDS, shape)}
         with open(BL.SHAPE_JSON, "w", newline="") as fh:
             fh.write(json.dumps(data, indent=1) + "\n")
+        for view in ("front", "side"):                                # the drawings and their templates, kept
+            for name in (f"{sex}_{view}", f"{sex}_{view}_template"):
+                shutil.copyfile(os.path.join(OUT, name + ".png"), os.path.join(OUT, name.replace(view, view + "_drawn") + ".png"))
         make(sex, M)
         print("lash_draw: stored in lash_shape.json (rebuild: scripts/stages.sh --changed lashes)")
 
@@ -286,4 +407,8 @@ if __name__ == "__main__":
     if mode == "make":
         make(sex)
     else:
+        if "--roots" in a:
+            ROOTS[0] = a[a.index("--roots") + 1]
+        if "--tips" in a:
+            TIPS[0] = a[a.index("--tips") + 1]
         read(sex, "--apply" in a)

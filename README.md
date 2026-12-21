@@ -137,9 +137,14 @@ lid margin's weights, and in `base_shared` `Body_Sex` moves them with the female
 To change the lashes, draw them: `scripts/lash_draw.py` writes `work/lash_draw/<sex>_front.png` (both eyes of the
 front close-up with the current lashes and their tip lines) and `<sex>_side.png` (the side close-up with the lash at
 the top of the upper lid and at the bottom of the lower one). A tip line drawn on the front picture sets each lash's
-length along the lid; a lash drawn on the side picture sets the curl and the overall length. Red is the upper lid,
+length along the lid; a lash drawn on the side picture sets the curl and the overall length (with both drawn, the
+side lash keeps its forward reach and rises as far as the front tips ask; with two lines per lid, the outer one is
+the tips, and `--roots inner` moves the roots onto the inner one, set back onto the skin). Red is the upper lid,
 blue the lower. The result goes into `scripts/lash_shape.json`, which replaces `build_lashes.py`'s defaults per sex and
-lid (see the script's docstring); rebuild with `scripts/stages.sh --changed lashes`.
+lid (see the script's docstring); rebuild with `scripts/stages.sh --changed lashes`. A lid's `tilt` there turns lashes
+towards the opening by the given degrees along the lid (the male's inner upper lashes, so they hang over the eye like
+the rest). Lash points that would sit inside the skin (the male's lower lid) are brought forward to 0.2 mm in front of
+it, which leaves the front view as drawn.
 
 Hair: both reference subjects wear a buzz cut, modelled as a shell over the scalp in the sixth material slot `Hair`.
 The head close-ups come in pixel-aligned pairs with and without hair (`scripts/hair.py`): where the photo with hair is

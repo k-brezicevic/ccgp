@@ -7,7 +7,8 @@ rim, build_eyes.py), from near the inner corner to near the outer one: NU quads 
 turning from mostly forward at the root to mostly up (upper lid) / down (lower lid) at the tip: the curl. The root runs along the front edge of the
 margin (ROOT_FWD in front, ROOT_OUT away from the opening); the lashes are longest towards the outer corner
 (LEN_PROFILE). LENGTH, LEN_PROFILE and DIRS are the defaults: scripts/lash_shape.json (written by
-scripts/lash_draw.py from the user's drawings) replaces them per sex and lid. Their own material slot "Lash" (index 4), two-sided, alpha-tested strand texture
+scripts/lash_draw.py from the user's drawings) replaces them per sex and lid, and can move the roots away from the
+opening (root: offset along the lid, set back onto the skin from the front). Their own material slot "Lash" (index 4), two-sided, alpha-tested strand texture
 (build_textures.lash_texture). UVs: u from the inner to the outer corner; v from the root to the tip, the upper card
 in the upper half of the 0-1 square, the lower card in the lower half (common.LASH_V_UP / LASH_V_LO).
 
@@ -27,6 +28,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(__file__))
 import common as C  # noqa: E402
@@ -36,6 +38,8 @@ NU, NV = 24, 3                  # quads along / out from the lid (narrow: the ca
                                 # the lashes at their diagonals)
 U_RANGE = (0.04, 0.97)          # of the margin from the inner to the outer corner (the corners stay bare)
 ROOT_FWD, ROOT_OUT = 0.0004, 0.0003     # m: lash line in front of / outside the margin vertices
+CLEAR = 0.0002                  # m: lash points stay at least this far in front of the skin (seen from the front)
+ROOT_SNAP = 0.0003              # m: roots moved this far (lash_shape.json root) or more sit ROOT_FWD in front of the skin
 LENGTH = {"male": (0.0068, 0.0036), "female": (0.0085, 0.0044)}    # m, upper / lower card length (longest lashes)
 LEN_PROFILE = (((0.0, 0.3, 0.7, 1.0), (0.45, 0.85, 1.0, 0.75)),    # upper: length factor along u
                ((0.0, 0.4, 0.8, 1.0), (0.30, 0.70, 1.0, 0.60)))    # lower
@@ -85,32 +89,39 @@ def resample(Q, us):
 
 def shapes(sex):
     """that sex's lash shape per lid (0 upper, 1 lower): dict(length (m, the longest lash), profile ((u...),
-    (factor...)) along the card, dirs ((fwd, out) at the root, at the tip)): the defaults above, with what
+    (factor...)) along the card, dirs ((fwd, out) at the root, at the tip), root ((u...), (m...)): the roots moved
+    away from the opening by that much, or None), tilt ((u...), (degrees...)): each lash turned that much towards the
+    opening, or None): the defaults above, with what
     lash_shape.json has for that sex and lid in their place"""
     stored = json.load(open(SHAPE_JSON)).get(sex, {}) if os.path.exists(SHAPE_JSON) else {}
     out = []
     for lid, name in enumerate(LIDS):
-        sh = dict(length=LENGTH[sex][lid], profile=LEN_PROFILE[lid], dirs=DIRS[lid])
+        sh = dict(length=LENGTH[sex][lid], profile=LEN_PROFILE[lid], dirs=DIRS[lid], root=None, tilt=None)
         sh.update({k: v for k, v in stored.get(name, {}).items() if k in sh})
         out.append(sh)
     return out
 
 
-def card_dirs(dirs, out, n=NV):
+def card_dirs(dirs, out, n=NV, tilt=None):
     """the n segment directions (n x m x 3) of a card: (fwd, out) blended from the root's to the tip's, out the
-    per-lash direction away from the opening (m x 3)"""
+    per-lash direction away from the opening (m x 3); tilt: per lash, radians by which the whole lash turns towards
+    the opening (about its root, in its forward / out plane)"""
     (f0, o0), (f1, o1) = dirs
+    ct, st = (np.cos(tilt), np.sin(tilt)) if tilt is not None else (1.0, 0.0)
     D = []
     for k in range(n):
         t = (k + 0.5) / n
-        d = ((1 - t) * f0 + t * f1) * FWD + ((1 - t) * o0 + t * o1) * out
+        f, o = (1 - t) * f0 + t * f1, (1 - t) * o0 + t * o1
+        f, o = f * ct + o * st, o * ct - f * st
+        d = np.asarray(f)[..., None] * FWD + np.asarray(o)[..., None] * out
         D.append(d / np.linalg.norm(d, axis=1, keepdims=True))
     return D
 
 
-def card(Q, c, lid, sh):
+def card(Q, c, lid, sh, skin=None):
     """lash card on the margin polyline Q (inner -> outer) with shape sh (shapes): (NU+1) x (NV+1) x 3 points (m),
-    the index of the margin vertex nearest each root (into Q)"""
+    the index of the margin vertex nearest each root (into Q); skin: BVHTree of the skin, onto which moved roots are
+    set back (ROOT_FWD in front of it, cast from the front; blended in over ROOT_SNAP of the move)"""
     us = np.linspace(*U_RANGE, NU + 1)
     R, s = resample(Q, us)
     near = [int(np.argmin(np.abs(s - u))) for u in us]
@@ -118,11 +129,28 @@ def card(Q, c, lid, sh):
     out[:, 1] = 0                                                   # away from the opening, in the face plane
     out /= np.linalg.norm(out, axis=1, keepdims=True)
     root = R + ROOT_FWD * FWD + ROOT_OUT * out
+    if sh.get("root"):
+        off = np.maximum(np.interp(us, *sh["root"]), 0.0)
+        root = root + off[:, None] * out
+        if skin is not None:
+            for i in range(len(root)):
+                hit = skin.ray_cast(Vector((root[i, 0], root[i, 1] - 0.02, root[i, 2])), Vector((0, 1, 0)), 0.05)[0]
+                if hit is not None:
+                    w = min(off[i] / ROOT_SNAP, 1.0)
+                    root[i, 1] += w * (hit.y - ROOT_FWD - root[i, 1])
     L = sh["length"] * np.interp(us, *sh["profile"])
     G = [root]
-    for d in card_dirs(sh["dirs"], out):
+    tilt = np.radians(np.interp(us, *sh["tilt"])) if sh.get("tilt") else None
+    for d in card_dirs(sh["dirs"], out, tilt=tilt):
         G.append(G[-1] + d * (L / NV)[:, None])
-    return np.stack(G, 1), near
+    G = np.stack(G, 1)
+    if skin is not None:                     # lashes running into the skin (lower lid): brought out in front of it,
+        for i in range(G.shape[0]):          # straight forward, so the front view keeps them where they are
+            for j in range(1, G.shape[1]):
+                hit = skin.ray_cast(Vector((G[i, j, 0], G[i, j, 1] - 0.03, G[i, j, 2])), Vector((0, 1, 0)), 0.06)[0]
+                if hit is not None and G[i, j, 1] > hit.y - CLEAR:
+                    G[i, j, 1] = hit.y - CLEAR
+    return G, near
 
 
 def lash_geometry(sex, shape=None):
@@ -135,11 +163,16 @@ def lash_geometry(sex, shape=None):
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     bm.verts.ensure_lookup_table()
+    lays = [bm.verts.layers.int.get(n) for n in ("eye", "brow", "lash", "hair")]
+    bm.faces.ensure_lookup_table()
+    faces = [[v.index for v in f.verts] for f in bm.faces
+             if all(l is None or v[l] == 0 for v in f.verts for l in lays)]
+    skin = BVHTree.FromPolygons([v.co.copy() for v in bm.verts], faces)       # the skin (roots, clearance)
     cards = []
     for side, (c, M) in zip((1, -1), margins(bm)):
         P = np.array([bm.verts[i].co for i in M])
         for lid, order in enumerate(lid_arcs(P, c, side)):
-            G, near = card(P[order], c, lid, shape[lid])
+            G, near = card(P[order], c, lid, shape[lid], skin)
             o = G[:, 0] - c
             o[:, 1] = 0
             cards.append(dict(P=G, roots=[M[order[k]] for k in near], side=side, lid=lid, c=c,
