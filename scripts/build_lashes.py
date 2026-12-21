@@ -6,7 +6,8 @@ Each eye gets an upper and a lower lash card rooted along its lid margin (the sk
 rim, build_eyes.py), from near the inner corner to near the outer one: NU quads along, NV rows out, the direction
 turning from mostly forward at the root to mostly up (upper lid) / down (lower lid) at the tip: the curl. The root runs along the front edge of the
 margin (ROOT_FWD in front, ROOT_OUT away from the opening); the lashes are longest towards the outer corner
-(LEN_PROFILE). Their own material slot "Lash" (index 4), two-sided, alpha-tested strand texture
+(LEN_PROFILE). LENGTH, LEN_PROFILE and DIRS are the defaults: scripts/lash_shape.json (written by
+scripts/lash_draw.py from the user's drawings) replaces them per sex and lid. Their own material slot "Lash" (index 4), two-sided, alpha-tested strand texture
 (build_textures.lash_texture). UVs: u from the inner to the outer corner; v from the root to the tip, the upper card
 in the upper half of the 0-1 square, the lower card in the lower half (common.LASH_V_UP / LASH_V_LO).
 
@@ -42,6 +43,8 @@ LEN_PROFILE = (((0.0, 0.3, 0.7, 1.0), (0.45, 0.85, 1.0, 0.75)),    # upper: leng
 # curl); upper lashes curl up more
 DIRS = (((0.90, 0.40), (0.25, 1.00)),       # upper
         ((0.90, 0.40), (0.55, 0.85)))       # lower
+SHAPE_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lash_shape.json")
+LIDS = ("upper", "lower")
 LASH_SLOT = "Lash"
 BLENDS = (("male_base", "male_base", ("male",)), ("female_base", "female_base", ("female",)),
           ("base_shared", "base", ("male", "female")))
@@ -80,9 +83,34 @@ def resample(Q, us):
     return np.stack([np.interp(us, s, Q[:, k]) for k in range(3)], 1), s
 
 
-def card(Q, c, lid, length):
-    """lash card on the margin polyline Q (inner -> outer): (NU+1) x (NV+1) x 3 points (m), the index of the margin
-    vertex nearest each root (into Q)"""
+def shapes(sex):
+    """that sex's lash shape per lid (0 upper, 1 lower): dict(length (m, the longest lash), profile ((u...),
+    (factor...)) along the card, dirs ((fwd, out) at the root, at the tip)): the defaults above, with what
+    lash_shape.json has for that sex and lid in their place"""
+    stored = json.load(open(SHAPE_JSON)).get(sex, {}) if os.path.exists(SHAPE_JSON) else {}
+    out = []
+    for lid, name in enumerate(LIDS):
+        sh = dict(length=LENGTH[sex][lid], profile=LEN_PROFILE[lid], dirs=DIRS[lid])
+        sh.update({k: v for k, v in stored.get(name, {}).items() if k in sh})
+        out.append(sh)
+    return out
+
+
+def card_dirs(dirs, out, n=NV):
+    """the n segment directions (n x m x 3) of a card: (fwd, out) blended from the root's to the tip's, out the
+    per-lash direction away from the opening (m x 3)"""
+    (f0, o0), (f1, o1) = dirs
+    D = []
+    for k in range(n):
+        t = (k + 0.5) / n
+        d = ((1 - t) * f0 + t * f1) * FWD + ((1 - t) * o0 + t * o1) * out
+        D.append(d / np.linalg.norm(d, axis=1, keepdims=True))
+    return D
+
+
+def card(Q, c, lid, sh):
+    """lash card on the margin polyline Q (inner -> outer) with shape sh (shapes): (NU+1) x (NV+1) x 3 points (m),
+    the index of the margin vertex nearest each root (into Q)"""
     us = np.linspace(*U_RANGE, NU + 1)
     R, s = resample(Q, us)
     near = [int(np.argmin(np.abs(s - u))) for u in us]
@@ -90,19 +118,17 @@ def card(Q, c, lid, length):
     out[:, 1] = 0                                                   # away from the opening, in the face plane
     out /= np.linalg.norm(out, axis=1, keepdims=True)
     root = R + ROOT_FWD * FWD + ROOT_OUT * out
-    L = length * np.interp(us, *LEN_PROFILE[lid])
+    L = sh["length"] * np.interp(us, *sh["profile"])
     G = [root]
-    (f0, o0), (f1, o1) = DIRS[lid]
-    for k in range(NV):
-        t = (k + 0.5) / NV
-        d = ((1 - t) * f0 + t * f1) * FWD + ((1 - t) * o0 + t * o1) * out
-        d /= np.linalg.norm(d, axis=1, keepdims=True)
+    for d in card_dirs(sh["dirs"], out):
         G.append(G[-1] + d * (L / NV)[:, None])
     return np.stack(G, 1), near
 
 
-def lash_geometry(sex):
-    """that sex's cards: list over (eye, lid) of dict(P=(NU+1)x(NV+1)x3, roots=margin vertex index per u)"""
+def lash_geometry(sex, shape=None):
+    """that sex's cards: list over (eye, lid) of dict(P=(NU+1)x(NV+1)x3, roots=margin vertex index per u, side, lid,
+    out=the direction away from the opening per u, c=the ball centre); shape: shapes(sex) or a replacement"""
+    shape = shape or shapes(sex)
     with bpy.data.libraries.load(os.path.join(C.OUTPUT, f"{sex}_base.blend")) as (src, dst):
         dst.objects = [f"{sex}_base"]
     ob = dst.objects[0]
@@ -113,8 +139,11 @@ def lash_geometry(sex):
     for side, (c, M) in zip((1, -1), margins(bm)):
         P = np.array([bm.verts[i].co for i in M])
         for lid, order in enumerate(lid_arcs(P, c, side)):
-            G, near = card(P[order], c, lid, LENGTH[sex][lid])
-            cards.append(dict(P=G, roots=[M[order[k]] for k in near], side=side, lid=lid))
+            G, near = card(P[order], c, lid, shape[lid])
+            o = G[:, 0] - c
+            o[:, 1] = 0
+            cards.append(dict(P=G, roots=[M[order[k]] for k in near], side=side, lid=lid, c=c,
+                              out=o / np.linalg.norm(o, axis=1, keepdims=True)))
         print("%s eye %s: margin %d verts (upper %d, lower %d)" % (sex, "rl"[side < 0], len(M),
               len(lid_arcs(P, c, side)[0]), len(lid_arcs(P, c, side)[1])), flush=True)
     bm.free()
@@ -122,9 +151,6 @@ def lash_geometry(sex):
     return cards
 
 
-GEO = {sex: lash_geometry(sex) for sex in ("male", "female")}
-J = json.load(open(os.path.join(C.WORK, "rig_joints.json")))["joints"]
-OFF = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
 
 
 def card_uv(lid, i, j):
@@ -201,5 +227,9 @@ def build(blend, obj_name, sexes):
     export_ue_fbx(ob, arm, os.path.join(C.OUTPUT, blend + ".fbx"))
 
 
-for blend, obj, sexes in BLENDS:
-    build(blend, obj, sexes)
+if __name__ == "__main__":
+    GEO = {sex: lash_geometry(sex) for sex in ("male", "female")}
+    J = json.load(open(os.path.join(C.WORK, "rig_joints.json")))["joints"]
+    OFF = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
+    for blend, obj, sexes in BLENDS:
+        build(blend, obj, sexes)

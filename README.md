@@ -134,6 +134,13 @@ towards the outer corner (upper 6.8 mm male / 8.5 mm female, lower about half). 
 (two-sided) with its own 0-1 UV square (upper lid in the upper half, lower lid in the lower half). The cards take the
 lid margin's weights, and in `base_shared` `Body_Sex` moves them with the female lids.
 
+To change the lashes, draw them: `scripts/lash_draw.py` writes `work/lash_draw/<sex>_front.png` (both eyes of the
+front close-up with the current lashes and their tip lines) and `<sex>_side.png` (the side close-up with the lash at
+the top of the upper lid and at the bottom of the lower one). A tip line drawn on the front picture sets each lash's
+length along the lid; a lash drawn on the side picture sets the curl and the overall length. Red is the upper lid,
+blue the lower. The result goes into `scripts/lash_shape.json`, which replaces `build_lashes.py`'s defaults per sex and
+lid (see the script's docstring); rebuild with `scripts/stages.sh --changed lashes`.
+
 Hair: both reference subjects wear a buzz cut, modelled as a shell over the scalp in the sixth material slot `Hair`.
 The head close-ups come in pixel-aligned pairs with and without hair (`scripts/hair.py`): where the photo with hair is
 clearly darker than the bald one, the scalp has hair (front close-up for the front of the head, side close-up
@@ -760,7 +767,7 @@ eyeball and mouth opening (red after, blue before; green dots: the traced lower 
 | `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |
-| `build_lashes.py` | eyelash cards (upper and lower lid), `Lash` material slot (after the brows) |
+| `build_lashes.py` | eyelash cards (upper and lower lid), `Lash` material slot (after the brows); shape from `lash_shape.json` if present |
 | `build_hair.py` | scalp hair shell (buzz cut), `Hair` material slot (after the lashes) |
 | `build_ears.py` | ear relief in the head mesh: the ears' front subdivided twice, relief from the anatomy traced on the bald side close-up, front wall relaxed (after the hair, before the mouth) |
 | `build_mouth.py` | the lips cut open, mouth bag, teeth and tongue, `Mouth` material slot (after the ears, before the expressions; `MOUTH_REMOVE=1` undoes it exactly: run that before re-running an earlier head step) |
