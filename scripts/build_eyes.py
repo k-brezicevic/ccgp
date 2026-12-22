@@ -672,6 +672,7 @@ def sub_marks(bm, loops):
 
 
 SUB = {part: {} for part, _ in SUB_PARTS}
+SUB_CO = {}                     # the male's lid subdivision vertex positions this run (build: base_shared's)
 
 
 def eye_uv(d):
@@ -920,6 +921,14 @@ def build(blend, obj_name, sexes):
     sub_lay = bm.verts.layers.int[SUB_ATTR]
     for i, m in geo["male"]["marks"].items():
         bm.verts[i][sub_lay] = m
+    bm.verts.ensure_lookup_table()
+    if sexes == ("male",):
+        SUB_CO["male"] = {i: bm.verts[i].co.copy() for i in geo["male"]["marks"]}
+    elif len(sexes) == 2 and sub_new and "male" in SUB_CO:
+        # bmesh's subdivision with smoothing puts the new vertices up to ~0.5 mm elsewhere when the mesh has shape
+        # keys (base_shared), from the same positions: base_shared's Basis takes the male's (it must be the male mesh)
+        for i, co in SUB_CO["male"].items():
+            bm.verts[i].co = co
     loops = [e["loop"] for e in geo[sexes[0]]["eyes"]]
     assert [l for l in margin_loops(bm)] == loops, "lid margins differ from the template"
     bm.verts.ensure_lookup_table()

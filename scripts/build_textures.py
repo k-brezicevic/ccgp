@@ -90,6 +90,12 @@ FINGER_SHADOW = 0.75      # also any pixel darker than this x its surroundings (
                           # a dark spot on the middle fingertip, which only this photo sees)
 THUMB_OWN = 0.1           # the thumb photo's weight (x CLOSEUP_WEIGHT) from which the other photos leave the thumb to
                           # it (their nails, seen obliquely, sat elsewhere on it)
+# the back of the hand photo's thumbnail is painted over with the skin round it: an ellipse fitted to the nail-coloured
+# pixels (less saturated than the thumb's skin by THUMBNAIL_SAT) at the thumb's tip, THUMBNAIL_SIZE standard deviations.
+# The photo sees the thumb from above, the nail at an angle, and on the mesh thumb (posed differently) it came out on
+# the side of the thumb, by the UV seam, where the thumb photo doesn't reach: a white streak next to the nail
+THUMBNAIL_SAT = 0.08
+THUMBNAIL_SIZE = 2.6
 SIDE_OFF_PALM = (0.2, 0.5)  # the hand_side photo leaves the palm to the palm photo: texels facing the palm's way (normal
                           # . palm normal) more than the first fade out, none past the second
 WEB_LIFT = (1.2, 1.0, 0.95, 0.9)  # the palm photo's skin fold at the thumb web (squeezed by the warp onto the mesh's web: a
@@ -1413,8 +1419,14 @@ def hand_views(sex, m):
     # back of the hand
     img = iu.load_rgb(os.path.join(C.REF, sex, "hand_back.png"))
     msk = C.load_mask(sex, "hand_back")
-    f = projector(hm["cx_px"], hm["wrist_row"], hm["L_px"], hm["img_w"], hm["img_h"])
+    f0 = projector(hm["cx_px"], hm["wrist_row"], hm["L_px"], hm["img_w"], hm["img_h"])
+    def f(P):                     # the mesh hand's length axis is remapped from the photo's (HB.proportioned): undo it
+        y = (P - wrist) @ Lw / hl
+        return f0(P + np.outer(HB.remap_y(y, hm, inverse=True) - y, Lw) * hl)
     v = View("hand_back", srgb_to_lin(img), f, -T, skin_valid(img, msk, 6, 4), -1, CLOSEUP_WEIGHT)
+    nail = thumbnail_mask(img, hm)            # (THUMBNAIL_SIZE)
+    v.img = np.where(nail[..., None], pull_push(v.img, (~nail & (v.valid > 0.5)).astype(np.float64)), v.img)
+    print(f"   hand_back: thumbnail painted over ({int(nail.sum())} px)", flush=True)
     v.hand_only = True
     out.append(v)
     # palm
@@ -1532,6 +1544,31 @@ def hand_views(sex, m):
         if split:
             out.append(thumb_view(m, img0, msk0, split, wrist, Lw, W, T, cpp, THUMB_NAIL_SPAN[sex], THUMB_NAIL_LEN[sex]))
     return out
+
+
+def thumbnail_mask(img, hm):
+    """the back of the hand photo's thumbnail (img: sRGB; hm: its hands.json measures, the thumb's track from the tip,
+    hand lengths): an ellipse fitted to the nail-coloured pixels at the tip (THUMBNAIL_SAT, THUMBNAIL_SIZE)"""
+    t = np.array(hm["thumb"])
+    L = hm["L_px"]
+    px = lambda p: np.array([hm["cx_px"] + p[0] * L, hm["wrist_row"] - p[1] * L])
+    tip, nxt = px(t[0]), px(t[3])
+    ax = (nxt - tip) / np.linalg.norm(nxt - tip)          # down the thumb
+    hw = t[2, 2] * L
+    h, w = img.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    along = (xx - tip[0]) * ax[0] + (yy - tip[1]) * ax[1]
+    across = -(xx - tip[0]) * ax[1] + (yy - tip[1]) * ax[0]
+    r, b = img[..., 0], img[..., 2]
+    sat = (r - b) / np.maximum(r, 1e-3)
+    ref = np.median(sat[(along > 1.6 * hw) & (along < 3 * hw) & (np.abs(across) < 0.8 * hw) & (r > 0.25)])  # its skin
+    cand = ((along > -0.3 * hw) & (along < 1.2 * hw) & (np.abs(across) < 0.8 * hw) & (r > 0.25) &
+            (sat < ref - THUMBNAIL_SAT))
+    p = np.stack([xx[cand], yy[cand]], 1).astype(np.float64)
+    p = p[np.linalg.norm(p - np.median(p, 0), axis=1) < 0.6 * hw]     # (stray highlights on the skin left out)
+    mu, cov = p.mean(0), np.cov(p.T)
+    q = np.stack([xx - mu[0], yy - mu[1]], -1)
+    return np.einsum("...i,ij,...j->...", q, np.linalg.inv(cov), q) < THUMBNAIL_SIZE ** 2
 
 
 def centre_nail(img, wm, tm, wide, sil, span):
@@ -1858,6 +1895,9 @@ DETAIL_RADIUS = 0.35
 DETAIL_START = 3.0
 DETAIL_BAND = 4.0
 DETAIL_CLAMP = (0.7, 1.4)
+THUMB_PLAIN = (0.3, 0.6)  # the free thumb's weight over which its filled texels get no mirrored detail: on its side
+                          # facing the palm (no photo sees it) the detail mirrored from the nail and the creases
+                          # round it came out as pale blotches
 
 
 def uv_islands(m, set_index, tri_id):
@@ -3066,6 +3106,8 @@ def mouth_texture(sex):
 
 
 BROW_W, BROW_H = 1024, 256
+BROW_FEATHER = 0.08      # cm: strand density eases out past the brow outline over this (and the hairs, after BROW_STRAY)
+BROW_STRAY = 0.12        # cm: hairs cross the brow outline this far at full strength
 BROW_STRANDS = {"male": 1600, "female": 1150}     # hairs per brow
 BROW_HAIR_LEN = {"male": (0.40, 0.80), "female": (0.30, 0.60)}   # cm
 BROW_HAIR_W = {"male": 1.2, "female": 0.9}      # strand weight (thickness)
@@ -3097,6 +3139,11 @@ def brow_texture(sex, gain):
     dark = np.percentile(lum, 3)
     dens = np.clip((BR.DARK * ref - lum) / np.maximum(BR.DARK * ref - dark, 1e-3), 0, 1)
     dens = iu.box_blur(dens, 3)
+    # only inside the brow's outline (eased out over BROW_FEATHER): the card's pad reaches the dark hollow under the
+    # brow head (the male's hooded lid), which drew a solid block of hair down to the card's edge
+    w = np.interp(U, cd["u"], (b["top"] - b["bottom"]) / 2)
+    dist = np.abs(V - 0.5) * 2 * np.interp(U, cd["u"], cd["half"])
+    dens = dens * (1 - smooth(w, w + BROW_FEATHER, dist))
     core = dens > 0.6                                                    # the hair itself: the darkest brow pixels
     lc = lum[core]                                                       # (the rest is hair mixed with skin)
     hair = np.median(col[core][lc <= np.percentile(lc, 15)], 0)
@@ -3133,6 +3180,12 @@ def brow_texture(sex, gain):
     x = uu * BROW_W - 0.5
     y = (1 - vv) * BROW_H - 0.5
     wgt = BROW_HAIR_W[sex] * 0.5 * (1 - 0.7 * t) * np.ones((n, 1))      # tapering to the tip
+    # hairs fade out past the brow's outline (BROW_STRAY, then over BROW_FEATHER): the long upright hairs at the head
+    # reached the card's edge and stopped there in a straight line
+    uc = np.clip(uu, 0, 1)
+    wo = np.interp(uc, cd["u"], (b["top"] - b["bottom"]) / 2)
+    out = np.abs(vv - 0.5) * 2 * half(uc) - wo
+    wgt = wgt * (1 - smooth(BROW_STRAY, BROW_STRAY + BROW_FEATHER, out))
     cs = hair[None, None, :] * shade[:, None, None] * (1 + 0.4 * t)[..., None]   # lighter tips
     x, y, wgt, cs = x.ravel(), y.ravel(), wgt.ravel(), cs.reshape(-1, 3)
     acc = np.zeros((BROW_H, BROW_W))
@@ -3862,6 +3915,8 @@ def build(sex):
         col = np.zeros((RES, RES, 3))
         plain = np.zeros((RES, RES))
         hemw = np.zeros((RES, RES))
+        nodet = np.zeros((RES, RES))                          # the free thumb's fill: plain (THUMB_PLAIN)
+        nodet[sel] = smooth(*THUMB_PLAIN, (m["thumb"][m["tris"][t]] * bary).sum(1))
         hemx = np.zeros((RES, RES), bool)
         if name == "Body" and hem is not None:                # the hem round the inner thighs (hem_fill)
             hf = hem_fill(*points[name], tmp, w, hem)
@@ -3911,7 +3966,7 @@ def build(sex):
             w_img = np.zeros((RES, RES)); w_img[sel] = w
             det, n_det = fill_detail(seen_img, w_img, islands[name], texel_density(m, SETS.index(name), RES),
                                      hemx)
-            keep = np.maximum(plain, hemw)[..., None]        # the plain feet, the drawn hem: no detail
+            keep = np.maximum(np.maximum(plain, hemw), nodet)[..., None]   # the plain feet, the drawn hem, the thumb
             out = out * (det * (1 - keep) + keep)
         if grain is not None:
             out = out * (grain if grain.ndim == 3 else grain[..., None])

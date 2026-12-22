@@ -3,7 +3,8 @@
 Used by build_brows.py (the brow cards) and build_textures.py (the brow strand texture). The brow is found as the
 hair darker than the forehead skin above the eye (both sides; the model is symmetric, so they are averaged
 mirrored about the face centre), per photo column: the extent of the darkest band (half way to the skin's
-brightness), followed from column to column, trimmed from below where it runs into the shadow beside the nose
+brightness; where it runs on to the bottom of the search band, the lower edge carried on from the nearest columns),
+followed from column to column, trimmed from below where it runs into the shadow beside the nose
 bridge (MAX_WIDTH), smoothed. The result is in
 world cm (x outward from the face centre, z up) along a centreline from the inner end (head) to the tail.
 
@@ -25,6 +26,7 @@ CARD_WIDEN = 1.25    # card width = brow width x this + 2 x CARD_PAD (room for s
 CARD_PAD = 0.15      # cm
 CARD_EXTEND = 0.25   # cm beyond each end
 SAMPLES = 64         # outline samples along the brow
+OPEN_NEAR = 12       # columns whose lower edge carries on where the dark band runs out of the search band
 MAX_WIDTH = 1.25     # brow width at most this x its usual width (the middle half's 75th percentile)
 
 
@@ -105,8 +107,19 @@ def detect(sex):
         sel = np.arange(best[0], best[1])
         sel = sel[ok[sel]]
         xs = np.abs(cols[sel] - cx) * s
-        tops = np.array([fm["H"] - (runs[i][0] - fm["top"]) * s for i in sel])
-        bots = np.array([fm["H"] - (runs[i][1] + 1 - fm["top"]) * s for i in sel])
+        rt = np.array([runs[i][0] for i in sel], float)
+        rb = np.array([runs[i][1] for i in sel], float)
+        # a dark band reaching the search band's bottom (the male's brow head, over the shadowed hollow above his
+        # hooded lid) has no lower edge: the lower edge carried on at the height of the nearest columns that have one
+        # (at least half their width below the top)
+        open_ = rb >= rows[1] - 1
+        if open_.any() and (~open_).any():
+            closed = np.nonzero(~open_)[0]
+            for i in np.nonzero(open_)[0]:
+                near = closed[np.argsort(np.abs(closed - i))[:OPEN_NEAR]]
+                rb[i] = max(np.median(rb[near]), rt[i] + 0.5 * np.median(rb[near] - rt[near]))
+        tops = fm["H"] - (rt - fm["top"]) * s
+        bots = fm["H"] - (rb + 1 - fm["top"]) * s
         sides.append(dict(x=xs, top=tops, bottom=bots, cols=cols[sel], runs=[runs[i] for i in sel]))
     # average the two sides on a common |x| range
     x0 = max(sd["x"].min() for sd in sides)

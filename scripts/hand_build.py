@@ -37,6 +37,11 @@ THUMB_BASE_T = {"male": 1.0, "female": 1.25}  # thumb thickness x this at the we
 THUMB_W = 1.0        # thumb section size vs the photo width (1.12 made it wider than the hand_back photo)
 THUMB_PALM = 0.0     # thumb track/width blended this far toward the hand_palm photo (its thumb is posed wider;
                      # the thumb follows the hand_back photo, user choice)
+FINGER_FRAC = 0.425  # middle finger, web -> tip, as a fraction of hand length: puts the middle knuckle at half the
+                     # hand (finger = palm, wrist crease -> knuckle; adult norm). The hand photos (AI-generated) gave
+                     # 0.46 / 0.45 (male / female): finger / palm 1.14 / 1.11, the fingers looked long. The layout is
+                     # remapped along the hand (proportioned), wrist and middle fingertip fixed, so the hand length
+                     # stays at the stature ratio
 
 
 def hand_frame(lm):
@@ -84,8 +89,35 @@ def _interp_poly(poly, y):
     return float(x), float(w)
 
 
+def remap_y(y, meas, inverse=False):
+    """the photo's hand-length coordinate (0 = wrist crease, 1 = middle fingertip) -> the built hand's: piecewise
+    linear, the middle finger's web moved so the finger is FINGER_FRAC of the hand; below the wrist unchanged.
+    inverse: built -> photo (texture projection)"""
+    a = meas["fingers"][2][-1][1]
+    b = 1.0 - FINGER_FRAC
+    if inverse:
+        a, b = b, a
+    y = np.asarray(y, dtype=float)
+    return np.where(y <= 0, y, np.where(y <= a, y * b / a, b + (y - a) * (1 - b) / (1 - a)))
+
+
+def proportioned(meas):
+    """meas with the finger tracks and the outline remapped along the hand (remap_y); the thumb track moved with
+    its web point (its length is tuned separately: THUMB_LEN)"""
+    m = dict(meas)
+    m["fingers"] = [[(x, float(remap_y(y, meas)), w) for x, y, w in f] for f in meas["fingers"]]
+    E = np.array(meas["edges"], dtype=float)
+    E[:, 0] = remap_y(E[:, 0], meas)
+    m["edges"] = E.tolist()
+    th = meas["thumb"]
+    dy = float(remap_y(th[-1][1], meas)) - th[-1][1]
+    m["thumb"] = [(x, y + dy, w) for x, y, w in th]
+    return m
+
+
 def build_hand(meas, hand_len, sex, joints=None):
     L = hand_len
+    meas = proportioned(meas)
     bm = bmesh.new()
     fingers = meas["fingers"]          # pinky, ring, middle, index
     webs = [f[-1][1] for f in fingers]

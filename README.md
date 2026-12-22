@@ -25,7 +25,8 @@ Blender's default 0.01-1000 m an orthographic view's depth buffer has ~0.1 mm st
 faces where they enter the eyeball showed as a sawtooth.
 
 Topology: QuadriFlow body (~2 cm faces) + separately remeshed head (~0.8 cm) joined at the neck; procedural hands
-with separate fingers; face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
+with separate fingers (laid out from the hand close-ups, then remapped along the hand so the middle finger is as long
+as the palm, wrist crease to knuckle: the AI photos' fingers were ~5% long for their hand, `FINGER_FRAC` in `hand_build.py`); face rebuilt with concentric loops around the eyes (5), mouth (6), nose wings and nostrils (4 each);
 extruded ears with rim and concha (their front subdivided twice for the relief: below); the nose tip (lobule and
 columella), the nose ridge, the lips and the crease below them subdivided once more for a round, even profile.
 The closed mouth is a strip of quads between the upper and the lower lip edge, its middle row (the lip line, point
@@ -124,7 +125,9 @@ blue lower) change the model; his crease, lash line and fold are not used (`TRAC
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the
 brow to its tail on both sides). Shape and position come from the bald front close-up (`scripts/brow.py`: the
-darkest band above each eye, both brows averaged, trimmed where it runs into the shadow beside the nose); each card
+darkest band above each eye, both brows averaged, trimmed where it runs into the shadow beside the nose; where it
+runs on into the shadow above a hooded lid, its lower edge is carried on from the nearest columns; hairs stay within
+the outline, fading out past it); each card
 vertex is projected from the front onto that sex's head. The cards follow the `head` bone, and in `base_shared`
 `Body_Sex` moves them to the female brows. The painted brows in the Head texture stay underneath.
 
@@ -323,7 +326,7 @@ side of the torso and the outer thigh, which the hanging arm hides in the side p
 camera, so the rows of the shoulder and all above them are left out (the raised shoulder bunches up the trapezius),
 fading in over `T_ARM_FADE` below; it blends with the front / back shots by viewing angle), the
 bald head close-ups and the hand close-ups (the back of the
-hand; the palm, warped onto the mesh hand's outline, its rows piecewise so that the creases at the photo's finger
+hand, its rows remapped like the mesh hand's fingers; the palm, warped onto the mesh hand's outline, its rows piecewise so that the creases at the photo's finger
 roots, found from its brightness down each finger, land on the mesh's finger webs (the photo's fingers are longer for
 their hand, and those creases sat up the mesh's fingers; first each finger moved along itself, its tip onto the
 mesh's fingertip and its DIP and PIP creases `JOINT_CREASE_SHIFT` of the way onto the mesh's joints, from the rig's
@@ -349,7 +352,9 @@ wide (the female's especially) and its inner edge ran beside the thumb's UV seam
 (`THUMB_NAIL_SPAN`: where it lies across the photo's thumb), placed where the stretched photo had it
 (`THUMB_NAIL_AT`); the skin either side is stretched to the outline, the outer side, of which the photo shows next to
 nothing, the inner side's skin mirrored, cross-fading into the photo's own just outside the nail (the nail itself is
-all the photo's). The female nail is made 1.25x longer towards the knuckle, the skin above it squeezed to make room
+all the photo's). The back of the hand photo's thumbnail (seen from above, at an angle) is painted over with the
+skin round it (`THUMBNAIL_SIZE`: an ellipse fitted to its nail-coloured pixels): on the mesh thumb it came out on the
+side, by the UV seam where the thumb photo doesn't reach, as a white streak next to the nail. The female nail is made 1.25x longer towards the knuckle, the skin above it squeezed to make room
 (`THUMB_NAIL_LEN`). The thumb's outline is widened past the tip too, so the nail's free edge is the thumb photo's, not
 the full-body photos'. Its colour is
 matched to the photos it meets along its edge, point by point, fading out over 1 cm into the thumb (`THUMB_MATCH`):
@@ -483,7 +488,8 @@ together there, so it is not projected: `BOTTOM_DETAIL`). The back photo also
 colours the back of the neck up to just below the hairline. About 17% of the skin is seen by no photo (inner legs and
 upper arms, armpits, soles, the back of the skull): it gets the colour diffused over the mesh from the skin around it
 (continuous across UV seams; the photos fade into it over 1 cm) and skin detail (pores, stubble, body hair) mirrored in
-from the nearest well-photographed skin of the same UV island, so no area is smooth; `TEX_SEEN_DEBUG=1` writes the
+from the nearest well-photographed skin of the same UV island, so no area is smooth (except the free thumb's side
+facing the palm, `THUMB_PLAIN`: the detail mirrored there from the nail and its creases showed as pale blotches); `TEX_SEEN_DEBUG=1` writes the
 coverage maps (`work/renders/<sex>_<Head|Body>_seen.png`). The texels just outside each UV island (within 1.5
 texels, `UV_MARGIN`) are sampled from the photos too, on their triangle's plane extended, rather than padded: texture
 filtering mixes them in along the seams, where padding showed as a line through sharp detail. The nostrils are shaded in around the mesh openings at the
