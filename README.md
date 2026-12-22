@@ -114,6 +114,16 @@ so the white of the eye runs on along the margin into each corner instead of end
 lower rim reaches the corner line only around the outline (0.4 mm either side of it) and goes straight back further
 in: slanted up towards the line there, its white faces showed in front of the ball as a jagged strip above a
 lowered inner lower margin.
+In the inner corner a third eyelid (plica semilunaris) replaces the rim: a small pink fold lying forward on the
+ball, with its own vertices. Its free edge is an arc bowed towards the nose (round the white's inner end) 1.4 mm out
+from the corner on the line through the corners (`PLICA_W`, `PLICA_R`), the fold narrowing to nothing 2.6 mm out along
+the lids (`PLICA_REACH`). Per margin vertex in it (8 per eye) a column of three new vertices runs from the margin
+over the fold's top, bulging 0.25 mm out (`PLICA_BULGE`, `PLICA_ROWS`), to the free edge 0.3 mm in front of the ball
+(`PLICA_LIFT`), and the rim vertex tucks under it onto the ball (`PLICA_TUCK`), so the edge is rounded and thick
+(48 vertices in all; where the fold ends the columns are joined to the rim by triangles). It uses the eye material
+with its own band of the eye map (`PLICA_UV` in `scripts/common.py`: the outer ring, the back of the ball, which is
+never seen), pale pink at the free edge and redder towards the margins (`PLICA_EDGE`, `PLICA_DEEP` in
+`build_textures.py`). Before, the rim ran straight back into a white wedge at the corner.
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
@@ -354,7 +364,9 @@ wide (the female's especially) and its inner edge ran beside the thumb's UV seam
 nothing, the inner side's skin mirrored, cross-fading into the photo's own just outside the nail (the nail itself is
 all the photo's). The back of the hand photo's thumbnail (seen from above, at an angle) is painted over with the
 skin round it (`THUMBNAIL_SIZE`: an ellipse fitted to its nail-coloured pixels): on the mesh thumb it came out on the
-side, by the UV seam where the thumb photo doesn't reach, as a white streak next to the nail. The female nail is made 1.25x longer towards the knuckle, the skin above it squeezed to make room
+side, by the UV seam where the thumb photo doesn't reach, as a white streak next to the nail. The grooves along
+the nail's sides are lightened towards the skin beside them (`THUMB_FOLD`): with no groove in the mesh's shape, the
+inner one read as a dark seam down the side of the thumb. The female nail is made 1.25x longer towards the knuckle, the skin above it squeezed to make room
 (`THUMB_NAIL_LEN`). The thumb's outline is widened past the tip too, so the nail's free edge is the thumb photo's, not
 the full-body photos'. Its colour is
 matched to the photos it meets along its edge, point by point, fading out over 1 cm into the thumb (`THUMB_MATCH`):

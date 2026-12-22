@@ -58,6 +58,22 @@ LID_DEPTH_SOFT = 0.0008  # m: the rounding where the margin's depth goes from on
 RIM_IN = 0.0004         # the rim's inner edge: this far inside the ball surface (tucked in, no gap)
 RIM_GROOVE = 0.08       # cm: by the corners the rim folds back into a groove (white), blending in over this from
                         # 2x this inside the ball's outline, full from 1x (rim_points)
+# the third eyelid (plica semilunaris): in the inner corner a pink fold lies forward on the ball (eye material, its
+# own band of the eye map: C.PLICA_UV) out to a free edge PLICA_W from the inner corner on the line through the
+# corners, an arc of PLICA_R bowed towards the nose (round the white's inner end; each margin vertex's edge point
+# straight out sideways on it), the fold narrowing to nothing PLICA_REACH out along the lids (at most
+# W (1 - (d / REACH)^2) wide). Its own vertices, per margin vertex in it (plica_points, fold_points): two across its
+# top, bulging PLICA_BULGE out from the straight line margin - edge (a rounded fold), the free edge PLICA_LIFT in front
+# of the ball, and the rim vertex under it, on the ball PLICA_TUCK back towards the margin (the edge's thickness);
+# straight back into the groove, the white ran into the corner as a sharp wedge (the edge at the margin's distance
+# W (1 - (d / REACH)^2) alone took the upper margin's kinks; the rim faces alone made a flat sheet)
+PLICA_W = 0.0014        # m
+PLICA_R = 0.0016        # m
+PLICA_REACH = 0.0026    # m
+PLICA_LIFT = 0.0003     # m
+PLICA_BULGE = 0.00025   # m
+PLICA_TUCK = 0.0003     # m
+PLICA_ROWS = (1 / 3, 2 / 3)   # the fold's top rows, of the way from the margin to the free edge
 SEG, RINGS = 24, 16     # eyeball resolution
 RING_POW = 1.35         # ring spacing: denser at the front (iris, cornea)
 UV_POW = C.EYE_UV_POW   # UV radius = 0.5 (theta / pi)^UV_POW: more texels for the iris
@@ -765,6 +781,40 @@ def rim_points(M, c, tc):
     return R + g[:, None] * (G - R), white
 
 
+def plica_points(M, c, tc):
+    """the third eyelid (PLICA_*): per margin vertex its free edge point (as seen from the front sideways, towards
+    the iris, by the fold's width there, PLICA_LIFT in front of the ball), the point under it (on the ball, PLICA_TUCK
+    back towards the margin), whether it is in the fold, and its height over the corner line (mm, the fold's UVs)"""
+    d = M - c
+    io, ii = np.argmax(d[:, 0] * np.sign(c[0])), np.argmin(d[:, 0] * np.sign(c[0]))
+    zl = M[ii, 2] + (M[io, 2] - M[ii, 2]) * (M[:, 0] - M[ii, 0]) / (M[io, 0] - M[ii, 0])
+    xi = -np.sign(c[0]) * d[:, 0]                              # towards the nose
+    dz = M[:, 2] - zl
+    u = np.clip((xi[ii] - xi) / PLICA_REACH, 0, 1)
+    arc = xi[ii] - PLICA_W - dz * dz / (2 * PLICA_R)
+    w = np.clip(np.minimum(xi - arc, PLICA_W * (1 - u * u)), 0, None)
+    inside = w > 0
+
+    def on_ball(x, lift):                                      # onto the ball (its radius there), lift out
+        rho = np.hypot(x, d[:, 2])
+        r = np.full(len(M), EYE_R + lift)
+        for _ in range(3):
+            y = -np.sqrt(np.maximum(r * r - rho * rho, 0))
+            r = ball_radius(np.arccos(np.clip(-y / np.maximum(r, 1e-9), -1, 1)), tc) + lift
+        return np.stack([c[0] + x, c[1] + y, M[:, 2]], 1)
+    s = -np.sign(c[0])
+    return (on_ball(s * (xi - w), PLICA_LIFT), on_ball(s * (xi - w + np.minimum(PLICA_TUCK, w / 2)), -RIM_IN / 4),
+            inside, dz * 1000)
+
+
+def fold_points(M, E, c):
+    """the third eyelid's top rows between the margin vertices M and their free edge points E (PLICA_ROWS), bulging
+    PLICA_BULGE out from the ball's centre, then the free edge: (n, rows + 1, 3)"""
+    n = (E - c) / np.linalg.norm(E - c, axis=1)[:, None]
+    rows = [M + (E - M) * t + n * PLICA_BULGE * math.sin(math.pi * t) for t in PLICA_ROWS]
+    return np.stack(rows + [E], 1)
+
+
 # ------------------------------------------------------------------ geometry from the male and female meshes
 def mesh_copy(blend, obj):
     with bpy.data.libraries.load(os.path.join(C.OUTPUT, blend + ".blend")) as (src, dst):
@@ -860,6 +910,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     P = P + D
     for e, ue in zip(eyes, U):
         e["rim"], e["white"] = rim_points(P[e["loop"]], e["centre"], e["tc"])
+        e["edge"], e["tuck"], e["plica"], e["plica_t"] = plica_points(P[e["loop"]], e["centre"], e["tc"])
     D = D - last                              # the change to the file's positions
     geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks, P=P.copy())
     for e, side in zip(eyes, "rl"):
@@ -872,6 +923,16 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     print("   lid fit rings: %s verts, max change per ring %s cm" % (
         [len(l) for l in LAYERS], [round(float(np.linalg.norm(D[l], axis=1).max() * 100), 2) for l in LAYERS]), flush=True)
 assert geo["male"]["n"] == geo["female"]["n"]
+for li in range(2):                           # the third eyelid: the margin vertices in either sex's fold (one layout)
+    S = geo["male"]["eyes"][li]["plica"] | geo["female"]["eyes"][li]["plica"]
+    for sex in geo:
+        e = geo[sex]["eyes"][li]
+        e["fold"] = fold_points(geo[sex]["P"][e["loop"]][S], e["edge"][S], e["centre"])
+        e["rim"] = np.where(S[:, None], e["tuck"], e["rim"])
+        e["white"] = e["white"] & ~S
+        e["plica"] = S
+    print("eye %s: third eyelid over %d margin vertices (%d new vertices)" % (
+        "rl"[li], S.sum(), S.sum() * (len(PLICA_ROWS) + 1)), flush=True)
 for ob in list(bpy.data.objects):
     bpy.data.objects.remove(ob)
 
@@ -883,10 +944,12 @@ OFF = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
 
 
 def eye_points(sex):
-    """new vertices (rims, then balls) in that sex's rest pose"""
+    """new vertices (rims, the third eyelids' rows, then balls) in that sex's rest pose"""
     out = []
     for e in geo[sex]["eyes"]:
         out.append(e["rim"])
+    for e in geo[sex]["eyes"]:
+        out.append(e["fold"].reshape(-1, 3))
     for e in geo[sex]["eyes"]:
         out.append(e["centre"] + BALL[sex][0])
     return np.concatenate(out)
@@ -967,6 +1030,19 @@ def build(blend, obj_name, sexes):
                 v[deform][g] = w
             v[eye_lay] = 2
         k += len(loop)
+    fold_of = []                                              # the third eyelids' rows: per margin index, the
+    for li, loop in enumerate(mverts):                        # column margin -> rows -> free edge (weights: margin)
+        S = np.nonzero(geo["male"]["eyes"][li]["plica"])[0]
+        nr = len(PLICA_ROWS) + 1
+        fold_of.append({})
+        for q, j in enumerate(S):
+            col = new[k + q * nr:k + (q + 1) * nr]
+            fold_of[-1][j] = col
+            for v in col:
+                for g, w in loop[j][deform].items():
+                    v[deform][g] = w
+                v[eye_lay] = 2
+        k += len(S) * nr
     balls = []
     for _ in loops:
         balls.append(new[k:k + BALL_N])
@@ -974,17 +1050,46 @@ def build(blend, obj_name, sexes):
             v[deform][head] = 1.0
             v[eye_lay] = 1
         k += BALL_N
-    n_white = 0
+    n_white = n_plica = 0
     for li, (loop, rim) in enumerate(zip(mverts, rim_of)):    # rim quads, winding against the neighbouring face
         white = geo["male"]["eyes"][li]["white"]              # (the male's: one material layout in all files)
+        pt = geo["male"]["eyes"][li]["plica_t"]
+        fold = fold_of[li]
         cen = geo[sexes[0]]["eyes"][li]["centre"]
         for j in range(len(loop)):
-            a, b = loop[j], loop[(j + 1) % len(loop)]
-            ra, rb = rim[j], rim[(j + 1) % len(loop)]
+            jb = (j + 1) % len(loop)
+            a, b = loop[j], loop[jb]
+            ra, rb = rim[j], rim[jb]
             e = bm.edges.get((a, b))
             nf = e.link_faces[0]
             lp = [l for l in nf.loops if l.vert == a][0]
-            quad = (b, a, ra, rb) if lp.link_loop_next.vert == b else (a, b, rb, ra)
+            fwd = lp.link_loop_next.vert == b
+            if j in fold or jb in fold:                       # the third eyelid: strips between the columns margin
+                A = [a] + fold.get(j, []) + [ra]              # -> rows -> free edge -> under it (quads; triangles
+                B = [b] + fold.get(jb, []) + [rb]             # where one column has none, at the fold's ends)
+                uvr = {}                                      # its band of the eye map: the margin outside, the
+                for col, jj in ((A, j), (B, jb)):             # free edge inside, along it by the height over the
+                    rr = np.linspace(C.PLICA_UV[1], C.PLICA_UV[0], len(col) - 1).tolist() + [C.PLICA_UV[0]]
+                    ph = -math.pi / 2 + math.radians(15) * pt[jj]                          # corner line
+                    for v, r_ in zip(col, rr):
+                        uvr[v] = (0.5 + r_ * math.cos(ph), 0.5 + r_ * math.sin(ph))
+                polys, i, q = [], 0, 0
+                while i < len(A) - 1 or q < len(B) - 1:
+                    if i < len(A) - 1 and q < len(B) - 1 and len(A) == len(B):
+                        polys.append((B[q], A[i], A[i + 1], B[q + 1])); i += 1; q += 1
+                    elif q == len(B) - 1 or (i < len(A) - 1 and (i + 1) / (len(A) - 1) <= (q + 1) / (len(B) - 1)):
+                        polys.append((B[q], A[i], A[i + 1])); i += 1
+                    else:
+                        polys.append((B[q], A[i], B[q + 1])); q += 1
+                for p in polys:
+                    f = bm.faces.new(p if fwd else p[::-1])
+                    f.material_index = slot
+                    f.smooth = True
+                    for l in f.loops:
+                        l[uvl].uv = uvr[l.vert]
+                    n_plica += 1
+                continue
+            quad = (b, a, ra, rb) if fwd else (a, b, rb, ra)
             f = bm.faces.new(quad)
             if white[j] or white[(j + 1) % len(loop)]:            # by the corners, past the ball's side: white
                 f.material_index = slot
@@ -1023,8 +1128,8 @@ def build(blend, obj_name, sexes):
     bm.to_mesh(me)
     bm.free()
     me.update()
-    print("%s: %d verts, %d faces (%d eye verts; %d ball faces flipped; %d rim faces white; lids: %s)" %
-          (blend, len(me.vertices), len(me.polygons), len(Pn), flipped, n_white,
+    print("%s: %d verts, %d faces (%d eye verts; %d ball faces flipped; %d rim faces white, %d third eyelid faces; lids: %s)" %
+          (blend, len(me.vertices), len(me.polygons), len(Pn), flipped, n_white, n_plica,
            "%d new verts" % len(sub_new) if sub_new else "already subdivided"), flush=True)
     bpy.ops.wm.save_mainfile()
     export_ue_fbx(ob, arm, os.path.join(C.OUTPUT, blend + ".fbx"))

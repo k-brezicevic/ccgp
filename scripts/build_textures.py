@@ -81,6 +81,10 @@ THUMB_NAIL_AT = 0.36
 # mesh (the skin above it squeezed to make room, within THUMB_NAIL_ROOM nail lengths from the tip)
 THUMB_NAIL_LEN = {"male": (103, 1.0), "female": (102, 1.25)}
 THUMB_NAIL_ROOM = 2.5
+# the grooves along the nail's sides (the photo's skin folds, dark) lightened by this much towards the skin beside
+# them, along the nail: on the mesh thumb (no groove in its shape) the inner one, turned away from the view, read as a
+# dark seam down the side of the thumb, the nail a pale strip next to it
+THUMB_FOLD = 0.8
 # the hand_side photo's shadowed gaps between its overlapping fingers (the index finger in front of the middle one): pixels
 # darker than this x their surroundings (within the second, px) that run at least the third (px) along the fingers are
 # painted over with the skin round them (warped onto the mesh's outline, the gap lay along the index finger's side, on
@@ -1571,13 +1575,14 @@ def thumbnail_mask(img, hm):
     return np.einsum("...i,ij,...j->...", q, np.linalg.inv(cov), q) < THUMBNAIL_SIZE ** 2
 
 
-def centre_nail(img, wm, tm, wide, sil, span):
+def centre_nail(img, wm, tm, wide, sil, span, nail_px):
     """the aligned thumb photo (img, wm: in wide's frame, its rows linear to tm's) with the nail (span: fractions of
     the photo thumb's width) at the photo's size, THUMB_NAIL_AT across the outline, row by row; the skin either side
     stretched to the outline, the side with less room in the photo the other side mirrored"""
     a0, a1 = span
     ys, yp = np.nonzero(wide.any(1))[0], np.nonzero(tm.any(1))[0]
     ot, ob, nt, nb = ys.min(), ys.max(), yp.min(), yp.max()
+    nail_top = ob - 1.1 * nail_px * (ob - ot) / max(nb - nt, 1)      # the cuticle, in the aligned frame (and a bit)
     src = np.concatenate([img, wm[..., None]], 2)
     out = src.copy()
     mirror_left = a0 < 1 - a1
@@ -1611,6 +1616,16 @@ def centre_nail(img, wm, tm, wide, sil, span):
             xp = np.arange(src.shape[1])
             out[y, A:B + 1, k] = (np.interp(A + u * (B - A), xp, row) * (1 - t) +
                                   np.interp(A + um * (B - A), xp, row) * t)
+        if y >= nail_top:                 # the side grooves lightened to the skin beside them (THUMB_FOLD)
+            for e, sg in ((nr, 1), (nl, -1)):
+                i0, i1 = sorted((e - sg * 0.08 * (nr - nl), e + sg * 0.25 * (nr - nl)))
+                j0, j1 = sorted((e + sg * 0.25 * (nr - nl), e + sg * 0.45 * (nr - nl)))
+                i0, i1, j0, j1 = int(max(i0, A)), int(min(i1, B)) + 1, int(max(j0, A)), int(min(j1, B)) + 1
+                if i1 <= i0 or j1 <= j0:
+                    continue
+                ref = np.median(out[y, j0:j1, :3].mean(1))
+                f = np.clip(ref / np.maximum(out[y, i0:i1, :3].mean(1), 1e-4), 1, None)
+                out[y, i0:i1, :3] *= (1 + (f - 1) * THUMB_FOLD)[:, None]
         n += 1
     print(f"  thumb nail centred on {n} rows", flush=True)
     return out[..., :3], out[..., 3]
@@ -1684,7 +1699,7 @@ def thumb_view(m, img, msk, split, wrist, Lw, W, T, cpp, span, length):
     for k in range(1, THUMB_ERODE + 1):
         wide[k:] |= w0[:-k]
     img, wm = align_to(img, tm, wide, loose=True)
-    img, wm = centre_nail(img, wm, tm, wide, sil, span)
+    img, wm = centre_nail(img, wm, tm, wide, sil, span, length[0])
     img, wm = lengthen_nail(img, wm, tm, wide, length)
     v.img = srgb_to_lin(img)
     v.valid = skin_valid(img, wide & (wm > 0.5), THUMB_ERODE + 6, THUMB_ERODE) * sil
@@ -2950,6 +2965,10 @@ def angle_shading(v, P, N, c, w, label, only=None):
 
 
 EYE_RES = 1024
+# the third eyelid (build_eyes.py: the eye map's outer band, C.PLICA_UV, the back of the ball): pale pink at its free
+# edge, redder towards the lid margins (the caruncle), times the sclera's colour as shaded by the lids at the sides
+PLICA_EDGE = (1.0, 0.55, 0.50)
+PLICA_DEEP = (0.92, 0.33, 0.31)
 
 
 def foot_plain(m, t, bary, col):
@@ -3039,6 +3058,12 @@ def eye_texture(sex, view, gain):
     scl = scl * (1 - 0.3 * smooth(math.radians(40), math.radians(80), th))[..., None]   # shaded by the lids at the sides
     w = smooth(ti - 0.01, ti + 0.04, th)[..., None]
     out = col * (1 - w) + scl * w
+    rr = np.hypot(U - 0.5, V - 0.5)                                               # the third eyelid's band
+    t = np.clip((rr - C.PLICA_UV[0]) / (C.PLICA_UV[1] - C.PLICA_UV[0]), 0, 1)[..., None]
+    pl = sclera * 0.7 * (np.array(PLICA_EDGE) * (1 - t) + np.array(PLICA_DEEP) * t)
+    pl = pl * (1 + 0.15 * np.exp(-(t / 0.12) ** 2))                                 # a lighter rim along the edge
+    b = smooth(C.PLICA_UV[0] - 0.025, C.PLICA_UV[0] - 0.01, rr)[..., None]
+    out = out * (1 - b) + pl * b
     path = os.path.join(TEX_DIR, f"{sex}_Eye_BaseColor.png")
     iu.save_rgb(path, lin_to_srgb(np.clip(out, 0, 1)))
     print(f"{sex} Eye: -> {path}", flush=True)
