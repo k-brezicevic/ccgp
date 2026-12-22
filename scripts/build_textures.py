@@ -2965,6 +2965,11 @@ def angle_shading(v, P, N, c, w, label, only=None):
 
 
 EYE_RES = 1024
+# the third eyelid (build_eyes.py, if drawn: the eye map's outer band, C.PLICA_UV, the back of the ball): pale pink on
+# the plica, salmon red on the caruncle (as on the head close-ups), times the sclera's colour as shaded by the lids at
+# the sides
+PLICA_EDGE = (1.0, 0.62, 0.52)
+PLICA_DEEP = (0.95, 0.45, 0.36)
 
 
 def foot_plain(m, t, bary, col):
@@ -3054,6 +3059,12 @@ def eye_texture(sex, view, gain):
     scl = scl * (1 - 0.3 * smooth(math.radians(40), math.radians(80), th))[..., None]   # shaded by the lids at the sides
     w = smooth(ti - 0.01, ti + 0.04, th)[..., None]
     out = col * (1 - w) + scl * w
+    rr = np.hypot(U - 0.5, V - 0.5)                                               # the third eyelid's band
+    t = np.clip((rr - C.PLICA_UV[0]) / (C.PLICA_UV[1] - C.PLICA_UV[0]), 0, 1)[..., None]
+    pl = sclera * 0.7 * (np.array(PLICA_EDGE) * (1 - t) + np.array(PLICA_DEEP) * t)
+    pl = pl * (1 + 0.15 * np.exp(-(t / 0.12) ** 2))                                 # a lighter rim along the edge
+    b = smooth(C.PLICA_UV[0] - 0.025, C.PLICA_UV[0] - 0.01, rr)[..., None]
+    out = out * (1 - b) + pl * b
     path = os.path.join(TEX_DIR, f"{sex}_Eye_BaseColor.png")
     iu.save_rgb(path, lin_to_srgb(np.clip(out, 0, 1)))
     print(f"{sex} Eye: -> {path}", flush=True)

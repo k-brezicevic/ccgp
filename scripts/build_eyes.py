@@ -44,6 +44,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(__file__))
 import common as C  # noqa: E402
@@ -58,6 +59,21 @@ LID_DEPTH_SOFT = 0.0008  # m: the rounding where the margin's depth goes from on
 RIM_IN = 0.0004         # the rim's inner edge: this far inside the ball surface (tucked in, no gap)
 RIM_GROOVE = 0.08       # cm: by the corners the rim folds back into a groove (white), blending in over this from
                         # 2x this inside the ball's outline, full from 1x (rim_points)
+# the third eyelid (the lacrimal caruncle with the plica semilunaris on its iris side), drawn on the head close-ups
+# (scripts/third_eyelid_draw.py -> face_landmarks.json front.third_eyelid: its outline in mm from the inner corner,
+# out towards the iris, up; none drawn for either sex: no third eyelid; for one only: both take it): a rounded lobe of
+# its own faces in each inner corner (plica_patch), seen from the front the drawn outline, so it covers the lid
+# margins by the corner as far as drawn. Its outline tucked PLICA_TUCK behind the surface under it (skin or ball), its inside at least PLICA_CLEAR in
+# front of it: the caruncle a dome PLICA_BULGE high on the nose side, falling to a shallow terrace on the iris side (the
+# plica, from PLICA_PLICA of the way out) with a low ridge (PLICA_RIDGE of the dome) by its crescent free edge. Eye
+# material, its own band of the eye map (C.PLICA_UV): redder on the caruncle, paler on the plica
+PLICA_TUCK = 0.0001     # m
+PLICA_CLEAR = 0.00015   # m
+PLICA_BULGE = 0.0004    # m
+PLICA_PLICA = 0.45      # where the plica starts: the outline's half-width from its middle towards the iris (0: middle)
+PLICA_RIDGE = 0.18
+PLICA_N = 8             # rings
+PLICA_SEG = 24          # around
 SEG, RINGS = 24, 16     # eyeball resolution
 RING_POW = 1.35         # ring spacing: denser at the front (iris, cornea)
 UV_POW = C.EYE_UV_POW   # UV radius = 0.5 (theta / pi)^UV_POW: more texels for the iris
@@ -765,6 +781,114 @@ def rim_points(M, c, tc):
     return R + g[:, None] * (G - R), white
 
 
+def plica_grid():
+    """the third eyelid's oval: per vertex its place on the unit disc (u towards the iris, v up), faces (centre
+    fan, then rings of quads), height (of PLICA_BULGE's dome) and caruncle weight (1: caruncle, 0: plica)"""
+    N, S = PLICA_N, PLICA_SEG
+    uv = [(0.0, 0.0)]
+    for r in range(1, N + 1):
+        rr = r / N
+        for k in range(S):
+            ph = 2 * math.pi * k / S
+            uv.append((rr * math.cos(ph), rr * math.sin(ph)))
+    uv = np.array(uv)
+    ring = lambda r, k: 1 + (r - 1) * S + k % S
+    faces = [(0, ring(1, k), ring(1, k + 1)) for k in range(S)]
+    for r in range(1, N):
+        for k in range(S):
+            faces.append((ring(r, k), ring(r + 1, k), ring(r + 1, k + 1), ring(r, k + 1)))
+    s = np.hypot(uv[:, 0], uv[:, 1])
+    st = lambda e0, e1, x: np.clip((x - e0) / (e1 - e0), 0, 1) ** 2 * (3 - 2 * np.clip((x - e0) / (e1 - e0), 0, 1))
+    car = 1 - st(PLICA_PLICA - 0.25, PLICA_PLICA + 0.15, uv[:, 0])          # the caruncle: the nose side
+    dome = np.sqrt(np.maximum(1 - s ** 2, 0))
+    side = st(PLICA_PLICA - 0.1, PLICA_PLICA + 0.3, uv[:, 0] / np.maximum(s, 1e-9) * s)
+    ridge = PLICA_RIDGE * np.exp(-((s - 0.84) / 0.07) ** 2) * side          # the plica's crescent free edge
+    height = dome * (0.4 + 0.6 * car) + ridge
+    return uv, faces, height / height.max(), car
+
+
+PLICA_UVD, PLICA_FACES, PLICA_H, PLICA_CAR = plica_grid()
+
+
+def plica_outline(sex):
+    """the drawn third eyelid's outline for that sex (the other sex's if only it has one; None: none drawn): n x 2,
+    m from the inner corner (out towards the iris, up)"""
+    lm = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarks.json")))
+    for sx in (sex, "female" if sex == "male" else "male"):
+        o = lm.get(sx, {}).get("front", {}).get("third_eyelid")
+        if o:
+            return np.array(o, float) / 1000
+    return None
+
+
+PLICA_ON = plica_outline("male") is not None
+
+
+def plica_shape(sex):
+    """the grid's vertices on the drawn outline: per vertex (out, up), m from the inner corner: from the outline's
+    middle, s of the way to it in its direction"""
+    O = plica_outline(sex)
+    m = O.mean(0)
+    ang = np.arctan2(O[:, 1] - m[1], O[:, 0] - m[0])
+    rad = np.hypot(O[:, 0] - m[0], O[:, 1] - m[1])
+    o = np.argsort(ang)
+    s = np.hypot(PLICA_UVD[:, 0], PLICA_UVD[:, 1])
+    ph = np.arctan2(PLICA_UVD[:, 1], PLICA_UVD[:, 0])
+    r = np.interp(ph, ang[o], rad[o], period=2 * math.pi)
+    return m[0] + s * r * np.cos(ph), m[1] + s * r * np.sin(ph)
+
+
+def plica_patch(M, c, bvh, sex):
+    """the third eyelid's vertices (PLICA_*) by the inner corner of the margin M, over the surface in bvh (skin) and
+    the ball (centre c); per vertex also the nearest margin vertex (its weights)"""
+    sg = np.sign(c[0])
+    xi = -sg * (M[:, 0] - c[0])                                # towards the nose
+    ii = np.argmax(xi)
+    u, v = PLICA_UVD[:, 0], PLICA_UVD[:, 1]
+    dx, dz = plica_shape(sex)                                  # out from the corner, up (m)
+    x = c[0] - sg * (xi[ii] - dx)
+    z = M[ii, 2] + dz
+    # its depth: the lid margins' (the opening's; inverse-distance over the nearest margin vertices), so the lids'
+    # fronts lie over its top and bottom, the upper lid overhanging it as on the close-ups (kept behind the skin
+    # wherever skin lies in front); tucked into the ball where
+    # its outline lies over the open ball, and kept in front of the ball inside
+    d2 = (M[None, :, 0] - x[:, None]) ** 2 + (M[None, :, 2] - z[:, None]) ** 2
+    nn = np.argsort(d2, 1)[:, :6]
+    wt = 1 / (np.take_along_axis(d2, nn, 1) + 1e-10)
+    T = (M[nn, 1] * wt).sum(1) / wt.sum(1)
+    rho = np.hypot(x - c[0], z - c[2])
+    Fb = np.where(rho < EYE_R, c[1] - np.sqrt(np.maximum(EYE_R ** 2 - rho ** 2, 0)), np.nan)
+    Fs = np.full(len(x), np.nan)                               # the lids' / corner's skin in front (not the socket)
+    for k in range(len(x)):
+        hit = bvh.ray_cast(Vector((x[k], c[1] - 0.03, z[k])), Vector((0, 1, 0)), 0.06)
+        if hit[0] is not None and hit[0].y < T[k] + 0.0015:
+            Fs[k] = hit[0].y
+            if not np.isnan(Fb[k]) and hit[0].y < Fb[k] - 0.0002 and hit[0].y < T[k] - 0.0002:
+                Fb[k] = np.nan                                 # the ball shows there only if no skin is in front
+    F = np.where(np.isnan(Fb), T, np.fmin(Fb, T + 0.0003))
+    # the base: a plane fitted to the outline (tucked PLICA_TUCK), the outline's own departures from it eased in from
+    # the rim (s^3); the lobe on it PLICA_BULGE high, or as high as needed to clear the ball by PLICA_CLEAR inside
+    s = np.hypot(u, v)
+    rim = np.isclose(s, 1)
+    A = np.stack([dx, dz, np.ones_like(dx)], 1)
+    coef = np.linalg.lstsq(A[rim], F[rim] + PLICA_TUCK, rcond=None)[0]
+    y = A @ coef
+    ph = np.arctan2(v, u)
+    rph = ph[rim]
+    res = (F[rim] + PLICA_TUCK) - A[rim] @ coef
+    order = np.argsort(rph)
+    rr = np.interp(ph, rph[order], res[order], period=2 * math.pi)
+    y = y + rr * s ** 3
+    inner = (PLICA_H > 0.35) & ~np.isnan(Fb)
+    h = max(PLICA_BULGE, float(np.max((y - Fb + PLICA_CLEAR)[inner] / PLICA_H[inner])) if inner.any() else 0.0)
+    y = y - h * PLICA_H
+    y = np.where(np.isnan(Fs), y, np.maximum(y, Fs + PLICA_TUCK))   # behind the lids' skin where it lies in front
+    P = np.stack([x, y, z], 1)
+    near = np.argmin(np.hypot(M[None, :, 0] - x[:, None], M[None, :, 2] - z[:, None]), 1)
+    print("   third eyelid: %.2f mm high" % (h * 1000), flush=True)
+    return P, near
+
+
 # ------------------------------------------------------------------ geometry from the male and female meshes
 def mesh_copy(blend, obj):
     with bpy.data.libraries.load(os.path.join(C.OUTPUT, blend + ".blend")) as (src, dst):
@@ -817,6 +941,7 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
         free = [lay is None or v[lay] == 0 for v in bm.verts]
         LAYERS = rings(bm, loops, free)
         NB = {v.index: [e.other_vert(v).index for e in v.link_edges] for v in bm.verts}
+        FACES = [[v.index for v in f.verts] for f in bm.faces]
     bm.free()
     f = face_marks(sex)
     eyes = [dict(loop=loop, centre=place(sex, side), tc=C.eye_iris_deg(sex)) for loop, side in zip(loops, (1, -1))]
@@ -860,6 +985,10 @@ for sex, ob in (("male", male), ("female", mesh_copy("female_base", "female_base
     P = P + D
     for e, ue in zip(eyes, U):
         e["rim"], e["white"] = rim_points(P[e["loop"]], e["centre"], e["tc"])
+    bvh = BVHTree.FromPolygons(P.tolist(), FACES)
+    for e in eyes:
+        e["plica"], e["plica_near"] = (plica_patch(P[e["loop"]], e["centre"], bvh, sex) if PLICA_ON
+                                       else (np.zeros((0, 3)), []))
     D = D - last                              # the change to the file's positions
     geo[sex] = dict(n=n, eyes=eyes, D=D, low=DL, new=len(new), marks=marks, P=P.copy())
     for e, side in zip(eyes, "rl"):
@@ -883,10 +1012,12 @@ OFF = {b: np.array(J["female"][b]) - np.array(J["male"][b]) for b in J["male"]}
 
 
 def eye_points(sex):
-    """new vertices (rims, then balls) in that sex's rest pose"""
+    """new vertices (rims, the third eyelids, then balls) in that sex's rest pose"""
     out = []
     for e in geo[sex]["eyes"]:
         out.append(e["rim"])
+    for e in geo[sex]["eyes"]:
+        out.append(e["plica"])
     for e in geo[sex]["eyes"]:
         out.append(e["centre"] + BALL[sex][0])
     return np.concatenate(out)
@@ -967,6 +1098,25 @@ def build(blend, obj_name, sexes):
                 v[deform][g] = w
             v[eye_lay] = 2
         k += len(loop)
+    n_plica = 0
+    for li, loop in enumerate(mverts if PLICA_ON else []):    # the third eyelids: weights of the nearest margin
+        pv = new[k:k + len(PLICA_UVD)]                       # vertex (the male's)
+        for v, m in zip(pv, geo["male"]["eyes"][li]["plica_near"]):
+            for g, w in loop[m][deform].items():
+                v[deform][g] = w
+            v[eye_lay] = 2
+        for t in PLICA_FACES:                                 # facing forward; UVs in their band of the eye map:
+            nrm = np.cross(Pn[k + t[1]] - Pn[k + t[0]], Pn[k + t[2]] - Pn[k + t[0]])   # paler on the plica, redder
+            f = bm.faces.new([pv[i] for i in (t if nrm[1] < 0 else t[::-1])])          # on the caruncle
+            f.material_index = slot
+            f.smooth = True
+            for l in f.loops:
+                i = pv.index(l.vert)
+                rr = C.PLICA_UV[0] + (C.PLICA_UV[1] - C.PLICA_UV[0]) * PLICA_CAR[i]
+                ph = -math.pi / 2 + 0.4 * PLICA_UVD[i, 1]
+                l[uvl].uv = (0.5 + rr * math.cos(ph), 0.5 + rr * math.sin(ph))
+            n_plica += 1
+        k += len(PLICA_UVD)
     balls = []
     for _ in loops:
         balls.append(new[k:k + BALL_N])
@@ -1023,8 +1173,8 @@ def build(blend, obj_name, sexes):
     bm.to_mesh(me)
     bm.free()
     me.update()
-    print("%s: %d verts, %d faces (%d eye verts; %d ball faces flipped; %d rim faces white; lids: %s)" %
-          (blend, len(me.vertices), len(me.polygons), len(Pn), flipped, n_white,
+    print("%s: %d verts, %d faces (%d eye verts; %d ball faces flipped; %d rim faces white, %d third eyelid faces; lids: %s)" %
+          (blend, len(me.vertices), len(me.polygons), len(Pn), flipped, n_white, n_plica,
            "%d new verts" % len(sub_new) if sub_new else "already subdivided"), flush=True)
     bpy.ops.wm.save_mainfile()
     export_ue_fbx(ob, arm, os.path.join(C.OUTPUT, blend + ".fbx"))

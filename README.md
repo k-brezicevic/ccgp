@@ -114,6 +114,18 @@ so the white of the eye runs on along the margin into each corner instead of end
 lower rim reaches the corner line only around the outline (0.4 mm either side of it) and goes straight back further
 in: slanted up towards the line there, its white faces showed in front of the ball as a jagged strip above a
 lowered inner lower margin.
+In each inner corner there can be a third eyelid (the lacrimal caruncle with the plica semilunaris on its iris side),
+built only where its outline has been drawn (see below; with none drawn for either sex there is none, drawn for one
+sex only, both take it). It is a rounded lobe of its own faces (193 vertices: `PLICA_N` 8 rings of `PLICA_SEG` 24) in
+the drawn outline, at the depth of the lid margins, so the lids' fronts lie over its top and bottom and the upper lid
+overhangs it; it stays behind the lids' skin wherever skin lies in front. Its outline is tucked 0.1 mm behind the
+margins, or into the ball where it lies over the open ball (`PLICA_TUCK`). On a plane fitted to that outline it
+bulges 0.4 mm (`PLICA_BULGE`), or more if needed to stay 0.15 mm in front of the ball (`PLICA_CLEAR`): the caruncle
+is a dome on the nose side, falling to a shallow terrace on the iris side (the plica, from `PLICA_PLICA` of the way
+out) with a low ridge by its crescent free edge (`PLICA_RIDGE`). It takes the weights of the nearest margin vertex
+and counts as rim (`eye` 2) for the blink. It uses the eye material with its own band of the eye map (`PLICA_UV` in
+`scripts/common.py`: the outer ring, the back of the ball, which is never seen), salmon red on the caruncle and pale
+pink on the plica (`PLICA_DEEP`, `PLICA_EDGE` in `build_textures.py`).
 The ball follows the `head` bone (the rim takes the lid margin's weights), and in `base_shared` `Body_Sex` moves it
 to the female position.
 
@@ -121,6 +133,13 @@ To change the traced lines, draw over them: `scripts/lid_draw.py` writes `work/l
 enlarged, a 1 mm grid, the current lines and numbered margin points), reads back strokes painted on it in the lines'
 colours, and stores them in `front.eye_trace` (see the script's docstring). On the male only the margins (red upper,
 blue lower) change the model; his crease, lash line and fold are not used (`TRACE_RINGS`).
+
+To add the third eyelid, draw its outline: `scripts/third_eyelid_draw.py` (`make <sex>`) writes
+`work/third_eyelid_draw/<sex>_corners.png` (both inner corners of the front close-up enlarged, a 1 mm grid through the
+inner corner, which is marked with a white cross, and the traced margins). Draw round the pink lobe in any strong
+colour, as a closed line or filled in, on one corner or both, and save over the same file. `read <sex>` shows the
+outline it found in `<sex>_corners_result.png`, and `read <sex> --apply` stores it in `front.third_eyelid` (mm from the
+inner corner; both corners averaged); `clear <sex>` removes it. Rebuild with `scripts/stages.sh --changed eyes`.
 
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the

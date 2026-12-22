@@ -22,6 +22,9 @@ HEIGHT = {"male": 178.0, "female": 165.0}
 # eye_pupil_deg(sex)
 EYE_UV_POW = 0.6
 EYE_R_MM, CORNEA_MM = 12.0, 1.0     # eyeball radius, corneal bulge (apex height over the ball)
+# the third eyelid in each eye's inner corner (build_eyes.py, if drawn): its UVs in the eye map's outer band, the back
+# of the ball, never seen (build_textures.py paints it): UV radius on the plica, on the caruncle
+PLICA_UV = (0.45, 0.49)
 # iris and pupil diameters as seen in the front close-ups (mm): circles fitted to where the brightness crosses half
 # way between iris and sclera / pupil and iris (the limbus on the arcs clear of the lids, the pupil on its lower arc,
 # clear of the lid shadow and the highlights); both eyes averaged. The irises smaller than the measured 11.9 / 10.8 (by eye)
