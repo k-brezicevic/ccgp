@@ -139,7 +139,8 @@ To add the third eyelid, draw its outline: `scripts/third_eyelid_draw.py` (`make
 inner corner, which is marked with a white cross, and the traced margins). Draw round the pink lobe in any strong
 colour, as a closed line or filled in, on one corner or both, and save over the same file. `read <sex>` shows the
 outline it found in `<sex>_corners_result.png`, and `read <sex> --apply` stores it in `front.third_eyelid` (mm from the
-inner corner; both corners averaged); `clear <sex>` removes it. Rebuild with `scripts/stages.sh --changed eyes`.
+inner corner; both corners averaged); `move <sex> <out> [<up>]` moves the stored outline (mm, negative out:
+towards the nose), and `clear <sex>` removes it. Rebuild with `scripts/stages.sh --changed eyes`.
 
 Brows: hair cards, one per brow (16 x 4 quads, 0.4 mm above the skin and lifted further wherever the skin bulges
 between the card's vertices) in the fourth material slot `Brow`, with their own 0-1 UV square (u from the head of the

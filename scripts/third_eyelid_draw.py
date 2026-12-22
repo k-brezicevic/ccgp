@@ -4,6 +4,8 @@ corners, and have its outline read back into face_landmarks.json (front.third_ey
   blender -b --python scripts/third_eyelid_draw.py -- make  [sex]           write the template and the copy to draw on
   blender -b --python scripts/third_eyelid_draw.py -- read  [sex] [--apply] read the drawing (--apply: store it)
   blender -b --python scripts/third_eyelid_draw.py -- clear [sex]           remove the stored outline
+  blender -b --python scripts/third_eyelid_draw.py -- move  [sex] out [up]  move the stored outline (mm; out: towards
+                                                                          the iris, negative: towards the nose)
 
 work/third_eyelid_draw/<sex>_corners.png is the picture to draw on: both inner corners of the front close-up (as in
 the photo), enlarged SCALE times, a 1 mm grid over it (every 5th line stronger) through the inner corner (marked with
@@ -263,6 +265,18 @@ if __name__ == "__main__":
         sys.exit(f"third_eyelid_draw: {sex} has no front.eye_trace")
     if mode == "make":
         make(sex, lm)
+    elif mode == "move":
+        o = lm[sex]["front"].get(KEY)
+        if not o:
+            sys.exit(f"third_eyelid_draw: {sex} has no stored outline")
+        nums = [float(x) for x in a[1:] if x.lstrip("-").replace(".", "", 1).isdigit()]
+        d = (nums + [0.0, 0.0])[:2]
+        P = np.array(o) + d
+        lm[sex]["front"][KEY] = [[round(float(x), 3), round(float(y), 3)] for x, y in P]
+        store(lm)
+        make(sex, lm)
+        print(f"third_eyelid_draw: moved {d[0]:+.2f} mm out, {d[1]:+.2f} mm up: {extent(P)}"
+              " (rebuild: scripts/stages.sh --changed eyes)")
     elif mode == "clear":
         lm[sex]["front"].pop(KEY, None)
         store(lm)
