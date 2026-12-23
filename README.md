@@ -40,6 +40,17 @@ The centre-line profile is fitted to the side close-up to ~1 mm (the nose and th
 ~0.5 mm: build_nose.py, build_lips.py; where the lips meet, the front close-up's lip line is kept, 1-2 mm below the
 side close-up's).
 
+Jaw: the hull's head sections are as wide as the front photo's silhouette, which runs down the neck under the jaw, so
+the jaw came out a flat shelf across the chin fading into a slope at the sides. `build_jaw.py` (after the lips) carves
+the skin under the jaw edge drawn over the close-ups (below) in towards the neck at about 14 degrees below the
+horizontal, the edge rising from the chin to the jaw's angle below the ear lobe; vertices move, none are added.
+To change the line, draw it: `scripts/jaw_draw.py` (`make <sex>`) writes `work/jaw_draw/<sex>_front.png` and
+`<sex>_side.png` (the lower face of each close-up enlarged, a 5 mm grid, the model's current jaw edge thin cyan).
+Draw the jaw's lower edge in any strong colour (front: ear lobe round the chin to ear lobe, or one side; side: from
+below the ear lobe to under the chin) and save over the same file; `read <sex>` shows what it found in
+`<sex>_front_result.png` / `<sex>_side_result.png`, `read <sex> --apply` stores it in `front.jaw` / `side.jaw`, and
+`clear <sex>` removes it. Rebuild with `scripts/stages.sh --changed jaw`.
+
 Eyes: the lid openings are open, with an inner lid rim (a strip from the lid margin back onto the eyeball, so no gap
 shows), and each holds an eyeball (12 mm radius, 1 mm corneal bulge, 24 x 16 segments, pole forward) in the third
 material slot `Eye` with its own 0-1 UV square (pupil at the centre). The ball is placed from the head close-ups:
@@ -778,7 +789,7 @@ scripts/stages.sh --undo              # the outputs as before the last run
 ```
 
 Before each step it saves the outputs (`.blend`, `.fbx`, joint offsets) to `work/checkpoints/before_<step>/`. The
-rig, nose and lips steps can't run on a finished mesh, so `--changed` restarts them from their checkpoint; the other
+rig, nose, lips and jaw steps can't run on a finished mesh, so `--changed` restarts them from their checkpoint; the other
 steps rebuild their own part on a rerun. Which slow step (wrinkles, textures, long hair, groom export) depends on which
 step is the hand-checked `AFFECTS` table in `stages.py`. A step that fails stops the run; logs are kept in
 `work/checkpoints/logs/`. The preview sheets show the photo, the photo with the outline of the model's visible
@@ -800,7 +811,8 @@ eyeball and mouth opening (red after, blue before; green dots: the traced lower 
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |
 | `build_lips.py` | finer lips and chin crease (one subdivision), profile from below the nose to the chin fitted to the side close-up, the lips' sides kept behind its silhouette, the mouth's strip subdivided flat, its lip line set behind the lips (after the nose, before the eyes) |
-| `profile_fit.py` | shared by the nose, lips and ears steps: photo outline, one subdivision with the same topology in the three files (new vertices renumbered alike: `renumber`), centre-line fit with falloff, `Body_Sex` |
+| `build_jaw.py`, `jaw_draw.py` | the jaw edge carved to the lines drawn over the close-ups (`front.jaw`, `side.jaw`), vertices moved only (after the lips, before the eyes); the drawing templates and their reading |
+| `profile_fit.py` | shared by the nose, lips, jaw and ears steps: photo outline, one subdivision with the same topology in the three files (new vertices renumbered alike: `renumber`), centre-line fit with falloff, `Body_Sex` |
 | `build_eyes.py` | eyeballs, open lid openings with inner rims, `Eye` material slot (after the rig: it keeps the weights and `Body_Sex`) |
 | `build_brows.py` | brow hair cards, `Brow` material slot (after the eyes) |
 | `brow.py` | the brows in the front close-up: outline, card layout (brow cards and brow texture) |
