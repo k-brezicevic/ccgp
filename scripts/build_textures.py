@@ -187,6 +187,11 @@ SIDE_FEATHER_Z = (-1.0, 0.5)  # from this far above the neck seam to this far be
 SIDE_MATCH_Z = (1.0, 2.0)   # cm: and the front close-up's colour matched to the side one's where they meet there (lighter
                             # under the jaw: a shield), from this far above the neck seam to this far below the lip line
                             # (eased in over 2 cm; up to 0.5 cm, a line along the cheek above the jaw)
+# the side close-up's eye (face_landmarks.json side: from its outer corner to the cornea's front, the crease to the
+# lower lid) left out of it, with this margin (mm): behind the outer corner, in front of the cornea, above, below, and
+# eased in over the last (mm). The mesh's outer corner lies deeper in (seen from the side, the skin beside the eye
+# socket hides it), so the side view put the photo's corner, lids and crease onto that skin, ~8 mm out from the corner
+SIDE_EYE_OUT = (7.0, 2.0, 3.0, 3.0, 6.0)
 SIDE_NECK_TOP = (-0.5, -4.5)  # cm from the neck seam: the side photo fades out between these (the front / back: +1 to -3)
 NAPE_MARGIN = 1.5         # cm: the back photo's neck skin fades out from this below the nape's hairline to this above it
                           # (ending lower, the back of the neck below the hairline, which no other photo sees, was left to
@@ -643,6 +648,23 @@ class View:
         c = (im[r0, c0] * (1 - fx) * (1 - fy) + im[r0, c0 + 1] * fx * (1 - fy) +
              im[r0 + 1, c0] * (1 - fx) * fy + im[r0 + 1, c0 + 1] * fx * fy)
         return c, wgt, zf
+
+
+def side_eye_keep(sex, shape, s_cm):
+    """1 outside the side close-up's eye (SIDE_EYE_OUT), 0 inside, eased"""
+    L = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarks.json")))[sex]["side"]
+    tr, px = L["eye_trace"], 0.1 / s_cm                     # px per mm
+    back, front, above, below, ease = (v * px for v in SIDE_EYE_OUT)
+    c0, c1 = L["eye_outer"][0], L["cornea_front"][0]
+    fwd = 1 if c1 > c0 else -1
+    lo, hi = sorted((c0 - fwd * back, c1 + fwd * front))
+    r0 = min(tr["crease_front"][1], tr["upper_lid_front"][1], L["eye_outer"][1]) - above
+    r1 = max(tr["lower_lid_front"][1], L["eye_outer"][1]) + below
+    rr, cc = np.mgrid[:shape[0], :shape[1]].astype(np.float32)
+    out = np.maximum(np.maximum(lo - cc, cc - hi), np.maximum(r0 - rr, rr - r1))   # px outside the box (< 0 inside)
+    t = np.clip(out / ease, 0, 1)
+    print(f"   {sex} side close-up: its eye left out (cols {lo:.0f}-{hi:.0f}, rows {r0:.0f}-{r1:.0f})", flush=True)
+    return (t * t * (3 - 2 * t)).astype(np.float32)
 
 
 def skin_valid(img_srgb, silhouette, feather=6, erode=4, dark=0.0, sat=0.0, fabric_margin=0):
@@ -1209,7 +1231,8 @@ def views_for(sex, z_neck, nape=None):
     else:
         f = lambda P: (sm["off"] + (P[:, 1] - sm["yc"]) / s2, sm["top"] + (H - P[:, 2]) / s2)
         d, mirror = (-1, 0, 0), -1
-    out.append(View("head_side", srgb_to_lin(img), f, d, skin_valid(img, msk, 12, 8), mirror, CLOSEUP_WEIGHT,
+    valid = skin_valid(img, msk, 12, 8) * side_eye_keep(sex, img.shape[:2], s2)
+    out.append(View("head_side", srgb_to_lin(img), f, d, valid, mirror, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
     return out
 

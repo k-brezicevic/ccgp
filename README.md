@@ -411,7 +411,11 @@ photo's bottom, and the close-up fades in from `HEAD_FRONT_Z` below the neck sea
 above the mesh's); the two head close-ups fade in together, scaled
 alike (each on its own, both were cut to the same weight on the face, where no full-body photo is: a lighter strip
 down the chin where only the front one sees), and give way to the full-body photos only, not to the fill (where those are weak, the close-ups only top them up to `SEEN_W`: a fixed floor let
-the side close-up's shadowed back of the neck in as a dark vertical line between the back and side photos). Wherever
+the side close-up's shadowed back of the neck in as a dark vertical line between the back and side photos). The
+side close-up's eye is left out (`SIDE_EYE_OUT`: from 7 mm behind its outer corner to 2 mm in front of the cornea, the
+crease to below the lower lid, eased in over 6 mm): the mesh's outer corner lies deeper in, hidden from the side by the
+skin beside the eye socket, so the side view put the photo's corner, lids and crease onto that skin, about 8 mm out
+from the corner; the front close-up's skin takes it there. Wherever
 the side close-up adds to the colour next to the full-body photos (at the sides of the back of the neck the back
 photo's eroded outline leaves a gap only it sees), its colour is matched to the full-body photos'
 nearby, in 3D: its own colour averaged finely (`EDGE_MATCH[0]`, so the side close-up's darkening towards the back of
