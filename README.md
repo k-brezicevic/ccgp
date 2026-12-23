@@ -44,6 +44,8 @@ Jaw: the hull's head sections are as wide as the front photo's silhouette, which
 the jaw came out a flat shelf across the chin fading into a slope at the sides. `build_jaw.py` (after the lips) carves
 the skin under the jaw edge drawn over the close-ups (below) in towards the neck at about 14 degrees below the
 horizontal, the edge rising from the chin to the jaw's angle below the ear lobe; vertices move, none are added.
+The female jaw is made a pointier V than drawn (`V_SHAPE`, `V_NARROW`: the lower face narrowed towards the chin) and
+the male chin lowered by 4 mm (`CHIN_DROP`).
 To change the line, draw it: `scripts/jaw_draw.py` (`make <sex>`) writes `work/jaw_draw/<sex>_front.png` and
 `<sex>_side.png` (the lower face of each close-up enlarged, a 5 mm grid, the model's current jaw edge thin cyan).
 Draw the jaw's lower edge in any strong colour (front: ear lobe round the chin to ear lobe, or one side; side: from

@@ -17,6 +17,8 @@ over the neck, where the photos show a U rising from the chin to below the ear l
      neck widens downwards as the model's, so the carve runs out by itself); from 2 cm under the edge it fades
      out over FOOT_FADE all the same. The edge itself (the jaw bone's lower border) is pushed out by RIDGE, off the chin's
      middle; nothing else moves out and nothing above the edge moves.
+     Per sex: the female's front line is pulled towards a V (V_SHAPE) and her lower face narrowed towards the
+     chin (V_NARROW), a pointier jaw; the male's chin is lowered (CHIN_DROP).
   3. the moves are smoothed over the mesh (SMOOTH_ITERS rounds of neighbour averaging, the edge rounds a little)
      and fade out from FADE_DEG towards the ear (the ramus above the jaw's angle keeps the photos' silhouettes).
 Each sex is fitted to its own lines; base_shared takes the male result as its Basis and the female one in Body_Sex.
@@ -50,6 +52,15 @@ RIDGE_SIGMA = 0.5       # cm  ... of this width, centred RIDGE_UP above the edge
 RIDGE_UP = 0.3          # cm
 RIDGE_DEG = (12.0, 22.0)  # deg: the ridge fades in between these angles (none on the chin's middle)
 STATION_MAX = FADE_DEG[1]
+V_SHAPE = {"male": 0.0, "female": 0.7}   # the drawn front line pulled this far towards straight lines from the
+                        # jaw's angle (V_ANGLE x its widest) to the chin's bottom: a pointier V, the chin's sides carved
+V_ANGLE = 0.9
+V_NARROW = {"male": 0.0, "female": 0.18}  # the lower face narrowed sideways by this fraction at the menton, none
+                        # at the lip line (a smooth step between) and fading out over 1.5 cm under the menton
+CHIN_DROP = {"male": 0.4, "female": 0.0}  # cm: the chin's bottom moved down by this (fading out round the jaw
+CHIN_DEG = 16.0         # deg (Gaussian), up to CHIN_TOP under the lower lip, and back under the chin towards the neck)
+CHIN_TOP = (0.8, 0.9)   # cm: full up to this above the menton, none from this below the lower lip's bottom
+CHIN_BELOW = 2.5        # cm: ... and full down to 0.5 cm under the menton, none from this far under it
 
 
 def smoothstep(t):
@@ -57,8 +68,9 @@ def smoothstep(t):
     return t * t * (3 - 2 * t)
 
 
-def target(M, f_px, s_px):
-    """the drawn lines -> the target edge as a function of height: (z grid, x, y cm, front height scale)"""
+def target(M, f_px, s_px, v_shape=0.0):
+    """the drawn lines -> the target edge as a function of height: (z grid, x, y cm, front height scale); v_shape:
+    the front line pulled that far towards straight lines from the chin's bottom to the jaw's angle (V_SHAPE)"""
     F = np.array([M["f_w"](c, r) for c, r in f_px])          # (x, z)
     S = np.array([M["s_w"](c, r) for c, r in s_px])          # (y, z)
     zs0, zs1 = S[:, 1].min(), S[:, 1].max()
@@ -71,6 +83,11 @@ def target(M, f_px, s_px):
         return np.interp(zg, z[o], np.maximum.accumulate(v[o]))
     L, R = F[:, 0] < 0, F[:, 0] > 0
     x = 0.5 * (env(-F[L, 0], F[L, 1]) + env(F[R, 0], F[R, 1])) if L.any() and R.any() else env(np.abs(F[:, 0]), F[:, 1])
+    if v_shape > 0:
+        i_a = int(np.nonzero(x >= V_ANGLE * x.max())[0][0])  # the jaw's angle
+        line = x[i_a] * (zg - zg[0]) / max(zg[i_a] - zg[0], 1e-6)
+        low = np.arange(len(zg)) <= i_a
+        x = np.where(low, x + v_shape * (np.minimum(line, x) - x), x)
     i0 = np.argmin(S[:, 1])
     back = S[:, 0] >= S[i0, 0]                                # behind the chin's bottom: the jaw's branch
     y = env(S[back, 0], S[back, 1])
@@ -104,7 +121,7 @@ def fit_sex(bm, sex, prof):
     bm.verts.ensure_lookup_table()
     P = np.array([v.co for v in bm.verts]) * 100
     y_c = face["ear_bottom"][0] + AXIS_BACK
-    zg, xg, yg, kz = target(M, prof["front"], prof["side"])
+    zg, xg, yg, kz = target(M, prof["front"], prof["side"], V_SHAPE.get(sex, 0.0))
     th_g = np.maximum.accumulate(np.degrees(np.arctan2(xg, y_c - yg)))
     ths = np.arange(0.0, STATION_MAX + 1e-6, STATION_STEP)
     z_t = np.interp(ths, th_g, zg)
@@ -149,6 +166,22 @@ def fit_sex(bm, sex, prof):
     uy = -np.cos(np.radians(a))
     D[idx, 0] = dr * ux
     D[idx, 1] = dr * uy
+    # the chin's bottom lowered: round the chin (CHIN_DEG), up to CHIN_TOP, fading back under the chin to the neck
+    drop = CHIN_DROP.get(sex, 0.0)
+    if drop > 0:
+        r_chin, r_thr = float(r_t[0]), float(neck(M, y_c, 0.0, d["z_men"] - NECK_BELOW)[0])
+        up = 1 - smoothstep((z - (d["z_men"] + CHIN_TOP[0])) /
+                            max(face["lip_bottom"] - CHIN_TOP[1] - d["z_men"] - CHIN_TOP[0], 0.1))
+        up = up * smoothstep((z - (d["z_men"] - CHIN_BELOW)) / (CHIN_BELOW - 0.5))   # nothing far below the chin
+        back_ = smoothstep((r[idx] - r_thr) / max(r_chin - r_thr, 0.1))
+        D[idx, 2] -= drop * np.exp(-0.5 * (a / CHIN_DEG) ** 2) * up * back_
+    # a pointier V: the lower face narrowed towards the chin (after the carve, on the carved positions)
+    nar = V_NARROW.get(sex, 0.0)
+    if nar > 0:
+        z_l = face["lip_line"]
+        t = smoothstep((z_l - z) / (z_l - d["z_men"])) * smoothstep((z - (d["z_men"] - 1.5)) / 1.5) * fd
+        xc = P[idx, 0] + D[idx, 0]
+        D[idx, 0] -= nar * t * xc
     # smooth the moves over the mesh (the vertices near the carved ones)
     nb = [[e.other_vert(v).index for e in v.link_edges] for v in bm.verts]
     act = set(np.nonzero(np.abs(D).sum(1) > 1e-6)[0])
