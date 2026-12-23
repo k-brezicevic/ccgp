@@ -5,8 +5,9 @@ face_landmarks.json), in the three outputs (run after build_lips.py, before buil
 
 The hull's head sections (build_hull.py) are superellipses as wide as the front photo's silhouette, which runs down
 the neck under the jaw: the jaw came out a flat shelf across the chin fading into a slope at the sides, with no edge
-over the neck, where the photos show a U rising from the chin to below the ear lobes. This step moves vertices only
-(no new ones; one topology in the three files, as profile_fit.py):
+over the neck, where the photos show a U rising from the chin to below the ear lobes. This step subdivides the skin
+under the chin and over the neck's front once (region, REFINE; one topology in the three files, as profile_fit.py)
+and moves vertices:
   1. the target edge: the drawn lines in world space (head.py's photo mapping), the front one's heights matched to
      the side one's (both run from below the ear lobe to under the chin; the close-ups' vertical scales differ),
      paired by height: (x_front(z), y_side(z), z). Seen from a vertical axis AXIS_BACK behind the ear lobe it gives
@@ -19,8 +20,12 @@ over the neck, where the photos show a U rising from the chin to below the ear l
      middle; nothing else moves out and nothing above the edge moves.
      Per sex: the female's front line is pulled towards a V (V_SHAPE) and her lower face narrowed towards the
      chin (V_NARROW), a pointier jaw; the male's chin is lowered (CHIN_DROP).
-  3. the moves are smoothed over the mesh (SMOOTH_ITERS rounds of neighbour averaging, the edge rounds a little)
+  3. the moves are smoothed over the skin (a Gaussian of SMOOTH_SIGMA in space, the edge rounds a little)
      and fade out from FADE_DEG towards the ear (the ramus above the jaw's angle keeps the photos' silhouettes).
+  4. per sex (SIDE_FIT, the female): the profile under the chin and down the neck's front moved onto the side photo's
+     silhouette: the centre line's skin projected onto the outline (along rays from SIDE_PIVOT near the under-chin,
+     to the nearest outline point down the neck), spread sideways, whatever still stands out of the silhouette
+     clipped onto it, the moves smoothed (SIDE_SMOOTH); SIDE_ROUNDS times.
 Each sex is fitted to its own lines; base_shared takes the male result as its Basis and the female one in Body_Sex.
 Without stored lines for a sex nothing moves.
 """
@@ -44,7 +49,7 @@ NECK_BELOW = 1.0        # cm under the menton: the neck's section (photo silhoue
                         # neck's narrowest, right under the jaw; further down it widens towards the shoulders)
 NECK_LOW = 5.0          # cm under the menton: the lowest neck section used (the head close-ups end below)
 FOOT_FADE = 3.5         # cm: below the cone's foot the carve fades out over this
-SMOOTH_ITERS = 5        # rounds of neighbour averaging of the moves
+SMOOTH_SIGMA = 0.7      # cm: the moves smoothed over the skin by a Gaussian of this width
 SMOOTH_DEG = 4.0        # deg: Gaussian over the stations' edge heights / radii
 FADE_DEG = (70.0, 86.0)  # deg: the carve fades out between these angles
 RIDGE = 0.25            # cm: the edge (the jaw bone's lower border) pushed out by this, a Gaussian in height ...
@@ -61,6 +66,22 @@ CHIN_DROP = {"male": 0.4, "female": 0.0}  # cm: the chin's bottom moved down by 
 CHIN_DEG = 16.0         # deg (Gaussian), up to CHIN_TOP under the lower lip, and back under the chin towards the neck)
 CHIN_TOP = (0.8, 0.9)   # cm: full up to this above the menton, none from this below the lower lip's bottom
 CHIN_BELOW = 2.5        # cm: ... and full down to 0.5 cm under the menton, none from this far under it
+SIDE_FIT = {"male": 0.0, "female": 1.0}  # the profile under the chin and down the neck's front moved this far onto
+                        # the side photo's silhouette (after the carve): the centre line's skin projected onto the
+                        # photo's outline, the moves spread sideways (SIDE_SIGMA_X) and faded in from SIDE_TOP above
+                        # the menton, out over SIDE_LOW under it
+SIDE_TOP = 1.0          # cm above the menton: none from here, full at the menton
+SIDE_LOW = (7.5, 9.5)   # cm under the menton: full down to the first, none from the second (the collarbones)
+SIDE_SIGMA_X = 3.0      # cm: sideways Gaussian of the moves
+REFINE = True           # the faces under the chin and over the neck's front subdivided once (all three files)
+REFINE_X = 6.0          # cm sideways
+REFINE_Z = (0.6, 10.5)  # cm above / under the menton
+SIDE_PIVOT = 1.0        # cm above the menton, below the ear lobe: where side_fit's rays start
+SIDE_RAY_LOW = 1.5      # cm under the menton: the rays down to here (further down they cross the neck's hollow)
+CLIP_TOP = 0.5          # cm above the menton: the clip (side_clip) up to here
+SIDE_ROUNDS = 8         # projections (each on the last one's result)
+SIDE_SMOOTH = 0.7       # cm: a Gaussian of this width over each round's moves
+SIDE_DEEP = 1.5         # cm: centre-line vertices further than this inside the photo's outline are not skin
 
 
 def smoothstep(t):
@@ -110,6 +131,112 @@ def neck(M, y_c, th, z):
     Cq = dd * dd / hy ** 2 - 1
     disc = np.maximum(B * B - 4 * A * Cq, 0)
     return (-B + np.sqrt(disc)) / (2 * A), (float(hx.flat[0]) if np.ndim(hx) else float(hx), float(np.min(yf)))
+
+
+def side_outline(M, sex, y_max, z0, z1):
+    """the side photo's silhouette outline (world y, z cm) between heights z0 .. z1, in front of y_max"""
+    import common as C
+    m = C.load_mask(sex, "head_side")
+    e = m.copy()
+    e[1:-1, 1:-1] = m[1:-1, 1:-1] & m[:-2, 1:-1] & m[2:, 1:-1] & m[1:-1, :-2] & m[1:-1, 2:]
+    r, c = np.nonzero(m & ~e)
+    y, z = M["s_w"](c.astype(float), r.astype(float))
+    k = (z > z0) & (z < z1) & (y < y_max)
+    return np.stack([y[k], z[k]], 1), m
+
+
+def side_fit(bm, sex, M, amount):
+    """the under-chin and the neck's front onto the side photo's silhouette (SIDE_FIT); returns the moves (cm)"""
+    d, face = M["d"], M["face"]
+    zm = d["z_men"]
+    P = np.array([v.co for v in bm.verts]) * 100
+    y_max = face["ear_bottom"][0]
+    O, m = side_outline(M, sex, y_max + 2, zm - SIDE_LOW[1] - 1, zm + SIDE_TOP + 1)
+    reg = np.nonzero((P[:, 1] < y_max) & (P[:, 2] < zm + SIDE_TOP) & (P[:, 2] > zm - SIDE_LOW[1]))[0]
+    cl = reg[np.abs(P[reg, 0]) < 1e-3]
+    # centre-line skin: its nearest outline point, unless deep inside the photo's silhouette
+    dd = np.hypot(P[cl, 1][:, None] - O[None, :, 0], P[cl, 2][:, None] - O[None, :, 1])
+    j = dd.argmin(1)
+    col, row = M["s_px"](P[cl, 1], P[cl, 2])
+    ri = np.clip(np.round(row).astype(int), 0, m.shape[0] - 1)
+    ci = np.clip(np.round(col).astype(int), 0, m.shape[1] - 1)
+    inside = m[ri, ci]
+    ok = ~inside | (dd[np.arange(len(cl)), j] < SIDE_DEEP)
+    cl, j = cl[ok], j[ok]
+    # near the under-chin (above SIDE_RAY_LOW under the menton): projected onto the outline along the ray from a point inside the neck behind the chin (SIDE_PIVOT): the
+    # nearest outline point would cut the hollow between the under-chin and the neck's front
+    Q = np.array([y_max, zm + SIDE_PIVOT])
+    u = P[cl][:, 1:3] - Q
+    L = np.linalg.norm(u, axis=1)
+    u /= L[:, None]
+    t = np.arange(0.0, L.max() + 3.0, 0.02)
+    Y, Z = Q[0] + u[:, :1] * t, Q[1] + u[:, 1:] * t
+    col, row = M["s_px"](Y, Z)
+    ri = np.clip(np.round(row).astype(int), 0, m.shape[0] - 1)
+    ci = np.clip(np.round(col).astype(int), 0, m.shape[1] - 1)
+    hit = (~m[ri, ci]).argmax(1)                          # the first step out of the silhouette
+    tt = t[np.maximum(hit - 1, 0)] + 0.01
+    Dc = np.where((P[cl, 2] > zm - SIDE_RAY_LOW)[:, None], Q + u * tt[:, None], O[j]) - P[cl][:, 1:3]
+    # spread to the region: the nearest centre-line vertices (in y, z), a sideways Gaussian, the height fades
+    D = np.zeros((len(P), 3))
+    q = P[reg][:, 1:3]
+    dq = np.hypot(q[:, None, 0] - P[cl, 1][None], q[:, None, 1] - P[cl, 2][None])
+    g = np.exp(-0.5 * ((dq - dq.min(1, keepdims=True)) / 0.3) ** 2)
+    g /= g.sum(1, keepdims=True)
+    z = P[reg, 2]
+    w = np.exp(-0.5 * (P[reg, 0] / SIDE_SIGMA_X) ** 2) * smoothstep((zm + SIDE_TOP - z) / SIDE_TOP) * \
+        smoothstep((z - (zm - SIDE_LOW[1])) / (SIDE_LOW[1] - SIDE_LOW[0])) * (dq.min(1) < 2.5)
+    D[reg, 1:3] = amount * (g @ Dc) * w[:, None]
+    k = np.argsort(P[cl, 2])[::-1]
+    print("%s: side profile onto the photo, %d centre-line vertices, moves up to %.1f mm" % (
+        sex, len(cl), np.linalg.norm(Dc, axis=1).max() * 10), flush=True)
+    for i in k[::max(len(k) // 12, 1)]:
+        print("  z %+.2f y %+.2f: dy %+.2f dz %+.2f" % (P[cl[i], 2] - zm, P[cl[i], 1], Dc[i, 0], Dc[i, 1]), flush=True)
+    return D
+
+
+def side_clip(bm, sex, M):
+    """after side_fit: whatever still stands out of the side photo's silhouette there (off the centre line) moved
+    onto its outline; returns the moves (cm)"""
+    d, face = M["d"], M["face"]
+    zm = d["z_men"]
+    P = np.array([v.co for v in bm.verts]) * 100
+    y_max = face["ear_bottom"][0]
+    O, m = side_outline(M, sex, y_max + 2, zm - SIDE_LOW[1] - 1, zm + SIDE_TOP + 1)
+    reg = np.nonzero((P[:, 1] < y_max) & (P[:, 2] < zm + CLIP_TOP) & (P[:, 2] > zm - SIDE_LOW[0]) &
+                     (np.abs(P[:, 0]) < SIDE_SIGMA_X))[0]
+    col, row = M["s_px"](P[reg, 1], P[reg, 2])
+    ri = np.clip(np.round(row).astype(int), 0, m.shape[0] - 1)
+    ci = np.clip(np.round(col).astype(int), 0, m.shape[1] - 1)
+    out = reg[~m[ri, ci]]
+    D = np.zeros((len(P), 3))
+    if len(out):
+        dd = np.hypot(P[out, 1][:, None] - O[None, :, 0], P[out, 2][:, None] - O[None, :, 1])
+        D[out, 1:3] = O[dd.argmin(1)] - P[out][:, 1:3]
+        print("%s: %d vertices outside the side photo's silhouette clipped onto it, up to %.1f mm" % (
+            sex, len(out), np.linalg.norm(D, axis=1).max() * 10), flush=True)
+    return D
+
+
+def gsmooth(D, P, kd, sigma):
+    """the moves D smoothed by a Gaussian of sigma (cm) over the vertices in kd (at the positions P), near the moved"""
+    moved = np.nonzero(np.abs(D).sum(1) > 1e-6)[0]
+    act = sorted({j for i in moved for _, j, _ in kd.find_range(P[i], 3 * sigma)})
+    Dn = D.copy()
+    for i in act:
+        hits = kd.find_range(P[i], 3 * sigma)
+        j = np.array([h[1] for h in hits])
+        g = np.exp(-0.5 * (np.array([h[2] for h in hits]) / sigma) ** 2)
+        Dn[i] = g @ D[j] / g.sum()
+    return Dn
+
+
+def move(bm, D):
+    for i in np.nonzero(np.abs(D).sum(1) > 0)[0]:
+        v = bm.verts[i]
+        v.co.x += D[i, 0] / 100
+        v.co.y += D[i, 1] / 100
+        v.co.z += D[i, 2] / 100
 
 
 def fit_sex(bm, sex, prof):
@@ -182,23 +309,29 @@ def fit_sex(bm, sex, prof):
         t = smoothstep((z_l - z) / (z_l - d["z_men"])) * smoothstep((z - (d["z_men"] - 1.5)) / 1.5) * fd
         xc = P[idx, 0] + D[idx, 0]
         D[idx, 0] -= nar * t * xc
-    # smooth the moves over the mesh (the vertices near the carved ones)
-    nb = [[e.other_vert(v).index for e in v.link_edges] for v in bm.verts]
-    act = set(np.nonzero(np.abs(D).sum(1) > 1e-6)[0])
-    for _ in range(2):
-        act |= {j for i in list(act) for j in nb[i]}
-    act = sorted(act)
-    for _ in range(SMOOTH_ITERS):
-        Dn = D.copy()
-        for i in act:
-            Dn[i] = 0.5 * D[i] + 0.5 * D[nb[i]].mean(0)
-        D = Dn
+    # smooth the moves over the skin near the carved vertices: a Gaussian of SMOOTH_SIGMA in space (the same reach
+    # where the mesh is subdivided (region) and where it is not)
+    from mathutils import kdtree
+    skin = PF.skin_mask(bm)
+    kd = kdtree.KDTree(len(P))
+    for i in np.nonzero(skin)[0]:
+        kd.insert(P[i], int(i))
+    kd.balance()
+    D = gsmooth(D, P, kd, SMOOTH_SIGMA)
     D[np.abs(P[:, 0]) < 1e-3, 0] = 0.0                        # the centre line stays on it
-    for i in act:
-        v = bm.verts[i]
-        v.co.x += D[i, 0] / 100
-        v.co.y += D[i, 1] / 100
-        v.co.z += D[i, 2] / 100
+    move(bm, D)
+    # the side profile onto the photo (on the carved, smoothed positions): projected and clipped, the moves smoothed
+    # (SIDE_SMOOTH), SIDE_ROUNDS times (each on the last one's result)
+    amt = SIDE_FIT.get(sex, 0.0)
+    for _ in range(SIDE_ROUNDS if amt > 0 else 0):
+        D2 = side_fit(bm, sex, M, amt)
+        move(bm, D2)
+        D3 = side_clip(bm, sex, M)
+        move(bm, -D2)
+        D2 = gsmooth(D2 + D3, P, kd, SIDE_SMOOTH)
+        D2[:, 0] = 0.0
+        move(bm, D2)
+        D = D + D2
     mv = np.linalg.norm(D, axis=1)
     print("%s: %d vertices moved, up to %.1f mm (carve up to %.1f mm before smoothing)" % (
         sex, int((mv > 1e-4).sum()), mv.max() * 10, -dr.min() * 10), flush=True)
@@ -206,7 +339,25 @@ def fit_sex(bm, sex, prof):
 
 
 def region(bm, P, skin, prof):
-    return []
+    """the skin faces under the chin and over the neck's front (on the male positions, one topology): subdivided
+    once, the neck's hollow under the chin (SIDE_FIT) is cut with ~1.2 cm rows otherwise"""
+    if prof is None or not REFINE:
+        return []
+    d, face = prof["M"]["d"], prof["M"]["face"]
+    zm, y_max = d["z_men"], face["ear_bottom"][0]
+    ok = skin & (P[:, 1] < y_max) & (np.abs(P[:, 0]) < REFINE_X) & (P[:, 2] < zm + REFINE_Z[0]) & \
+        (P[:, 2] > zm - REFINE_Z[1])
+    out = []
+    for fc in bm.faces:
+        idx = [v.index for v in fc.verts]
+        if all(ok[i] for i in idx):
+            out.append(tuple(sorted(idx)))
+    # split flat (the new vertices on the edges' midpoints): bmesh's smoothing bulges them off the skin
+    bm.verts.ensure_lookup_table()
+    flat = {tuple(sorted(v.index for v in e.verts)) for f in out for i in f for e in bm.verts[i].link_edges
+            if all(ok[v.index] for v in e.verts)}
+    print("jaw: %d faces under the chin and over the neck's front to subdivide" % len(out), flush=True)
+    return out, flat
 
 
 def profiles():

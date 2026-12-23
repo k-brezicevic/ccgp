@@ -43,9 +43,15 @@ side close-up's).
 Jaw: the hull's head sections are as wide as the front photo's silhouette, which runs down the neck under the jaw, so
 the jaw came out a flat shelf across the chin fading into a slope at the sides. `build_jaw.py` (after the lips) carves
 the skin under the jaw edge drawn over the close-ups (below) in towards the neck at about 14 degrees below the
-horizontal, the edge rising from the chin to the jaw's angle below the ear lobe; vertices move, none are added.
+horizontal, the edge rising from the chin to the jaw's angle below the ear lobe. The skin under the chin and over
+the front of the neck is subdivided once first (both sexes, one topology), so the female profile below can follow
+the photo's curves.
 The female jaw is made a pointier V than drawn (`V_SHAPE`, `V_NARROW`: the lower face narrowed towards the chin) and
-the male chin lowered by 4 mm (`CHIN_DROP`).
+the male chin lowered by 4 mm (`CHIN_DROP`). The female profile under the chin and down the front of the neck is
+then moved onto the side close-up's silhouette (`SIDE_FIT`: the centre line projected onto the photo's outline, the
+moves spread sideways over ~3 cm, anything still standing out of the silhouette clipped onto it), the under-chin
+rising slightly back to the neck, cutting into the neck at the corner, and the throat following the photo's steep
+neck line.
 To change the line, draw it: `scripts/jaw_draw.py` (`make <sex>`) writes `work/jaw_draw/<sex>_front.png` and
 `<sex>_side.png` (the lower face of each close-up enlarged, a 5 mm grid, the model's current jaw edge thin cyan).
 Draw the jaw's lower edge in any strong colour (front: ear lobe round the chin to ear lobe, or one side; side: from
