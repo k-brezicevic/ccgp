@@ -12,6 +12,8 @@ HairMelanin, HairRedness, greyed out unless HairColor is Custom; HairLockColor, 
 "Compare" has two opacity sliders: "Model" (the scene's materials, through their Principled BSDF's Alpha; 1 opaque)
 and, in a file with reference photos (scripts/build_refs.py), "Photos" (the CCGP_Refs empty's opacity property); the
 checkbox before each hides it in the viewport (Model: the shown meshes and hair curves; Photos: collection CCGP_Refs).
+In a stages.sh --preview file (CCGP_Refs has "model_opacity": the photos behind the model, a copy over it) "Model" is
+that property instead, and Compare shows whichever object is active.
 
 Whenever a .blend file is opened (and for the file Blender starts with), every 3D view shows its sidebar on the "CCGP"
 tab, and if the active object is not a CCGP mesh, the CCGP mesh becomes the active object.
@@ -270,8 +272,11 @@ def draw_compare(layout, context):
     row.prop(sc, "ccgp_model_shown", text="")
     sub = row.row(align=True)
     sub.active = sc.ccgp_model_shown
-    sub.prop(sc, "ccgp_model_opacity", text="Model", slider=True)
     refs = bpy.data.objects.get(REFS)
+    if refs is not None and "model_opacity" in refs.keys():     # a preview file: the photos fade over the model
+        sub.prop(refs, '["model_opacity"]', text="Model", slider=True)
+    else:
+        sub.prop(sc, "ccgp_model_opacity", text="Model", slider=True)
     if refs is not None and "opacity" in refs.keys():
         row = col.row(align=True)
         row.prop(sc, "ccgp_photos_shown", text="")
@@ -387,7 +392,11 @@ class CCGP_PT_character(bpy.types.Panel):
         ob = ccgp_object(context)
         sk = shape_keys(ob)
         if sk is None:
-            if not draw_skin(layout, ob):
+            shown = draw_skin(layout, ob)
+            if bpy.data.objects.get(REFS) is not None:     # a file with reference photos: Compare whatever is active
+                draw_compare(layout, context)
+                shown = True
+            if not shown:
                 layout.label(text="Select the CCGP base mesh", icon="INFO")
             return
         data = load_params()
