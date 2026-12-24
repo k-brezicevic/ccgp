@@ -46,12 +46,13 @@ the skin under the jaw edge drawn over the close-ups (below) in towards the neck
 horizontal, the edge rising from the chin to the jaw's angle below the ear lobe. The skin under the chin and over
 the front of the neck is subdivided once first (both sexes, one topology), so the female profile below can follow
 the photo's curves.
-The female jaw is made a pointier V than drawn (`V_SHAPE`, `V_NARROW`: the lower face narrowed towards the chin) and
-the male chin lowered by 4 mm (`CHIN_DROP`). The female profile under the chin and down the front of the neck is
+The female jaw is made a pointier V than drawn along its sides, the chin's tip rounded and cut off flat (`V_SHAPE`,
+`V_ROUND`, `V_CUT`, `V_NARROW`: the lower face narrowed towards the chin) and the male chin lowered by 4 mm (`CHIN_DROP`). The female profile under the chin and down the front of the neck is
 then moved onto the side close-up's silhouette (`SIDE_FIT`: the centre line projected onto the photo's outline, the
 moves spread sideways over ~3 cm, anything still standing out of the silhouette clipped onto it), the under-chin
 rising slightly back to the neck, cutting into the neck at the corner, and the throat following the photo's steep
-neck line.
+neck line. Last the skin round the female chin's edge is relaxed (`RELAX`), for a smooth silhouette from the
+front; the subdivided skin reaches 2.5 cm up over the chin for it.
 To change the line, draw it: `scripts/jaw_draw.py` (`make <sex>`) writes `work/jaw_draw/<sex>_front.png` and
 `<sex>_side.png` (the lower face of each close-up enlarged, a 5 mm grid, the model's current jaw edge thin cyan).
 Draw the jaw's lower edge in any strong colour (front: ear lobe round the chin to ear lobe, or one side; side: from
@@ -787,6 +788,7 @@ the wrinkle maps, textures and long hair). `scripts/stages.sh` runs the steps af
 ```bash
 scripts/stages.sh --preview eyes      # ~3 min: the step on copies in work/preview (outputs untouched), then before / after
                                       # sheets against the front close-up: work/preview/<sex>_<region>.png
+scripts/stages.sh --preview jaw       # ~1.5 min: the jaw and the head steps after it, on copies (as above)
 scripts/stages.sh --changed eyes      # ~6 min: the step and the steps it affects (the slow ones only if they depend on it)
 scripts/stages.sh --changed eyes --with textures --sex female   # ~13 min: textures of one sex only (both: ~21)
 scripts/stages.sh --changed eyes --with textures --tex eye      # ~7 min: the eyeball maps only (iris / pupil sizes)
@@ -802,7 +804,10 @@ steps rebuild their own part on a rerun. Which slow step (wrinkles, textures, lo
 step is the hand-checked `AFFECTS` table in `stages.py`. A step that fails stops the run; logs are kept in
 `work/checkpoints/logs/`. The preview sheets show the photo, the photo with the outline of the model's visible
 eyeball and mouth opening (red after, blue before; green dots: the traced lower lid edge), and the model before and after; the regions are
-`eyes, eye_r, eye_l, nose, mouth, face` (`--regions`), `--sex male` for one sex.
+`eyes, eye_r, eye_l, nose, mouth, face` (`--regions`), `--sex male` for one sex. The preview files
+(`work/preview/out/<sex>_base.blend`) carry that sex's reference photos (`build_refs.py -- <sex>`, at the `opacity`
+of the `CCGP_Refs` empty, behind the model; its `model_opacity` fades the model into them): open one in Blender and
+compare in the Front / Side views (numpad 1, numpad 3 or Ctrl+numpad 3) without the full build.
 
 | script | what it does |
 |---|---|
@@ -814,7 +819,7 @@ eyeball and mouth opening (red after, blue before; green dots: the traced lower 
 | `build_hull.py` | visual-hull target mesh (front+side silhouettes, head from close-ups, profile fit) |
 | `build_lowpoly.py`, `face_build.py`, `hand_build.py` | retopology, face loops, ears, hands, mirror, export |
 | `build_shared.py` | refit the male topology to the female shape -> `female_base`, `base_shared` (shape key); her nostrils take the male's ring layout (affine fit to the skin around them: the fit crumpled them on her smaller nose) |
-| `build_refs.py` | the reference photo empties in `base_shared.blend`, cross-faded by `Body_Sex` (needs `References/`) |
+| `build_refs.py` | the reference photo empties in `base_shared.blend`, cross-faded by `Body_Sex`, or one sex's in a preview file (`-- <sex>`; needs `References/`) |
 | `build_uvs.py` | seams, UVs and the Head / Body material slots for the three outputs (`UV_DRY=1`: report only) |
 | `build_rig.py`, `rig_joints.py` | UE5 Mannequin skeleton + weights for the three outputs (`RIG_DRY=1`: report only) |
 | `build_nose.py` | finer nose (one subdivision of the lobule, columella and ridge strip), centre line from the nasion down fitted to the side close-up with hair; each sex to its own photo (after the rig) |

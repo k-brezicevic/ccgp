@@ -10,7 +10,10 @@ Python through scripts/stages.sh (Git Bash, from anywhere):
   scripts/stages.sh --only textures materials      just these steps, in pipeline order
   scripts/stages.sh --preview eyes     run the head step (and the head steps it affects) on copies in work/preview,
                                        then render before / after sheets against the front close-up (render_preview.py)
-                                       into work/preview: a minute or two instead of the whole build; outputs untouched
+                                       into work/preview: a minute or two instead of the whole build; outputs untouched.
+                                       The preview files (work/preview/out/<sex>_base.blend) get that sex's reference
+                                       photos (build_refs.py): open one, Front / Right view, to compare with the photos.
+                                       --preview jaw: the jaw and the head steps after it (~1 min)
   scripts/stages.sh --preview          the sheets for the current outputs only
   scripts/stages.sh --list             the steps, what each affects, their last run time, the checkpoints
   scripts/stages.sh --undo             put the outputs back as they were before the last run (.blend, .fbx, joint
@@ -98,11 +101,11 @@ AFFECTS = {
     "export_grooms": ["export_grooms"],
     "refs": [],
 }
-HEAD_STEPS = ["nose", "lips", "eyes", "brows", "lashes", "hair", "ears", "mouth"]   # what --preview runs
+HEAD_STEPS = ["nose", "lips", "jaw", "eyes", "brows", "lashes", "hair", "ears", "mouth"]   # what --preview runs
 # --preview X of a step that runs on the finished mesh: X and the steps whose parts X strips (build_eyes.strip)
 PREVIEW_FOLLOW = {"eyes": ["brows", "lashes", "hair"]}
 PREVIEW_REGIONS = {"nose": "nose,face", "lips": "mouth,nose", "eyes": "eye_r,eye_l,eyes", "brows": "eyes,face",
-                   "lashes": "eye_r,eye_l", "hair": "face", "ears": "face", "mouth": "mouth"}
+                   "jaw": "face", "lashes": "eye_r,eye_l", "hair": "face", "ears": "face", "mouth": "mouth"}
 
 
 def plan_changed(x, extra):
@@ -265,7 +268,16 @@ def preview(steps, sexes, regions, extra):
         for n in run:
             if not run_stage(n, env={"CCGP_OUTPUT": out}):
                 sys.exit(f"stopped at {n} (log: work/preview/logs/{n}.log)")
+        for sex in sexes:       # that sex's reference photos in its preview file
+            r = subprocess.run([BLENDER, "-b", os.path.join(out, f"{sex}_base.blend"), "--factory-startup",
+                                "--python-exit-code", "1", "-P", os.path.join(ROOT, "scripts", "build_refs.py"), "--",
+                                sex], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode:
+                print(r.stdout[-3000:])
+                sys.exit(f"reference photos failed for {sex}")
         print(f"   head steps in {fmt(time.time() - t0)}")
+        print("   files: " + ", ".join(os.path.join(out, f"{s}_base.blend") for s in sexes)
+              + " (with the reference photos: Front / Right view)")
     regs = regions or ",".join(dict.fromkeys(",".join(PREVIEW_REGIONS[s] for s in steps).split(","))) if steps \
         else (regions or "eyes,nose,mouth")
     sheets = []
