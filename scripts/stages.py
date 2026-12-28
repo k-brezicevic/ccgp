@@ -5,7 +5,7 @@ Python through scripts/stages.sh (Git Bash, from anywhere):
   scripts/stages.sh --changed eyes     after editing a step: that step and the steps it affects (cheap steps always,
                                        the slow ones (wrinkles, textures, hair_groom, export_grooms) only if they
                                        depend on it: AFFECTS); a step that cannot run again on a finished mesh
-                                       (rig, nose, lips, jaw) restarts from its checkpoint, as --from
+                                       (rig, skull, nose, lips, jaw) restarts from its checkpoint, as --from
   scripts/stages.sh --from eyes        restore the checkpoint taken before the step, run it and every step after it
   scripts/stages.sh --only textures materials      just these steps, in pipeline order
   scripts/stages.sh --preview eyes     run the head step (and the head steps it affects) on copies in work/preview,
@@ -50,6 +50,7 @@ UE_SKELETON = os.path.join(ROOT, "ue5", "SKM_Manny_Simple.FBX")
 STAGES = [
     ("rig", "build_rig.py", 900, r"^(male|female):|heat weights|weights:|Body_Sex|saved|ERROR",
      "UE5 Mannequin skeleton + weights"),
+    ("skull", "build_skull.py", 600, r"skull", "head sides in from the ear's middle to its top"),
     ("nose", "build_nose.py", 600, r"tip vertex|verts,", "finer nose tip, centre line fitted to the side close-up"),
     ("lips", "build_lips.py", 600, r"lips:|interior|verts,", "finer lips and chin crease, profile fitted"),
     ("jaw", "build_jaw.py", 600, r"target edge|moved|verts,", "jaw edge carved to the drawn jaw lines"),
@@ -72,7 +73,8 @@ STAGES = [
 NAMES = [s[0] for s in STAGES]
 NEEDS_UE = NAMES[:NAMES.index("wrinkles") + 1]     # skipped without ue5/SKM_Manny_Simple.FBX (as run_all.sh)
 BLEND_ARG = {"refs": "base_shared.blend"}           # opened by blender before the script
-# steps that rebuild their own part on a finished mesh (strip / undo their last run first); rig, nose, lips and jaw do not
+# steps that rebuild their own part on a finished mesh (strip / undo their last run first); rig, skull, nose, lips and
+# jaw do not
 # (build_mouth.py: MOUTH_REMOVE before re-running an earlier head step), so those restart from their checkpoint
 RERUN_SAFE = set(NAMES[NAMES.index("eyes"):])
 # the slow steps
@@ -101,10 +103,12 @@ AFFECTS = {
     "export_grooms": ["export_grooms"],
     "refs": [],
 }
-HEAD_STEPS = ["nose", "lips", "jaw", "eyes", "brows", "lashes", "hair", "ears", "mouth"]   # what --preview runs
+# what --preview runs
+HEAD_STEPS = ["skull", "nose", "lips", "jaw", "eyes", "brows", "lashes", "hair", "ears", "mouth"]
 # --preview X of a step that runs on the finished mesh: X and the steps whose parts X strips (build_eyes.strip)
 PREVIEW_FOLLOW = {"eyes": ["brows", "lashes", "hair"]}
-PREVIEW_REGIONS = {"nose": "nose,face", "lips": "mouth,nose", "eyes": "eye_r,eye_l,eyes", "brows": "eyes,face",
+PREVIEW_REGIONS = {"skull": "face", "nose": "nose,face", "lips": "mouth,nose", "eyes": "eye_r,eye_l,eyes",
+                   "brows": "eyes,face",
                    "jaw": "face", "lashes": "eye_r,eye_l", "hair": "face", "ears": "face", "mouth": "mouth"}
 
 
