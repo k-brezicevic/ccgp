@@ -20,7 +20,7 @@ and moves vertices:
      middle; nothing else moves out and nothing above the edge moves.
      Per sex: the female's front line is pulled towards a V (V_SHAPE) and her lower face narrowed towards the
      chin (V_NARROW), a pointier jaw, the chin's tip rounded as drawn (V_ROUND) and cut off flat (V_CUT); the male's
-     chin is lowered (CHIN_DROP). Last (RELAX, the female) the skin round the chin's edge is relaxed: a smooth
+     chin is lowered (CHIN_DROP). Last (RELAX) the skin round the chin's edge is relaxed: a smooth
      silhouette from the front.
   3. the moves are smoothed over the skin (a Gaussian of SMOOTH_SIGMA in space, the edge rounds a little)
      and fade out from FADE_DEG towards the ear (the ramus above the jaw's angle keeps the photos' silhouettes).
@@ -65,10 +65,12 @@ V_ANGLE = 0.9
 V_ROUND = 2.0           # cm sideways: the V fades in over this from the chin's middle (a rounded tip, as drawn)
 V_CUT = {"male": 0.0, "female": 3.5}  # cm: the chin's tip cut off, a rounded flat bottom about this half-width
                         # (the front line x -> sqrt(x^2 + V_CUT^2), after the V)
+V_U = {"male": 2.0, "female": 0.0}  # cm: the chin's bottom rounded into a U this high (the front line kept inside a
+                        # quarter ellipse from the bottom up to its width this far up)
 V_NARROW = {"male": 0.0, "female": 0.10}  # the lower face narrowed sideways by this fraction at the menton, none
                         # at the lip line (a smooth step between) and fading out over 1.5 cm under the menton
-CHIN_DROP = {"male": 0.4, "female": 0.0}  # cm: the chin's bottom moved down by this (fading out round the jaw
-CHIN_DEG = 16.0         # deg (Gaussian), up to CHIN_TOP under the lower lip, and back under the chin towards the neck)
+CHIN_DROP = {"male": 1.0, "female": 0.0}  # cm: the chin's bottom moved down by this (fading out round the jaw
+CHIN_DEG = 45.0         # deg (Gaussian), up to CHIN_TOP under the lower lip, and back under the chin towards the neck)
 CHIN_TOP = (0.8, 0.9)   # cm: full up to this above the menton, none from this below the lower lip's bottom
 CHIN_BELOW = 2.5        # cm: ... and full down to 0.5 cm under the menton, none from this far under it
 SIDE_FIT = {"male": 0.0, "female": 1.0}  # the profile under the chin and down the neck's front moved this far onto
@@ -86,7 +88,7 @@ SIDE_RAY_LOW = 1.5      # cm under the menton: the rays down to here (further do
 CLIP_TOP = 0.5          # cm above the menton: the clip (side_clip) up to here
 SIDE_ROUNDS = 8         # projections (each on the last one's result)
 SIDE_SMOOTH = 0.7       # cm: a Gaussian of this width over each round's moves
-RELAX = {"male": 0, "female": 8}  # rounds of neighbour averaging round the chin's edge
+RELAX = {"male": 8, "female": 8}  # rounds of neighbour averaging round the chin's edge
 RELAX_Z = (2.5, 1.5)    # cm above / under the menton (faded over 0.5 cm), out to REFINE_X - 2 sideways
 SIDE_DEEP = 1.5        # cm: centre-line vertices further than this inside the photo's outline are not skin
 
@@ -96,7 +98,7 @@ def smoothstep(t):
     return t * t * (3 - 2 * t)
 
 
-def target(M, f_px, s_px, v_shape=0.0, v_cut=0.0):
+def target(M, f_px, s_px, v_shape=0.0, v_cut=0.0, v_u=0.0):
     """the drawn lines -> the target edge as a function of height: (z grid, x, y cm, front height scale); v_shape:
     the front line pulled that far towards straight lines from the chin's bottom to the jaw's angle (V_SHAPE)"""
     F = np.array([M["f_w"](c, r) for c, r in f_px])          # (x, z)
@@ -117,6 +119,9 @@ def target(M, f_px, s_px, v_shape=0.0, v_cut=0.0):
         low = np.arange(len(zg)) <= i_a
         k = v_shape * smoothstep(x / V_ROUND) if V_ROUND > 0 else v_shape   # the chin's tip keeps the drawn U
         x = np.where(low, x + k * (np.minimum(line, x) - x), x)
+    if v_u > 0:             # a rounder chin: inside a quarter ellipse from the bottom to the width v_u up
+        t = np.clip((zg - zg[0]) / v_u, 0, 1)
+        x = np.minimum(x, np.interp(zg[0] + v_u, zg, x) * np.sqrt(1 - (1 - t) ** 2))
     if v_cut > 0:           # the tip cut off and rounded: a flat bottom this wide, blending into the line above
         x = np.sqrt(x * x + v_cut * v_cut)
     i0 = np.argmin(S[:, 1])
@@ -258,7 +263,8 @@ def fit_sex(bm, sex, prof):
     bm.verts.ensure_lookup_table()
     P = np.array([v.co for v in bm.verts]) * 100
     y_c = face["ear_bottom"][0] + AXIS_BACK
-    zg, xg, yg, kz = target(M, prof["front"], prof["side"], V_SHAPE.get(sex, 0.0), V_CUT.get(sex, 0.0))
+    zg, xg, yg, kz = target(M, prof["front"], prof["side"], V_SHAPE.get(sex, 0.0), V_CUT.get(sex, 0.0),
+                         V_U.get(sex, 0.0))
     th_g = np.maximum.accumulate(np.degrees(np.arctan2(xg, y_c - yg)))
     ths = np.arange(0.0, STATION_MAX + 1e-6, STATION_STEP)
     z_t = np.interp(ths, th_g, zg)
