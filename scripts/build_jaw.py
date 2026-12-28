@@ -21,7 +21,7 @@ and moves vertices:
      Per sex: the female's front line is pulled towards a V (V_SHAPE) and her lower face narrowed towards the
      chin (V_NARROW), a pointier jaw, the chin's tip rounded as drawn (V_ROUND) and cut off flat (V_CUT); the male's
      chin is lowered (CHIN_DROP). Last (RELAX) the skin round the chin's edge is relaxed: a smooth
-     silhouette from the front.
+     silhouette from the front; and (EDGE_RELAX, the male) along the jaw's edge back to its angle (Taubin).
   3. the moves are smoothed over the skin (a Gaussian of SMOOTH_SIGMA in space, the edge rounds a little)
      and fade out from FADE_DEG towards the ear (the ramus above the jaw's angle keeps the photos' silhouettes).
   4. per sex (SIDE_FIT, the female): the profile under the chin and down the neck's front moved onto the side photo's
@@ -46,12 +46,17 @@ STATION_STEP = 2.0      # deg
 WEDGE = 4.0             # deg: half-width of a station's vertex wedge
 BIN = 0.2               # cm: height bins of a station's profile
 OUTER = 0.6             # cm: a bin's outer skin (within this of its outermost vertex)
-UNDER_SLOPE = 4.0       # cm in per cm down under the edge (about 14 deg below the horizontal)
+UNDER_SLOPE = {"male": 6.0, "female": 4.0}  # cm in per cm down under the edge (4: about 14 deg below the
+                        # horizontal; the male's steeper in: a more pronounced jaw line from the side)
 NECK_BELOW = 1.0        # cm under the menton: the neck's section (photo silhouettes) the carve stops at (the
                         # neck's narrowest, right under the jaw; further down it widens towards the shoulders)
 NECK_LOW = 5.0          # cm under the menton: the lowest neck section used (the head close-ups end below)
 FOOT_FADE = 3.5         # cm: below the cone's foot the carve fades out over this
-SMOOTH_SIGMA = 0.7      # cm: the moves smoothed over the skin by a Gaussian of this width
+NECK_IN = {"male": 0.5, "female": 0.0}  # cm: the carve may go this far inside the neck's section (the male: a
+                        # clear step from the jaw's underside to the neck, also near the jaw's angle, where the
+                        # jaw stands out of the neck by less than a centimetre)
+SMOOTH_SIGMA = {"male": 0.4, "female": 0.7}  # cm: the moves smoothed over the skin by a Gaussian of this width
+                        # (the male's less: a crisper turn from the jaw's side to its underside)
 SMOOTH_DEG = 4.0        # deg: Gaussian over the stations' edge heights / radii
 FADE_DEG = (70.0, 86.0)  # deg: the carve fades out between these angles
 RIDGE = 0.25            # cm: the edge (the jaw bone's lower border) pushed out by this, a Gaussian in height ...
@@ -90,6 +95,9 @@ SIDE_ROUNDS = 8         # projections (each on the last one's result)
 SIDE_SMOOTH = 0.7       # cm: a Gaussian of this width over each round's moves
 RELAX = {"male": 8, "female": 8}  # rounds of neighbour averaging round the chin's edge
 RELAX_Z = (2.5, 1.5)    # cm above / under the menton (faded over 0.5 cm), out to REFINE_X - 2 sideways
+EDGE_RELAX = {"male": 12, "female": 0}  # Taubin rounds (smooth, then inflate: no shrinking) along the jaw's edge
+EDGE_RELAX_Z = 1.5      # cm: within this of the edge height (faded over the last half)
+EDGE_RELAX_DEG = (15.0, 25.0, 80.0, 90.0)  # deg: faded in between the first two, out between the last two
 SIDE_DEEP = 1.5        # cm: centre-line vertices further than this inside the photo's outline are not skin
 
 
@@ -299,7 +307,7 @@ def fit_sex(bm, sex, prof):
     z = P[idx, 2]
     rn = neck(M, y_c, a, z)[0]                                # the neck at the vertex's own height
     depth = zt - z                                            # cm below the edge
-    cone = np.maximum(rt - UNDER_SLOPE * np.maximum(depth, 0), rn)
+    cone = np.maximum(rt - UNDER_SLOPE[sex] * np.maximum(depth, 0), rn - NECK_IN[sex])
     w = 1 - smoothstep((depth - 2.0) / FOOT_FADE)              # a safety fade far down the neck
     dr = np.where(depth > 0, np.minimum(cone - r[idx], 0) * w * fd, 0.0)
     dr = dr + RIDGE * np.exp(-0.5 * ((depth + RIDGE_UP) / RIDGE_SIGMA) ** 2) * fd * \
@@ -333,7 +341,7 @@ def fit_sex(bm, sex, prof):
     for i in np.nonzero(skin)[0]:
         kd.insert(P[i], int(i))
     kd.balance()
-    D = gsmooth(D, P, kd, SMOOTH_SIGMA)
+    D = gsmooth(D, P, kd, SMOOTH_SIGMA[sex])
     D[np.abs(P[:, 0]) < 1e-3, 0] = 0.0                        # the centre line stays on it
     move(bm, D)
     # the side profile onto the photo (on the carved, smoothed positions): projected and clipped, the moves smoothed
@@ -371,6 +379,30 @@ def fit_sex(bm, sex, prof):
             Q = Q + 0.5 * wr[:, None] * L
         D4 = Q - Q0
         move(bm, D4)
+    # the jaw's edge relaxed back to its angle (EDGE_RELAX): the coarser faces there left it uneven; Taubin smoothing
+    # (lambda / mu) evens it out without rounding the edge off
+    n_er = EDGE_RELAX.get(sex, 0)
+    if n_er:
+        a_ = EDGE_RELAX_DEG
+        we = skin & front & (np.abs(P[:, 2] - np.interp(ang, ths, z_t)) < EDGE_RELAX_Z)
+        we = we * (1 - smoothstep((np.abs(P[:, 2] - np.interp(ang, ths, z_t)) - EDGE_RELAX_Z / 2) / (EDGE_RELAX_Z / 2)))
+        we = we * smoothstep((ang - a_[0]) / (a_[1] - a_[0])) * (1 - smoothstep((ang - a_[2]) / (a_[3] - a_[2])))
+        E = np.array([(e.verts[0].index, e.verts[1].index) for e in bm.edges])
+        E = E[skin[E[:, 0]] & skin[E[:, 1]]]
+        deg = np.bincount(E.ravel(), minlength=len(P)).astype(float)
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        Q = Q0.copy()
+        for _ in range(n_er):
+            for f in (0.5, -0.53):
+                S = np.zeros_like(Q)
+                np.add.at(S, E[:, 0], Q[E[:, 1]])
+                np.add.at(S, E[:, 1], Q[E[:, 0]])
+                L = np.where(deg[:, None] > 0, S / np.maximum(deg, 1)[:, None] - Q, 0.0)
+                Q = Q + f * we[:, None] * L
+        D5 = Q - Q0
+        move(bm, D5)
+        print("%s: jaw edge relaxed (%d Taubin rounds, %d verts), up to %.1f mm" % (
+            sex, n_er, int((we > 0).sum()), np.linalg.norm(D5, axis=1).max() * 10), flush=True)
         D = D + D4
         print("%s: chin edge relaxed (%d rounds), up to %.1f mm" % (
             sex, n_rel, np.linalg.norm(D4, axis=1).max() * 10), flush=True)
