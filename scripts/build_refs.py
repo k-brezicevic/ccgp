@@ -235,6 +235,16 @@ def main():
                         r3.view_location = (0.0, 0.0, head_z - 0.12)
                         r3.view_distance = 0.5
                         r3.is_orthographic_side_view = True     # "Front Orthographic", as numpad 1
+                    else:       # base_shared opens on the whole body, from the front, without the bones, in
+                        sp.overlay.show_bones = False           # Material Preview, the sidebar on the CCGP tab
+                        sp.shading.type = "MATERIAL"
+                        r3 = sp.region_3d
+                        r3.view_perspective = "ORTHO"
+                        r3.view_rotation = Euler((math.pi / 2, 0, 0)).to_quaternion()
+                        r3.view_location = (0.0, 0.0, 0.9)
+                        r3.view_distance = 2.2
+                        r3.is_orthographic_side_view = True
+                        sp.show_region_ui = True     # (the tab: the ccgp_character extension, once the UI draws)
     bpy.ops.wm.save_mainfile(filepath=bpy.data.filepath, relative_remap=True)
     print("refs: saved", bpy.data.filepath, "(3D view clip %g-%g m)" % VIEW_CLIP, flush=True)
 

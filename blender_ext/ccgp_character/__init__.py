@@ -343,8 +343,13 @@ def is_ccgp(ob):
     return ob is not None and ob.type == "MESH" and         any(p in ob.keys() for p in SKIN_PROPS + tuple(p for p, _ in HAIR_PROPS))
 
 
+_tries = [0]
+
+
 def show_panel():
-    """every 3D view: the sidebar open on the CCGP tab; the CCGP mesh active (if the active object is not one)"""
+    """every 3D view: the sidebar open on the CCGP tab; the CCGP mesh active (if the active object is not one).
+    Retried until every sidebar is on the tab (its tabs exist only once it has been drawn)"""
+    done = True
     try:
         ctx = bpy.context
         vl = ctx.view_layer
@@ -362,19 +367,25 @@ def show_panel():
                     if region.type == "UI":
                         try:
                             region.active_panel_category = CATEGORY
-                        except (TypeError, ValueError):
+                        except (AttributeError, TypeError, ValueError):
                             pass
+                        if region.active_panel_category != CATEGORY:
+                            done = False
                 area.tag_redraw()
     except (AttributeError, ReferenceError):
-        pass
-    return None
+        done = False
+    _tries[0] += 1
+    if done or _tries[0] >= 25:
+        return None
+    return 0.2
 
 
 @persistent
 def on_load(_dummy):
     # after the file's UI is set up (the sidebar's tabs exist once it has been drawn)
-    bpy.app.timers.register(show_panel, first_interval=0.1)
-    bpy.app.timers.register(show_panel, first_interval=0.6)
+    _tries[0] = 0
+    if not bpy.app.timers.is_registered(show_panel):
+        bpy.app.timers.register(show_panel, first_interval=0.1)
 
 
 class CCGP_PT_character(bpy.types.Panel):
