@@ -3553,7 +3553,9 @@ def mouth_side_lift(face, P, cols, ok):
     zone, ref = np.zeros(len(Pn)), np.zeros(len(Pn))
     for sd in (-1, 1):
         r = np.hypot((Pn[:, 0] - sd * (am + cx)) / rx, (Pn[:, 2] - (zl - cz)) / rz)
-        z_ = (1 - smooth(full, 1.0, r)) * (Pn[:, 1] < 2) * (1 - lipcut)
+        # (an ellipse in x, z: it reaches back along the jaw's side; faded out by depth, not cut: a hard step down
+        # the jaw and the neck in front of the ear)
+        z_ = (1 - smooth(full, 1.0, r)) * (1 - smooth(-3.0, 2.0, Pn[:, 1])) * (1 - lipcut)
         rg = (r > 1.0) & (r < ring) & (Pn[:, 1] < 2) & (okn > 0) & ~lips & (Pn[:, 2] > zl - 3.0)
         if rg.sum() > 20:
             ref = np.where(z_ > zone, np.percentile(lum[rg], pct), ref)
