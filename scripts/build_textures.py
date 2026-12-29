@@ -172,6 +172,20 @@ CHIN_GRAIN = (2.4, 1.0, 0.3, 0.15, 0.35, {"male": 1.6, "female": 0.8})  # there 
                             # overlapping by the third cm (cross-faded, their contrast kept), its contrast times the
                             # sixth's (the male stubble's coarser shading, beyond the fourth cm, not taken; the female
                             # skin smoother there than on the chin)
+CLOSEUP_ORIG = (0.0, 1.5, 1.0)  # the head close-ups' original photos (not the _bald edits) on the lower face, the jaw and
+                            # the neck: below the lip line + the first cm (fading in over the second), in the side one also
+                            # in front of the ear's bottom + the third cm (behind it, the nape's hair). The bald edits
+                            # came out softer there, the side one without the stubble under the jaw
+SIDE_CHIN_CUT = (35.0, 55.0, 1.0, (0.1, 0.35))  # deg, cm: below the lip line (fading in over the third cm) the side close-up left out
+                            # round the chin, within the first angle of straight ahead seen from below the ear (round the
+                            # jaw, as the jaw step's stations), fully in from the second: the chin and the front of the jaw
+                            # are the front one's (the two, not quite in register there, averaged: the chin's stubble came
+                            # out blurred; by the normals, the rounded chin's lower half, facing aside, kept the side one);
+                            # only where the skin faces the front camera by the fourth (from its first to second): the
+                            # chin's underside, which it sees edge-on, a light streak, keeps both
+UNDER_JAW_FACING = {"male": (0.7, 0.9)}  # per sex: UNDER_JAW's first two instead (the male chin, lowered and
+                            # rounded, and his jaw's edge, carved crisper, face down more: from 0.45 their front, which
+                            # the photos see squarely enough, came out smoothed, a grey band under a seam across the chin)
 UNDER_JAW_CREASE = (1.0, 0.1, 1.0, 0.3)  # next to it (within the first cm, on the throat): the chin's shadow in the
                             # photos (a dark, saturated crescent above the Adam's apple) replaced by the skin around it:
                             # where the brightness within the second cm is below that within the third, the colour within
@@ -357,12 +371,17 @@ def load_mesh(sex):
     if att is not None:
         att.data.foreach_get("value", tmp := np.zeros(len(me.vertices), dtype=np.int32))
         nostril = tmp.astype(np.float64)
+    att = me.attributes.get("chin_drop")       # cm the jaw step lowered the chin by (see chin_undrop)
+    chin_drop = np.zeros(len(me.vertices))
+    if att is not None:
+        att.data.foreach_get("value", tmp := np.zeros(len(me.vertices), dtype=np.float32))
+        chin_drop = tmp.astype(np.float64)
     # the scalp hair shell's lower edge at the back of the head (the nape's hairline)
     hair_i = [i for i, mt in enumerate(me.materials) if mt and mt.name.startswith("Hair")]
     hv = np.unique(tris[np.isin(mat, hair_i)]) if hair_i else np.zeros(0, int)
     hv = hv[P[hv, 1] > 0] if len(hv) else hv
     nape = float(P[hv, 2].min()) if len(hv) else None
-    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, outer=outer, fingers=fingers, foot=foot, ball=ball, nostril=nostril, nape=nape, joints=joints)
+    return dict(P=P, N=N, tris=tris, uv=UV[loops], mat=mat, arm=arm, hand=hand, thumb=thumb, outer=outer, fingers=fingers, foot=foot, ball=ball, nostril=nostril, nape=nape, joints=joints, chin_drop=chin_drop)
 
 
 def rasterize_uv(m, set_index, res, margin=0.0):
@@ -493,6 +512,7 @@ class View:
         self.foot_only = False        # only foot texels (the foot close-ups)
         self.no_toes = False          # toe texels take nothing (the side close-up used for the inner side)
         self.turn = None              # P -> P: the photo's points turned round the hip (register_hips)
+        self.cut = None               # (P, N) -> 0..1: the weight's factor (head_side: SIDE_CHIN_CUT)
         self.hem_clear = None         # P -> z (cm): the underwear hem, which this photo is not registered to
                                       # (register_hem): it takes nothing within HEM_CLEAR of it
 
@@ -611,6 +631,8 @@ class View:
         else:
             facing = facing ** 3
         wgt = facing * vis * inside * self.valid[ri, ci] * self.weight
+        if self.cut is not None:
+            wgt = wgt * self.cut(P, N)
         if self.arm_mask is not None and arm is not None:
             aw = arm.astype(np.float64) if arm_w is None else arm_w
             wgt = wgt * (aw + (1 - aw) * (1.0 - self.arm_mask[ri, ci]))
@@ -1176,6 +1198,63 @@ def bottom_detail(sex):
     return out
 
 
+def chin_undrop(m, views, cell=0.25, sigma=0.4):
+    """the side close-up sampled at the chin's height before the jaw step lowered it (point attribute "chin_drop"):
+    the front close-up fits the lowered chin, the side one (its own scale) showed the chin's edge partway up the mesh
+    chin and the throat below it, a seam across the chin. A voxel grid (cell cm) of the drop round the moved vertices,
+    filled by a Gaussian (sigma cm) of theirs; View.turn of head_side adds it back to z"""
+    dz = m["chin_drop"]
+    mv = np.nonzero(dz > 1e-3)[0]
+    if not len(mv):
+        return
+    from mathutils.kdtree import KDTree
+    P = m["P"]
+    near = np.nonzero(np.all((P >= P[mv].min(0) - 3 * sigma) & (P <= P[mv].max(0) + 3 * sigma), 1))[0]
+    kd = KDTree(len(near))
+    for k, i in enumerate(near):
+        kd.insert(P[i], k)
+    kd.balance()
+    lo = P[mv].min(0) - 2 * sigma
+    n = np.ceil((P[mv].max(0) + 2 * sigma - lo) / cell).astype(int) + 1
+    G = np.zeros(n)
+    for ijk in np.ndindex(*n):
+        hits = kd.find_range(lo + np.array(ijk) * cell, 2 * sigma)
+        if hits:
+            g = np.exp(-0.5 * (np.array([h[2] for h in hits]) / sigma) ** 2)
+            G[ijk] = g @ dz[near[[h[1] for h in hits]]] / g.sum()
+
+    def turn(Q):
+        ijk = np.rint((Q - lo) / cell).astype(int)
+        ok = np.all((ijk >= 0) & (ijk < n), 1)
+        out = Q.copy()
+        out[ok, 2] += G[tuple(ijk[ok].T)]
+        return out
+    for v in views:
+        if v.name == "head_side":
+            v.turn = turn
+    print(f"   chin drop: head_side sampled up to {dz.max():.2f} cm higher round the chin ({len(mv)} verts)",
+          flush=True)
+
+
+def unbald(sex, name, img, z_px, y_px, face):
+    """the close-up's original photo (if there, the same frame) blended over its bald edit (CLOSEUP_ORIG); z_px, y_px:
+    the pixels' heights and depths (cm; y_px None: the front one)"""
+    p = os.path.join(C.REF, sex, name + ".png")
+    if not os.path.exists(p):
+        return img
+    org = iu.load_rgb(p)
+    if org.shape != img.shape:
+        print(f"WARNING: {name}.png is not the bald edit's size: the bald one alone", flush=True)
+        return img
+    dz, fz, dy = CLOSEUP_ORIG
+    t = np.clip((face["lip_line"] + dz - z_px) / fz, 0, 1)
+    if y_px is not None:
+        t = t * np.clip((face["ear_bottom"][0] + dy - y_px) / fz, 0, 1)
+    t = (t * t * (3 - 2 * t))[..., None]
+    print(f"{sex} {name}: the original photo on {(t > 0.5).mean() * 100:.0f}% of it (CLOSEUP_ORIG)", flush=True)
+    return img * (1 - t) + org * t
+
+
 def views_for(sex, z_neck, nape=None):
     out = []
     for name, d, mirror in (("front", (0, 1, 0), 0), ("back", (0, -1, 0), 0), ("side", (-1, 0, 0), -1)):
@@ -1216,7 +1295,11 @@ def views_for(sex, z_neck, nape=None):
     H = lm["H"]
     fm, sm = dbg["front_map"], dbg["side_map"]
     s = dbg["s_front"]
+    face = HEAD.head_model(sex, lm)["face"]
     img, msk = load_photo(sex, "head_front_bald")
+    rows = np.arange(img.shape[0])[:, None]
+    z_px = H - (rows - fm["top"]) * s + 0 * np.arange(img.shape[1])[None, :]
+    img = unbald(sex, "head_front", img, z_px, None, face)
     msk = mask_to_bottom(msk)
     f = lambda P: (fm["cx"] + P[:, 0] / s, fm["top"] + (H - P[:, 2]) / s)
     out.append(View("head_front", srgb_to_lin(img), f, (0, 1, 0),
@@ -1225,6 +1308,10 @@ def views_for(sex, z_neck, nape=None):
     s2 = dbg["s_side"]
     img, msk = load_photo(sex, "head_side_bald")
     W = img.shape[1]
+    rows, cols = np.mgrid[:img.shape[0], :W]
+    z_px = H - (rows - sm["top"]) * s2
+    y_px = sm["yc"] + ((W - 1) - sm["off"] - cols) * s2 if sm["flipped"] else sm["yc"] + (cols - sm["off"]) * s2
+    img = unbald(sex, "head_side", img, z_px, y_px, face)
     if sm["flipped"]:        # the photo shows the right side (camera at -X), face to the image right
         f = lambda P: ((W - 1) - sm["off"] - (P[:, 1] - sm["yc"]) / s2, sm["top"] + (H - P[:, 2]) / s2)
         d, mirror = (1, 0, 0), 1
@@ -1234,6 +1321,15 @@ def views_for(sex, z_neck, nape=None):
     valid = skin_valid(img, msk, 12, 8) * side_eye_keep(sex, img.shape[:2], s2)
     out.append(View("head_side", srgb_to_lin(img), f, d, valid, mirror, CLOSEUP_WEIGHT,
                     (z_neck - 8, z_neck - 2)))
+    a0, a1, fz, (f0, f1) = SIDE_CHIN_CUT
+
+    def chin_cut(P, N, z_l=face["lip_line"], y_e=face["ear_bottom"][0]):
+        ang = np.degrees(np.arctan2(np.abs(P[:, 0]), y_e - P[:, 1]))
+        t = np.clip((ang - a0) / (a1 - a0), 0, 1)
+        t = t * t * (3 - 2 * t)
+        below = np.clip((z_l - P[:, 2]) / fz, 0, 1) * np.clip((-N[:, 1] - f0) / (f1 - f0), 0, 1)
+        return 1 - below * (1 - t)
+    out[-1].cut = chin_cut
     return out
 
 
@@ -3481,6 +3577,7 @@ def build(sex):
     face = HEAD.head_model(sex, json.load(open(os.path.join(C.WORK, f"{sex}_landmarks.json"))))["face"]
     z_neck = m["P"][np.unique(m["tris"][m["mat"] == 0])][:, 2].min()      # bottom of the Head set (neck seam)
     views = views_for(sex, z_neck, m["nape"])
+    chin_undrop(m, views)
     print(f"   neck seam z {z_neck:.1f} cm, nape hairline z {m['nape'] or 0:.1f} cm", flush=True)
     n_main = len(views)
     views += hand_views(sex, m)
@@ -3906,6 +4003,7 @@ def build(sex):
         box = (Ps.min(0), Ps.max(0))
         vb = lambda v, r: voxel_blur(Ps, v, r, box, vox=min(r / 2, 0.5))
         a_, b_, r_f, r_w, mx = UNDER_JAW
+        a_, b_ = UNDER_JAW_FACING.get(sex, (a_, b_))
         under = (-Nz > (a_ + b_) / 2).astype(np.float64)
         shelf = (vb(under, 1.5) > 0.6).astype(np.float64)              # the underside (not the lips' or the nose's)
         # only the skin facing down (the chin's front, the jaw line, the throat and its Adam's apple keep their shape)
@@ -3931,7 +4029,12 @@ def build(sex):
         new *= det
         new = cols + (new - cols) * mask[:, None]
         c_n, c_f, c_w, c_mx = UNDER_JAW_CREASE                       # the chin's shadow on the throat
-        near = np.clip(3 * vb((mask_g > 0.5).astype(np.float64), c_n), 0, 1) * (1 - mask_g) * ok
+        under_m = (mask_g > 0.5).astype(np.float64)
+        near = np.clip(3 * vb(under_m, c_n), 0, 1) * (1 - mask_g) * ok
+        # only below the underside (the throat): above it, the chin's front and the jaw's side, the stubble's shadow
+        # along the jaw's edge (darker than the skin around) is the photos' own, it came out lightened, a grey band
+        z_u = vb(Ps[:, 2] * under_m, c_n) / np.maximum(vb(under_m, c_n), 1e-6)
+        near = near * np.clip((z_u - Ps[:, 2]) / 0.3 + 0.5, 0, 1)
         lum = new @ np.array([0.3, 0.59, 0.11])
         fine = vb(lum * ok, c_f) / np.maximum(vb(ok, c_f), 1e-6)
         wide = vb(lum * ok, c_w) / np.maximum(vb(ok, c_w), 1e-6)

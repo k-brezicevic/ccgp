@@ -319,6 +319,7 @@ def fit_sex(bm, sex, prof):
     D[idx, 1] = dr * uy
     # the chin's bottom lowered: round the chin (CHIN_DEG), up to CHIN_TOP, fading back under the chin to the neck
     drop = CHIN_DROP.get(sex, 0.0)
+    Dd = np.zeros((len(P), 3))
     if drop > 0:
         r_chin, r_thr = float(r_t[0]), float(neck(M, y_c, 0.0, d["z_men"] - NECK_BELOW)[0])
         up = 1 - smoothstep((z - (d["z_men"] + CHIN_TOP[0])) /
@@ -326,6 +327,7 @@ def fit_sex(bm, sex, prof):
         up = up * smoothstep((z - (d["z_men"] - CHIN_BELOW)) / (CHIN_BELOW - 0.5))   # nothing far below the chin
         back_ = smoothstep((r[idx] - r_thr) / max(r_chin - r_thr, 0.1))
         D[idx, 2] -= drop * np.exp(-0.5 * (a / CHIN_DEG) ** 2) * up * back_
+        Dd[idx, 2] = drop * np.exp(-0.5 * (a / CHIN_DEG) ** 2) * up * back_
     # a pointier V: the lower face narrowed towards the chin (after the carve, on the carved positions)
     nar = V_NARROW.get(sex, 0.0)
     if nar > 0:
@@ -342,6 +344,11 @@ def fit_sex(bm, sex, prof):
         kd.insert(P[i], int(i))
     kd.balance()
     D = gsmooth(D, P, kd, SMOOTH_SIGMA[sex])
+    if drop > 0:      # the drop kept per vertex (point attribute "chin_drop", cm): the textures sample the side close-up
+        Dd = gsmooth(Dd, P, kd, SMOOTH_SIGMA[sex])           # (photographed before it) at the undropped height
+        lay = bm.verts.layers.float.get("chin_drop") or bm.verts.layers.float.new("chin_drop")
+        for v in bm.verts:
+            v[lay] = float(Dd[v.index, 2])
     D[np.abs(P[:, 0]) < 1e-3, 0] = 0.0                        # the centre line stays on it
     move(bm, D)
     # the side profile onto the photo (on the carved, smoothed positions): projected and clipped, the moves smoothed
