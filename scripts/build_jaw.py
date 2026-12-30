@@ -46,16 +46,16 @@ STATION_STEP = 2.0      # deg
 WEDGE = 4.0             # deg: half-width of a station's vertex wedge
 BIN = 0.2               # cm: height bins of a station's profile
 OUTER = 0.6             # cm: a bin's outer skin (within this of its outermost vertex)
-UNDER_SLOPE = {"male": 6.0, "female": 4.0}  # cm in per cm down under the edge (4: about 14 deg below the
+UNDER_SLOPE = {"male": 6.0, "female": 6.0}  # cm in per cm down under the edge (4: about 14 deg below the
                         # horizontal; the male's steeper in: a more pronounced jaw line from the side)
 NECK_BELOW = 1.0        # cm under the menton: the neck's section (photo silhouettes) the carve stops at (the
                         # neck's narrowest, right under the jaw; further down it widens towards the shoulders)
 NECK_LOW = 5.0          # cm under the menton: the lowest neck section used (the head close-ups end below)
 FOOT_FADE = 3.5         # cm: below the cone's foot the carve fades out over this
-NECK_IN = {"male": 0.5, "female": 0.0}  # cm: the carve may go this far inside the neck's section (the male: a
+NECK_IN = {"male": 0.5, "female": 0.5}  # cm: the carve may go this far inside the neck's section (the male: a
                         # clear step from the jaw's underside to the neck, also near the jaw's angle, where the
                         # jaw stands out of the neck by less than a centimetre)
-SMOOTH_SIGMA = {"male": 0.4, "female": 0.7}  # cm: the moves smoothed over the skin by a Gaussian of this width
+SMOOTH_SIGMA = {"male": 0.4, "female": 0.4}  # cm: the moves smoothed over the skin by a Gaussian of this width
                         # (the male's less: a crisper turn from the jaw's side to its underside)
 SMOOTH_DEG = 4.0        # deg: Gaussian over the stations' edge heights / radii
 FADE_DEG = (70.0, 86.0)  # deg: the carve fades out between these angles
@@ -95,7 +95,7 @@ SIDE_ROUNDS = 8         # projections (each on the last one's result)
 SIDE_SMOOTH = 0.7       # cm: a Gaussian of this width over each round's moves
 RELAX = {"male": 8, "female": 8}  # rounds of neighbour averaging round the chin's edge
 RELAX_Z = (2.5, 1.5)    # cm above / under the menton (faded over 0.5 cm), out to REFINE_X - 2 sideways
-EDGE_RELAX = {"male": 12, "female": 0}  # Taubin rounds (smooth, then inflate: no shrinking) along the jaw's edge
+EDGE_RELAX = {"male": 12, "female": 12}  # Taubin rounds (smooth, then inflate: no shrinking) along the jaw's edge
 EDGE_RELAX_Z = 1.5      # cm: within this of the edge height (faded over the last half)
 EDGE_RELAX_DEG = (15.0, 25.0, 80.0, 90.0)  # deg: faded in between the first two, out between the last two
 SIDE_DEEP = 1.5        # cm: centre-line vertices further than this inside the photo's outline are not skin
