@@ -21,16 +21,17 @@ sys.path.insert(0, os.path.dirname(__file__))
 import profile_fit as PF  # noqa: E402
 from mathutils import Vector  # noqa: E402
 
-NARROW = {"male": 0.3, "female": 0.0}    # cm: each side moved in
+NARROW = {"male": 0.3, "female": 0.3}    # cm: each side moved in
 NARROW_FADE = (3.5, 2.0)    # cm: the fade below / above the full band (long below: the skull widens only slowly
                             # there, a short fade would pinch a waist into the silhouette)
 NARROW_FULL = 0.5           # cm: the full band from this over the ear's middle to the ear's top
 NARROW_OUT = (0.6, 0.85)    # of the skull's half-width at the height: none inside the first, full from the second
 NARROW_Y = (-4.0, -1.0)     # cm (y: back): none in front of the first, full behind the second
 ROOT = 1.0                  # cm: the skin within this of an ear's vertices is its root
-SCALE_X = {"male": 0.03, "female": 0.0}  # the skull above the ears narrowed by this fraction of its width
+SCALE_X = {"male": 0.03, "female": 0.03}  # the skull above the ears narrowed by this fraction of its width
 SCALE_FADE = 2.0            # cm: ... faded in over this from the ear's top (the face: only from the brow up)
-LIFT = {"male": 0.5, "female": 0.0}      # cm: the skull above the ears stretched up, its top raised by this
+LIFT = {"male": 0.5, "female": -0.5}     # cm: the skull above the ears stretched up, its top raised by this (< 0:
+                                         # squashed down, its top lowered)
 LIFT_SOFT = 0.3             # the stretch's soft start (fraction of the ear-top-to-top height)
 
 
@@ -41,7 +42,7 @@ def smoothstep(t):
 
 def fit_sex(bm, sex, prof):
     nar, sx, lift = NARROW.get(sex, 0.0), SCALE_X.get(sex, 0.0), LIFT.get(sex, 0.0)
-    if nar <= 0 and sx <= 0 and lift <= 0:
+    if nar <= 0 and sx <= 0 and lift == 0:
         print("%s: skull unchanged" % sex, flush=True)
         return 0.0, 0
     bm.verts.ensure_lookup_table()

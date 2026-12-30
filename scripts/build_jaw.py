@@ -99,6 +99,19 @@ EDGE_RELAX = {"male": 12, "female": 12}  # Taubin rounds (smooth, then inflate: 
 EDGE_RELAX_Z = 1.5      # cm: within this of the edge height (faded over the last half)
 EDGE_RELAX_DEG = (15.0, 25.0, 80.0, 90.0)  # deg: faded in between the first two, out between the last two
 SIDE_DEEP = 1.5        # cm: centre-line vertices further than this inside the photo's outline are not skin
+CHIN_FWD = {"male": 0.0, "female": 0.3}  # cm: last, the chin's front (the skin facing forward) pushed forward by
+                        # this, a Gaussian in height (CHIN_FWD_Z) and round the chin (CHIN_FWD_DEG): it bulges as
+                        # in the side close-up
+CHIN_FWD_Z = (0.5, 0.7)  # cm: centred this far above the menton, of this width
+CHIN_FWD_DEG = 30.0     # deg (Gaussian)
+CHIN_DIP = {"male": 0.0, "female": 0.2}  # cm: last, the dip between the lower lip and the chin (the side photo's
+                        # outline furthest back between the menton and the lower lip) pushed back by this, a Gaussian
+                        # in height (CHIN_DIP_SIGMA) and round the chin (CHIN_FWD_DEG): more pronounced, as in the photo
+CHIN_DIP_SIGMA = 0.35   # cm
+NECK_CORNER = {"male": 0.0, "female": 0.3}  # cm: last, the corner between the under-chin and the neck's front (the
+                        # centre line's skin furthest back and up) pulled in (back and up at 45 deg) by this, fading out
+                        # over NECK_CORNER_R (and SIDE_SIGMA_X sideways): a tighter curve, the neck steeper below it
+NECK_CORNER_R = 1.2     # cm
 
 
 def smoothstep(t):
@@ -413,6 +426,53 @@ def fit_sex(bm, sex, prof):
         D = D + D4
         print("%s: chin edge relaxed (%d rounds), up to %.1f mm" % (
             sex, n_rel, np.linalg.norm(D4, axis=1).max() * 10), flush=True)
+    # the chin's front pushed forward (CHIN_FWD), the under-chin's corner with the neck tightened (NECK_CORNER)
+    fwd, cor, dip = CHIN_FWD.get(sex, 0.0), NECK_CORNER.get(sex, 0.0), CHIN_DIP.get(sex, 0.0)
+    if fwd > 0 or cor > 0 or dip > 0:
+        zm = d["z_men"]
+        bm.normal_update()
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        Nv = np.array([v.normal for v in bm.verts])
+        D6 = np.zeros((len(P), 3))
+        if fwd > 0:
+            w6 = (skin & front & (Q0[:, 2] < face["lip_bottom"])) * np.clip((-Nv[:, 1] - 0.3) / 0.5, 0, 1) * \
+                np.exp(-0.5 * ((Q0[:, 2] - zm - CHIN_FWD_Z[0]) / CHIN_FWD_Z[1]) ** 2) * \
+                np.exp(-0.5 * (ang / CHIN_FWD_DEG) ** 2)
+            D6[:, 1] -= fwd * w6
+        if dip > 0:
+            O_, _ = side_outline(M, sex, face["ear_bottom"][0] - 4.0, zm + 0.5, face["lip_bottom"])
+            zb = np.arange(zm + 0.5, face["lip_bottom"], 0.1)
+            yb = np.array([O_[np.abs(O_[:, 1] - z_) < 0.05, 0].min(initial=np.inf) for z_ in zb])
+            i_f = int(np.argmin(np.where(zb < zm + 1.8, yb, np.inf)))  # the chin's most forward point
+            yu = np.where(np.isfinite(yb), yb, -np.inf)[i_f:]
+            z_s = float(zb[i_f + np.argmax(yu)])               # the photo's dip above it: its outline furthest back
+            w8 = (skin & front) * np.clip((-Nv[:, 1] - 0.3) / 0.5, 0, 1) * \
+                np.exp(-0.5 * ((Q0[:, 2] - z_s) / CHIN_DIP_SIGMA) ** 2) * np.exp(-0.5 * (ang / CHIN_FWD_DEG) ** 2)
+            D6[:, 1] += dip * w8
+            print("%s: the dip under the lower lip at z %+.2f from the menton (lower lip %+.2f) pushed in %.1f mm" % (
+                sex, z_s - zm, face["lip_bottom"] - zm, dip * 10), flush=True)
+        if cor > 0:
+            pv = np.array([face["ear_bottom"][0], zm + SIDE_PIVOT])
+            c_ = np.nonzero(skin & (np.abs(Q0[:, 0]) < 1e-3) & (Q0[:, 1] < pv[0]) & (Q0[:, 2] < zm + 0.5) &
+                            (Q0[:, 2] > zm - SIDE_LOW[0]))[0]
+            c_ = c_[np.argmax(Q0[c_, 1] + Q0[c_, 2])]           # the profile's furthest back and up: the corner
+            C_ = Q0[c_, 1:3]
+            u_ = np.array([1.0, 1.0]) / np.sqrt(2.0)             # (in, along the corner's bisector)
+            dc = np.hypot(Q0[:, 1] - C_[0], Q0[:, 2] - C_[1])
+            w7 = skin * (1 - smoothstep(dc / NECK_CORNER_R)) * np.exp(-0.5 * (Q0[:, 0] / SIDE_SIGMA_X) ** 2)
+            D6[:, 1:3] += cor * w7[:, None] * u_
+            print("%s: neck corner at z %+.2f y %+.2f (from the menton / cm) pulled in %.1f mm" % (
+                sex, C_[1] - zm, C_[0], cor * 10), flush=True)
+        kd6 = kdtree.KDTree(len(P))                           # (on the moved positions)
+        for i in np.nonzero(skin)[0]:
+            kd6.insert(Q0[i], int(i))
+        kd6.balance()
+        D6 = gsmooth(D6, Q0, kd6, SMOOTH_SIGMA[sex])
+        D6[np.abs(P[:, 0]) < 1e-3, 0] = 0.0
+        move(bm, D6)
+        D = D + D6
+        print("%s: chin forward %.1f mm, dip %.1f mm, neck corner %.1f mm (%d verts)" % (
+            sex, fwd * 10, dip * 10, cor * 10, int((np.abs(D6).sum(1) > 1e-4).sum())), flush=True)
     mv = np.linalg.norm(D, axis=1)
     print("%s: %d vertices moved, up to %.1f mm (carve up to %.1f mm before smoothing)" % (
         sex, int((mv > 1e-4).sum()), mv.max() * 10, -dr.min() * 10), flush=True)
