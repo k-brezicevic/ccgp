@@ -112,6 +112,13 @@ NECK_CORNER = {"male": 0.0, "female": 0.3}  # cm: last, the corner between the u
                         # centre line's skin furthest back and up) pulled in (back and up at 45 deg) by this, fading out
                         # over NECK_CORNER_R (and SIDE_SIGMA_X sideways): a tighter curve, the neck steeper below it
 NECK_CORNER_R = 1.2     # cm
+JAW_STRAIGHT = {"male": 0.0, "female": 0.8}  # last, the jaw's lower edge seen from the front (per column: where the
+                        # visible skin faces down most, under the chin's dip) lifted this fraction of the way onto the
+                        # straight line from the jaw's angle (the outermost column facing down) to the chin's flat bottom
+                        # (JAW_STRAIGHT_CHIN sideways): no bump between them where the steep part turns flat
+JAW_STRAIGHT_CHIN = 1.6  # cm sideways
+JAW_STRAIGHT_R = 2.0    # cm: the lift fades out over this from the edge (in y, z: over the cheek and back under the jaw)
+JAW_STRAIGHT_ROUNDS = 3  # measured and lifted again (each round: what is left)
 
 
 def smoothstep(t):
@@ -473,6 +480,62 @@ def fit_sex(bm, sex, prof):
         D = D + D6
         print("%s: chin forward %.1f mm, dip %.1f mm, neck corner %.1f mm (%d verts)" % (
             sex, fwd * 10, dip * 10, cor * 10, int((np.abs(D6).sum(1) > 1e-4).sum())), flush=True)
+    # the jaw's lower edge from the front straightened (JAW_STRAIGHT): lifted towards the line from its angle to the chin
+    js = JAW_STRAIGHT.get(sex, 0.0)
+    if js > 0:
+        from mathutils.bvhtree import BVHTree
+        from mathutils import Vector
+        zm = d["z_men"]
+        xs = np.arange(0.2, 6.0, 0.1)
+        zs = np.arange(zm + 1.8, zm - 2.0, -0.02)
+
+        def edge():
+            bm.normal_update()
+            bvh = BVHTree.FromBMesh(bm)
+            e, ye, nz = (np.full(len(xs), np.nan) for _ in range(3))
+            for k, x_ in enumerate(xs):
+                best = (0.0, np.nan, np.nan)
+                for z_ in zs:                                   # (the right side: the mesh is symmetric)
+                    loc, n_, _, _ = bvh.ray_cast(Vector((-x_ / 100, -1.0, z_ / 100)), Vector((0, 1, 0)))
+                    if loc is not None and n_.z < best[0] - 1e-9:
+                        best = (n_.z, z_, loc.y * 100)
+                nz[k], e[k], ye[k] = best
+            return e, ye, nz
+        e0, ye0, nz0 = edge()
+        ok_ = nz0 < -0.5
+        k_a = int(np.nonzero(ok_ & (np.cumsum(~ok_) == 0))[0].max())   # the angle: the outermost column facing down
+        xa, za = xs[k_a], e0[k_a]
+        zb_ = float(np.interp(JAW_STRAIGHT_CHIN, xs, e0))
+        line = zb_ + (za - zb_) * (xs - JAW_STRAIGHT_CHIN) / (xa - JAW_STRAIGHT_CHIN)
+        inside = (xs > JAW_STRAIGHT_CHIN) & (xs < xa)
+        tgt = np.where(inside, e0 + js * np.maximum(line - e0, 0), e0)
+        kd9 = None
+        D9t = np.zeros((len(P), 3))
+        for rnd in range(JAW_STRAIGHT_ROUNDS):
+            e_, ye_, _ = edge() if rnd else (e0, ye0, nz0)
+            lift = np.where(inside, np.maximum(np.nan_to_num(tgt - e_), 0), 0.0)
+            Q0 = np.array([v.co for v in bm.verts]) * 100
+            ax = np.abs(Q0[:, 0])
+            L_ = np.interp(ax, xs, lift, left=0, right=0)
+            dz = Q0[:, 2] - np.interp(ax, xs, np.nan_to_num(e_, nan=zm))
+            dy = Q0[:, 1] - np.interp(ax, xs, np.nan_to_num(ye_, nan=0.0))
+            w9 = skin * (1 - smoothstep(np.hypot(np.maximum(dy, 0), dz) / JAW_STRAIGHT_R)) * (dy > -JAW_STRAIGHT_R)
+            D9 = np.zeros((len(P), 3))
+            D9[:, 2] = L_ * w9
+            kd9 = kdtree.KDTree(len(P))
+            for i in np.nonzero(skin)[0]:
+                kd9.insert(Q0[i], int(i))
+            kd9.balance()
+            D9 = gsmooth(D9, Q0, kd9, SMOOTH_SIGMA[sex])
+            move(bm, D9)
+            D9t = D9t + D9
+            print("%s: jaw edge round %d: lift up to %.1f mm" % (sex, rnd + 1, lift.max() * 10), flush=True)
+        e1 = edge()[0]
+        print("%s: jaw edge from the front straightened (%.0f%%), angle |x| %.1f z %+.2f, chin |x| %.1f z %+.2f; edge z "
+              "(from the menton) before / line / after: %s" % (sex, js * 100, xa, za - zm, JAW_STRAIGHT_CHIN, zb_ - zm,
+              " ".join("%.1f:%+.2f/%+.2f/%+.2f" % (xs[k], e0[k] - zm, line[k] - zm, e1[k] - zm)
+                       for k in range(0, len(xs), 4) if xs[k] <= xa + 0.2)), flush=True)
+        D = D + D9t
     mv = np.linalg.norm(D, axis=1)
     print("%s: %d vertices moved, up to %.1f mm (carve up to %.1f mm before smoothing)" % (
         sex, int((mv > 1e-4).sum()), mv.max() * 10, -dr.min() * 10), flush=True)
