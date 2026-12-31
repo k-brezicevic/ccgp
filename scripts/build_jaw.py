@@ -119,6 +119,15 @@ JAW_STRAIGHT = {"male": 0.0, "female": 0.8}  # last, the jaw's lower edge seen f
 JAW_STRAIGHT_CHIN = 1.6  # cm sideways
 JAW_STRAIGHT_R = 2.0    # cm: the lift fades out over this from the edge (in y, z: over the cheek and back under the jaw)
 JAW_STRAIGHT_ROUNDS = 3  # measured and lifted again (each round: what is left)
+JAW_RAISE = {"male": 0.0, "female": 0.25}  # cm: the line's angle end raised by this as well (none at the chin's end),
+                        # fading out over JAW_RAISE_OUT beyond the angle (the cheek's lower side over it)
+JAW_RAISE_OUT = 0.6     # cm sideways
+CHEEK_IN = {"male": 0.0, "female": 0.14}  # cm: before the straightening, the cheek's bulge over the jaw's angle (seen
+                        # from the front) moved in by this: the outer skin (CHEEK_OUTER of the half-width there), a
+                        # Gaussian in height (CHEEK_Z), in front of the ear (none from CHEEK_BACK behind its bottom)
+CHEEK_Z = (2.9, 0.6)    # cm: centred this far above the menton, of this width
+CHEEK_OUTER = (0.75, 0.95)  # of the half-width at the height: none inside the first, full from the second
+CHEEK_BACK = (-0.5, 1.0)  # cm (y) from the ear lobe: full in front of the first, none behind the second
 
 
 def smoothstep(t):
@@ -481,6 +490,35 @@ def fit_sex(bm, sex, prof):
         print("%s: chin forward %.1f mm, dip %.1f mm, neck corner %.1f mm (%d verts)" % (
             sex, fwd * 10, dip * 10, cor * 10, int((np.abs(D6).sum(1) > 1e-4).sum())), flush=True)
     # the jaw's lower edge from the front straightened (JAW_STRAIGHT): lifted towards the line from its angle to the chin
+    ci = CHEEK_IN.get(sex, 0.0)
+    if ci > 0:
+        from mathutils import kdtree
+        zm = d["z_men"]
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        ye_ = face["ear_bottom"][0]
+        fr = skin & (Q0[:, 1] < ye_ + CHEEK_BACK[1]) & (Q0[:, 2] > zm) & (Q0[:, 2] < zm + 6)
+        zb9 = np.arange(zm, zm + 6.01, 0.2)
+        wz = np.array([np.abs(Q0[fr & (np.abs(Q0[:, 2] - z_) < 0.15), 0]).max(initial=0.1) for z_ in zb9])
+        rel = np.abs(Q0[:, 0]) / np.maximum(np.interp(Q0[:, 2], zb9, wz), 0.1)
+        wc = fr * smoothstep((rel - CHEEK_OUTER[0]) / (CHEEK_OUTER[1] - CHEEK_OUTER[0])) * \
+            np.exp(-0.5 * ((Q0[:, 2] - zm - CHEEK_Z[0]) / CHEEK_Z[1]) ** 2) * \
+            (1 - smoothstep((Q0[:, 1] - ye_ - CHEEK_BACK[0]) / (CHEEK_BACK[1] - CHEEK_BACK[0])))
+        Dc = np.zeros((len(P), 3))
+        Dc[:, 0] = -np.sign(Q0[:, 0]) * ci * wc
+        kdc = kdtree.KDTree(len(P))
+        for i in np.nonzero(skin)[0]:
+            kdc.insert(Q0[i], int(i))
+        kdc.balance()
+        Dc = gsmooth(Dc, Q0, kdc, SMOOTH_SIGMA[sex])
+        move(bm, Dc)
+        D = D + Dc
+        zz9 = np.arange(zm + 1.5, zm + 4.6, 0.5)
+        Q1 = Q0 + Dc
+        print("%s: cheek in %.1f mm at z %+.1f from the menton; half-width before / after / front photo %s" % (
+            sex, ci * 10, CHEEK_Z[0], " ".join("%+.1f:%.2f/%.2f/%.2f" % (
+                z_ - zm, np.abs(Q0[fr & (np.abs(Q0[:, 2] - z_) < 0.15), 0]).max(initial=0),
+                np.abs(Q1[fr & (np.abs(Q1[:, 2] - z_) < 0.15), 0]).max(initial=0),
+                float(np.interp(z_, M["hm"]["zs"], M["hm"]["hx"]))) for z_ in zz9)), flush=True)
     js = JAW_STRAIGHT.get(sex, 0.0)
     if js > 0:
         from mathutils.bvhtree import BVHTree
@@ -507,12 +545,18 @@ def fit_sex(bm, sex, prof):
         xa, za = xs[k_a], e0[k_a]
         zb_ = float(np.interp(JAW_STRAIGHT_CHIN, xs, e0))
         line = zb_ + (za - zb_) * (xs - JAW_STRAIGHT_CHIN) / (xa - JAW_STRAIGHT_CHIN)
-        inside = (xs > JAW_STRAIGHT_CHIN) & (xs < xa)
-        tgt = np.where(inside, e0 + js * np.maximum(line - e0, 0), e0)
+        raise_ = JAW_RAISE.get(sex, 0.0)
+        fr_ = np.clip((xs - JAW_STRAIGHT_CHIN) / (xa - JAW_STRAIGHT_CHIN), 0, 1) * \
+            (1 - smoothstep((xs - xa) / JAW_RAISE_OUT))
+        e0f, ye0f = e0.copy(), ye0.copy()                    # (beyond the angle: its edge height, for the raise)
+        e0f[k_a + 1:], ye0f[k_a + 1:] = e0[k_a], ye0[k_a]
+        inside = (xs > JAW_STRAIGHT_CHIN) & (xs < xa + (JAW_RAISE_OUT if raise_ > 0 else 0))
+        tgt = np.where(inside, e0f + np.where(xs < xa, js * np.maximum(line - e0, 0), 0) + raise_ * fr_, e0f)
+        line = line + raise_ * fr_
         kd9 = None
         D9t = np.zeros((len(P), 3))
         for rnd in range(JAW_STRAIGHT_ROUNDS):
-            e_, ye_, _ = edge() if rnd else (e0, ye0, nz0)
+            e_, ye_, _ = edge() if rnd else (e0f, ye0f, nz0)
             lift = np.where(inside, np.maximum(np.nan_to_num(tgt - e_), 0), 0.0)
             Q0 = np.array([v.co for v in bm.verts]) * 100
             ax = np.abs(Q0[:, 0])
