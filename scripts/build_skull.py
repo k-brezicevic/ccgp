@@ -33,6 +33,11 @@ SCALE_FADE = 2.0            # cm: ... faded in over this from the ear's top (the
 LIFT = {"male": 0.5, "female": -0.5}     # cm: the skull above the ears stretched up, its top raised by this (< 0:
                                          # squashed down, its top lowered)
 LIFT_SOFT = 0.3             # the stretch's soft start (fraction of the ear-top-to-top height)
+SIDE_LINE = {"male": 0.0, "female": 1.0}  # last, the silhouette from the front between the jaw under the ear and the
+                            # skull over it (SIDE_LINE_Z) moved this fraction of the way onto a smooth curve (cubic: the
+                            # half-widths and slopes at both ends kept): no bulge under the ear lobe, no waist at the ear
+SIDE_LINE_Z = (2.5, 0.5)    # cm under the ear's bottom (on the lower jaw) / over its top
+SIDE_LINE_SLOPE = 1.0       # cm: the end slopes measured over this
 
 
 def smoothstep(t):
@@ -42,7 +47,7 @@ def smoothstep(t):
 
 def fit_sex(bm, sex, prof):
     nar, sx, lift = NARROW.get(sex, 0.0), SCALE_X.get(sex, 0.0), LIFT.get(sex, 0.0)
-    if nar <= 0 and sx <= 0 and lift == 0:
+    if nar <= 0 and sx <= 0 and lift == 0 and SIDE_LINE.get(sex, 0.0) <= 0:
         print("%s: skull unchanged" % sex, flush=True)
         return 0.0, 0
     bm.verts.ensure_lookup_table()
@@ -101,6 +106,59 @@ def fit_sex(bm, sex, prof):
     a = LIFT_SOFT
     ramp = np.where(t < a, t * t / (2 * a), t - a / 2) / (1 - a / 2)
     D[above, 2] += lift * ramp[above]
+    # the side silhouette from the jaw under the ear to the skull over it: onto a smooth curve (SIDE_LINE)
+    sl = SIDE_LINE.get(sex, 0.0)
+    if sl > 0:
+        Q = P + D
+        z_a, z_b = e_z.min() - SIDE_LINE_Z[0], z_top + SIDE_LINE_Z[1]
+        zs = np.arange(z_a - 2.0, z_b + 2.0, 0.1)
+        sk = skin & ~ear & (Q[:, 2] > zs[0] - 1) & (Q[:, 2] < zs[-1] + 1) & (Q[:, 1] > NARROW_Y[0])
+        E2 = np.array([(e.verts[0].index, e.verts[1].index) for e in bm.edges])
+        E2 = E2[sk[E2[:, 0]] & sk[E2[:, 1]]]
+
+        def width2(R):
+            za_, zc_ = R[E2[:, 0], 2], R[E2[:, 1], 2]
+            xa_, xc_ = np.abs(R[E2[:, 0], 0]), np.abs(R[E2[:, 1], 0])
+            out = np.zeros(len(zs))
+            for i, z in enumerate(zs):
+                m = (np.minimum(za_, zc_) <= z) & (np.maximum(za_, zc_) > z)
+                t = (z - za_[m]) / (zc_[m] - za_[m])
+                out[i] = (xa_[m] + t * (xc_[m] - xa_[m])).max(initial=0.0)
+            return out
+        ws = width2(Q)
+        g = np.exp(-0.5 * ((zs[:, None] - zs[None, :]) / 0.3) ** 2)
+        ws_s = (g @ ws) / g.sum(1)                              # (lightly smoothed: the edge crossings are uneven)
+        wa, wb = np.interp(z_a, zs, ws_s), np.interp(z_b, zs, ws_s)
+        h = SIDE_LINE_SLOPE
+        ma = (wa - np.interp(z_a - h, zs, ws_s)) / h            # the slopes going in from outside the span
+        mb = (np.interp(z_b + h, zs, ws_s) - wb) / h
+        L = z_b - z_a
+        t = np.clip((zs - z_a) / L, 0, 1)
+        h00, h10, h01, h11 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t, -2 * t**3 + 3 * t**2, t**3 - t**2
+        curve = h00 * wa + h10 * L * ma + h01 * wb + h11 * L * mb
+        inside = (zs > z_a) & (zs < z_b)
+        dw = np.where(inside, sl * (curve - ws_s), 0.0)
+        rel = np.abs(Q[:, 0]) / np.maximum(np.interp(Q[:, 2], zs, ws_s), 1e-3)
+        outer2 = smoothstep((rel - NARROW_OUT[0]) / (NARROW_OUT[1] - NARROW_OUT[0]))
+        back2 = smoothstep((Q[:, 1] - NARROW_Y[0]) / (NARROW_Y[1] - NARROW_Y[0]))
+        Ds = np.zeros_like(P)
+        Ds[:, 0] = np.sign(Q[:, 0]) * np.interp(Q[:, 2], zs, dw) * outer2 * back2
+        Ds[~sk] = 0
+        for side in (-1, 1):            # each ear as one piece: the mean move of the skin round its root
+            e = ear & (np.sign(P[:, 0]) == side)
+            if not e.any():
+                continue
+            near = sk & (np.sign(P[:, 0]) == side)
+            dist = np.min(np.linalg.norm(Q[near][:, None, :] - Q[e][None, ::4, :], axis=2), axis=1)
+            root = np.flatnonzero(near)[dist < ROOT]
+            Ds[e, 0] = Ds[root, 0].mean() if len(root) else 0.0
+        D = D + Ds
+        w3 = width2(P + D)
+        zz = np.arange(np.ceil(z_a), z_b + 0.01, 0.5)
+        print("%s side line z %.1f-%.1f: half-width before / curve / after %s; ears out by %.2f cm" % (
+            sex, z_a, z_b, " ".join("%.1f:%.2f/%.2f/%.2f" % (z, np.interp(z, zs, ws), np.interp(z, zs, curve),
+                                                              np.interp(z, zs, w3)) for z in zz),
+            Ds[ear & (P[:, 0] > 0), 0].mean()), flush=True)
     for v, dv in zip(bm.verts, D):
         if dv.any():
             v.co = Vector((P[v.index] + dv) / 100)
