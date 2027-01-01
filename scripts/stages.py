@@ -1,7 +1,7 @@
-"""The build steps after the UVs (rig -> refs), with checkpoints, partial reruns and a quick preview. Run with Blender's
+"""The build steps after the UVs (proportions -> refs), with checkpoints, partial reruns and a quick preview. Run with Blender's
 Python through scripts/stages.sh (Git Bash, from anywhere):
 
-  scripts/stages.sh                    every step, rig -> refs (what run_all.sh runs after the UVs)
+  scripts/stages.sh                    every step, proportions -> refs (what run_all.sh runs after the UVs)
   scripts/stages.sh --changed eyes     after editing a step: that step and the steps it affects (cheap steps always,
                                        the slow ones (wrinkles, textures, hair_groom, export_grooms) only if they
                                        depend on it: AFFECTS); a step that cannot run again on a finished mesh
@@ -48,6 +48,8 @@ UE_SKELETON = os.path.join(ROOT, "ue5", "SKM_Manny_Simple.FBX")
 
 # name, script, timeout (s), the log lines worth showing, title; the order is the pipeline's
 STAGES = [
+    ("proportions", "build_proportions.py", 600, r"proportions female|saved|ERROR",
+     "female shoulders raised (before the rig)"),
     ("rig", "build_rig.py", 900, r"^(male|female):|heat weights|weights:|Body_Sex|saved|ERROR",
      "UE5 Mannequin skeleton + weights"),
     ("skull", "build_skull.py", 600, r"skull", "head sides in from the ear's middle to its top"),

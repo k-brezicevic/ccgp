@@ -142,6 +142,37 @@ UNDER_EAR_FADE = 0.2    # cm
 UNDER_EAR_ROOT = 0.45   # cm: the lobe's root (its vertices on the skin's edges) brought onto the vertical up to this
                         # over the lobe's bottom, fading out over UNDER_EAR_FADE above it
 UNDER_EAR_ROUNDS = 3
+NECK_THICK = {"male": (0.0, 0.0, 0.0), "female": (0.6, 0.0, 0.3)}  # cm: after the fits, the neck moved out
+                        # radially from its axis (midway between the centre line's front and back at each height) by
+                        # this (side, front, back; blended by the angle round the axis; the front stays on the side
+                        # photo): the photos' neck is slender (narrowest circumference ~28 cm, the ANSUR II female mean
+                        # 33). Growing from none at NECK_THICK_Z[0] under the menton to full at NECK_THICK_Z[1] (as the
+                        # ramp's power: the added width grows faster downwards, the sides stay concave, no bulge in the
+                        # middle), faded out over NECK_THICK_FADE below it, within NECK_THICK_R of the axis (the
+                        # under-chin and the shoulders further out stay)
+NECK_THICK_Z = (0.8, 5.0)   # cm under the menton
+NECK_THICK_POW = 1.6
+NECK_THICK_FADE = 2.5       # cm
+NECK_THICK_R = (6.5, 8.5)   # cm
+NECK_SMOOTH = {"male": 0, "female": 3}  # last, rounds of smoothing the neck's front: the side fit above pulls the
+                        # centre line in (up to ~1 cm) more than the sides, leaving a bump on each front side under the
+                        # jaw. The skin's radius from the vertical axis (AXIS_BACK behind the ear lobe) as a function of
+                        # the angle from the front and the height, Gaussian-smoothed (NECK_SMOOTH_SIG: deg, cm), the skin
+                        # moved radially onto it: faded in from the centre line (NECK_SMOOTH_DEG, first two: it stays on
+                        # the side photo) and out towards the sides (last two), in height from NECK_SMOOTH_Z[0] under
+                        # the menton (faded in over NECK_SMOOTH_FADE[0] below it) down to NECK_SMOOTH_Z[1] (faded out
+                        # over NECK_SMOOTH_FADE[1])
+NECK_SMOOTH_SIG = (3.0, 0.6)
+NECK_CONVEX = 0.075     # 1/cm: first, the neck's front made round (the side fit leaves the centre line behind the skin
+                        # beside it): the skin beside it at least NECK_CONVEX x^2 behind the centre line's y at its height
+                        # (moved back; about the neck's curvature before the fit), over the same heights, faded out
+                        # between NECK_CONVEX_DEG (deg from the front; towards the sides the skin is behind it anyway)
+NECK_CONVEX_DEG = (60.0, 85.0)
+NECK_SMOOTH_DEG = (6.0, 16.0, 45.0, 80.0)
+NECK_SMOOTH_Z = (0.8, 4.8)  # cm under the menton (none from the neck's base, where it widens into the chest)
+NECK_SMOOTH_FADE = (0.8, 1.2)  # cm
+NECK_SMOOTH_R = (6.5, 8.5)  # cm from the axis: full inside the first, none outside the second (the shoulders and the
+                        # chest at the neck's base stay)
 
 
 def smoothstep(t):
@@ -684,6 +715,97 @@ def fit_sex(bm, sex, prof):
                                                                 np.interp(z_, zg, w1))
                                         for z_ in np.arange(z_b - 0.2, z_t + 0.31, 0.2))), flush=True)
         D = D + Due
+    nt = NECK_THICK.get(sex, (0.0, 0.0, 0.0))
+    if max(nt) > 0:
+        zm = d["z_men"]
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        ears_ = bm.verts.layers.int.get("ear")
+        ok9 = skin & (np.array([v[ears_] == 0 for v in bm.verts]) if ears_ is not None else skin)
+        cl = ok9 & (np.abs(Q0[:, 0]) < 0.6) & (Q0[:, 1] > -8) & (Q0[:, 1] < 16)
+        zg9 = np.arange(zm - NECK_THICK_Z[1] - NECK_THICK_FADE - 1, zm - NECK_THICK_Z[0] + 1.01,
+                        0.25)
+        yf9 = np.array([Q0[cl & (np.abs(Q0[:, 2] - z_) < 0.3), 1].min(initial=np.inf) for z_ in zg9])
+        yb9 = np.array([Q0[cl & (np.abs(Q0[:, 2] - z_) < 0.3), 1].max(initial=-np.inf) for z_ in zg9])
+        okz = np.isfinite(yf9) & np.isfinite(yb9)
+        yax = np.interp(Q0[:, 2], zg9[okz], 0.5 * (yf9[okz] + yb9[okz]))
+        dx9, dy9 = Q0[:, 0], Q0[:, 1] - yax
+        r9 = np.maximum(np.hypot(dx9, dy9), 1e-6)
+        c29 = (dy9 / r9) ** 2
+        amt9 = nt[0] * (1 - c29) + np.where(dy9 < 0, nt[1], nt[2]) * c29
+        zr9 = zm - Q0[:, 2]
+        w9 = ok9 * np.clip((zr9 - NECK_THICK_Z[0]) / (NECK_THICK_Z[1] - NECK_THICK_Z[0]), 0, 1) ** NECK_THICK_POW * \
+            (1 - smoothstep((zr9 - NECK_THICK_Z[1]) / NECK_THICK_FADE)) * \
+            (1 - smoothstep((r9 - NECK_THICK_R[0]) / (NECK_THICK_R[1] - NECK_THICK_R[0])))
+        Dt = np.zeros((len(P), 3))
+        Dt[:, 0] = amt9 * w9 * dx9 / r9
+        Dt[:, 1] = amt9 * w9 * dy9 / r9
+        from mathutils import kdtree
+        kdt = kdtree.KDTree(len(P))
+        for i in np.nonzero(skin)[0]:
+            kdt.insert(Q0[i], int(i))
+        kdt.balance()
+        Dt = gsmooth(Dt, Q0, kdt, SMOOTH_SIGMA[sex])             # (no shear between the neck and the under-chin)
+        move(bm, Dt)
+        D = D + Dt
+        print("%s: neck thickened (side %.1f, front %.1f, back %.1f mm), %d verts" % (
+            sex, nt[0] * 10, nt[1] * 10, nt[2] * 10, int((w9 > 0).sum())), flush=True)
+    n_ns = NECK_SMOOTH.get(sex, 0)
+    if n_ns:
+        from mathutils import kdtree
+        zm = d["z_men"]
+        ears_ = bm.verts.layers.int.get("ear")
+        nonear = np.array([v[ears_] == 0 for v in bm.verts]) if ears_ is not None else np.ones(len(P), bool)
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        a_ = NECK_SMOOTH_DEG
+        sth, szz = NECK_SMOOTH_SIG
+        reg = np.nonzero(skin & nonear & (Q0[:, 1] < y_c) & (Q0[:, 2] < zm - NECK_SMOOTH_Z[0] + 0.5) &
+                         (Q0[:, 2] > zm - NECK_SMOOTH_Z[1] - NECK_SMOOTH_FADE[1] - 1.0))[0]
+        Dn = np.zeros((len(P), 3))
+        if NECK_CONVEX > 0:
+            Q = Q0[reg]
+            cl = np.abs(Q[:, 0]) < 1e-3
+            oz = np.argsort(Q[cl, 2])
+            y0 = np.interp(Q[:, 2], Q[cl, 2][oz], Q[cl, 1][oz])
+            th = np.degrees(np.arctan2(np.abs(Q[:, 0]), y_c - Q[:, 1]))
+            zr = zm - Q[:, 2]
+            wc = (1 - smoothstep((th - NECK_CONVEX_DEG[0]) / (NECK_CONVEX_DEG[1] - NECK_CONVEX_DEG[0]))) * \
+                smoothstep((zr - NECK_SMOOTH_Z[0]) / NECK_SMOOTH_FADE[0]) * \
+                (1 - smoothstep((zr - NECK_SMOOTH_Z[1]) / NECK_SMOOTH_FADE[1])) * \
+                (1 - smoothstep((np.hypot(Q[:, 0], y_c - Q[:, 1]) - NECK_SMOOTH_R[0]) /
+                                (NECK_SMOOTH_R[1] - NECK_SMOOTH_R[0])))
+            dyc = np.maximum(y0 + NECK_CONVEX * Q[:, 0] ** 2 - Q[:, 1], 0) * wc
+            Dn[reg, 1] += dyc
+            k9 = int(np.argmax(dyc))
+            print("%s: neck front rounded: back up to %.2f mm (at x %+.1f y %+.1f z %+.1f from the menton)" % (
+                sex, dyc.max() * 10, Q[k9, 0], Q[k9, 1], Q[k9, 2] - zm), flush=True)
+        for rnd in range(n_ns):
+            Q = Q0[reg] + Dn[reg]
+            th = np.degrees(np.arctan2(np.abs(Q[:, 0]), y_c - Q[:, 1]))
+            rr = np.hypot(Q[:, 0], y_c - Q[:, 1])
+            zr = zm - Q[:, 2]
+            wn = smoothstep((th - a_[0]) / (a_[1] - a_[0])) * (1 - smoothstep((th - a_[2]) / (a_[3] - a_[2]))) * \
+                (1 - smoothstep((rr - NECK_SMOOTH_R[0]) / (NECK_SMOOTH_R[1] - NECK_SMOOTH_R[0]))) * \
+                smoothstep((zr - NECK_SMOOTH_Z[0]) / NECK_SMOOTH_FADE[0]) * \
+                (1 - smoothstep((zr - NECK_SMOOTH_Z[1]) / NECK_SMOOTH_FADE[1]))
+            X = np.stack([th / sth, Q[:, 2] / szz, np.zeros(len(reg))], 1)
+            kdn = kdtree.KDTree(len(reg))
+            for k in range(len(reg)):
+                kdn.insert(X[k], k)
+            kdn.balance()
+            rs = rr.copy()
+            for k in np.nonzero(wn > 0)[0]:
+                h = kdn.find_range(X[k], 3.0)
+                j = np.array([x[1] for x in h])
+                g = np.exp(-0.5 * np.array([x[2] for x in h]) ** 2)
+                rs[k] = g @ rr[j] / g.sum()
+            dr = (rs - rr) * wn
+            t_ = np.radians(th)
+            Dn[reg, 0] += dr * np.sin(t_) * np.sign(Q[:, 0])
+            Dn[reg, 1] -= dr * np.cos(t_)
+            print("%s: neck front round %d: radius in up to %.2f mm, out up to %.2f mm" % (
+                sex, rnd + 1, -dr.min() * 10, dr.max() * 10), flush=True)
+        move(bm, Dn)
+        D = D + Dn
     mv = np.linalg.norm(D, axis=1)
     print("%s: %d vertices moved, up to %.1f mm (carve up to %.1f mm before smoothing)" % (
         sex, int((mv > 1e-4).sum()), mv.max() * 10, -dr.min() * 10), flush=True)

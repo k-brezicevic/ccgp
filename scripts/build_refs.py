@@ -235,6 +235,7 @@ def main():
                         r3.view_location = (0.0, 0.0, head_z - 0.12)
                         r3.view_distance = 0.5
                         r3.is_orthographic_side_view = True     # "Front Orthographic", as numpad 1
+                        sp.show_region_ui = True     # the sidebar (the CCGP tab)
                     else:       # base_shared opens on the whole body, from the front, without the bones, in
                         sp.overlay.show_bones = False           # Material Preview, the sidebar on the CCGP tab
                         sp.shading.type = "MATERIAL"

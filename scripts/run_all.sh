@@ -44,7 +44,7 @@ if [ output/male_base.blend -nt work/male_hull.blend ] && [ output/female_base.b
   timeout 900 "$B" -b work/female_own.blend --factory-startup -P scripts/build_shared.py -- male female 2>&1 |     grep -E "pairs|RBF|fit:|untangle|distance|STATS|saved|Error|Traceback"
   echo "== UVs + material slots (Head, Body)"
   timeout 600 "$B" -b --factory-startup -P scripts/build_uvs.py 2>&1 | grep -E "islands|coverage|flipped|density|saved|Error|Traceback"
-  # rig -> refs: scripts/stages.py (checkpoints in work/checkpoints for --from / --changed / --preview; the rig and
+  # proportions -> refs: scripts/stages.py (checkpoints in work/checkpoints for --from / --changed / --preview; the rig and
   # head steps are skipped without ue5/SKM_Manny_Simple.FBX)
   bash scripts/stages.sh || echo "== stages FAILED (see work/checkpoints/logs)"
 fi
