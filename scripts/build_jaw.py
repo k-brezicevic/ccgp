@@ -128,6 +128,20 @@ CHEEK_IN = {"male": 0.0, "female": 0.14}  # cm: before the straightening, the ch
 CHEEK_Z = (2.9, 0.6)    # cm: centred this far above the menton, of this width
 CHEEK_OUTER = (0.75, 0.95)  # of the half-width at the height: none inside the first, full from the second
 CHEEK_BACK = (-0.5, 1.0)  # cm (y) from the ear lobe: full in front of the first, none behind the second
+UNDER_EAR = {"male": 0.0, "female": 1.0}  # last, the silhouette (from the front) under the ear lobe onto the front
+                        # photo's face edge (this fraction of the way; moved in or out): from UNDER_EAR_LEN under the
+                        # lobe's bottom up to it, faded in over UNDER_EAR_FOOT at the bottom; the edge is where the
+                        # photo's brightness crosses halfway from the skin to the backdrop (on its right, the model's +x
+                        # side: the photo's left is some 0.5 mm wider), smoothed over UNDER_EAR_SMOOTH. The lobe's root (the ear's vertices on the skin's edges, sloping
+                        # out to the lobe) is brought onto the edge too (continued up at UNDER_EAR_SLOPE, cm per cm)
+UNDER_EAR_LEN = 2.0     # cm
+UNDER_EAR_FOOT = 0.3    # cm
+UNDER_EAR_SMOOTH = 0.08  # cm
+UNDER_EAR_SLOPE = 0.1
+UNDER_EAR_FADE = 0.2    # cm
+UNDER_EAR_ROOT = 0.45   # cm: the lobe's root (its vertices on the skin's edges) brought onto the vertical up to this
+                        # over the lobe's bottom, fading out over UNDER_EAR_FADE above it
+UNDER_EAR_ROUNDS = 3
 
 
 def smoothstep(t):
@@ -580,6 +594,96 @@ def fit_sex(bm, sex, prof):
               " ".join("%.1f:%+.2f/%+.2f/%+.2f" % (xs[k], e0[k] - zm, line[k] - zm, e1[k] - zm)
                        for k in range(0, len(xs), 4) if xs[k] <= xa + 0.2)), flush=True)
         D = D + D9t
+    ue = UNDER_EAR.get(sex, 0.0)
+    if ue > 0:
+        from mathutils import kdtree
+        ear_l = bm.verts.layers.int.get("ear")
+        ear = np.array([v[ear_l] > 0 for v in bm.verts]) if ear_l is not None else np.zeros(len(P), bool)
+        Q0 = np.array([v.co for v in bm.verts]) * 100
+        sk = skin & ~ear
+        ye_ = face["ear_bottom"][0]
+        lobe = ear & (Q0[:, 1] < ye_ + 2.0)
+        z_t = float(Q0[ear, 2].min())                           # the lobe's bottom
+        z_b = z_t - UNDER_EAR_LEN
+        zg = np.arange(z_b - 0.5, z_t + UNDER_EAR_FADE + 0.01, 0.025)
+
+        bm.edges.ensure_lookup_table()
+        E_ = np.array([(e.verts[0].index, e.verts[1].index) for e in bm.edges])
+        E_ = E_[skin[E_[:, 0]] & skin[E_[:, 1]] & (sk[E_[:, 0]] | sk[E_[:, 1]])]  # (with the lobe's root)
+        root = np.zeros(len(P), bool)
+        root[E_[ear[E_]]] = True
+        root &= lobe & (Q0[:, 2] < z_t + UNDER_EAR_ROOT + UNDER_EAR_FADE)
+
+        def width(Q):                                           # the skin's edges crossing each height: outermost |x|
+                                                                # (under the lobe: with its root's edges)
+            za_, zb2 = Q[E_[:, 0], 2], Q[E_[:, 1], 2]
+            xa_, xb_ = np.abs(Q[E_[:, 0], 0]), np.abs(Q[E_[:, 1], 0])
+            w = np.full(len(zg), -1.0)
+            for k, z_ in enumerate(zg):
+                c = (np.minimum(za_, zb2) <= z_) & (np.maximum(za_, zb2) > z_)
+                if c.any():
+                    t9 = (z_ - za_[c]) / (zb2[c] - za_[c])
+                    w[k] = (xa_[c] + t9 * (xb_[c] - xa_[c])).max()
+            ok = w > 0
+            return np.interp(zg, zg[ok], w[ok])
+        w0 = width(Q0)
+        import common as C
+        import imgutil as iu
+        br9 = iu.load_rgb(os.path.join(C.REF, sex, "head_front.png")).mean(2)
+        cx9 = M["f_px"](0.0, z_t)[0]
+        pe = np.full(len(zg), np.nan)
+        for k, z_ in enumerate(zg):                             # the photo's face edge
+            ri = int(round(M["f_px"](0.0, z_)[1]))
+            row = br9[ri - 1:ri + 2].mean(0)
+            hw2 = []
+            for sg in (1,):                                     # (the model's +x side: the photo's right)
+                xs9 = np.arange(w0[k] - 0.5, w0[k] + 0.5, 0.2 * M["sf"])
+                v9 = np.interp(cx9 + sg * xs9 / M["sf"], np.arange(len(row)), row)
+                mid = 0.5 * (v9[:5].mean() + v9[-5:].mean())
+                c9 = np.nonzero((v9[:-1] >= mid) & (v9[1:] < mid))[0]
+                if len(c9):
+                    j = c9[np.argmin(np.abs(xs9[c9] - w0[k]))]
+                    hw2.append(xs9[j] + (v9[j] - mid) / (v9[j] - v9[j + 1]) * (xs9[j + 1] - xs9[j]))
+            if hw2:
+                pe[k] = np.mean(hw2)
+        okp = ~np.isnan(pe)
+        pe = np.interp(zg, zg[okp], pe[okp])
+        G9 = np.exp(-0.5 * ((zg[:, None] - zg[None, :]) / UNDER_EAR_SMOOTH) ** 2)
+        pe = G9 @ pe / G9.sum(1)
+        wt = float(np.interp(z_t, zg, pe))
+        band = (zg >= z_b) & (zg <= z_t + 0.05)
+        fb = smoothstep((zg - z_b) / UNDER_EAR_FOOT)
+        tgt = np.where(band, w0 + ue * fb * (pe - w0), w0)
+        Due = np.zeros((len(P), 3))
+        for rnd in range(UNDER_EAR_ROUNDS):
+            Q = Q0 + Due
+            w_ = width(Q)
+            cut = np.where(band, w_ - tgt, 0.0)
+            zq = Q[:, 2]
+            amt = np.interp(zq, zg, cut, left=0, right=0)
+            rel = np.abs(Q[:, 0]) / np.maximum(np.interp(zq, zg, w_), 0.1)
+            wv = sk * smoothstep((rel - 0.85) / 0.12)
+            ra = np.maximum(np.abs(Q[:, 0]) - wt - UNDER_EAR_SLOPE * np.maximum(zq - z_t, 0), 0) * \
+                (1 - smoothstep((zq - z_t - UNDER_EAR_ROOT) / UNDER_EAR_FADE))
+            amt = np.where(root, ra, amt)
+            wv = np.where(root, 1.0, wv)
+            Dr = np.zeros((len(P), 3))
+            Dr[:, 0] = -np.sign(Q[:, 0]) * amt * wv
+            kdu = kdtree.KDTree(len(P))
+            for i in np.nonzero(skin)[0]:
+                kdu.insert(Q[i], int(i))
+            kdu.balance()
+            Dr = gsmooth(Dr, Q, kdu, 0.12)
+            move(bm, Dr)
+            Due = Due + Dr
+            print("%s: under the ear round %d: in up to %.2f mm, out up to %.2f mm" % (sex, rnd + 1, cut.max() * 10,
+                                                                                    -cut.min() * 10), flush=True)
+        w1 = width(Q0 + Due)
+        print("%s: under the ear lobe (bottom z %.2f, from %.2f): half-width before / photo edge target / after %s" % (
+            sex, z_t, z_b, " ".join("%+.2f:%.3f/%.3f/%.3f" % (z_ - z_t, np.interp(z_, zg, w0), np.interp(z_, zg, tgt),
+                                                                np.interp(z_, zg, w1))
+                                        for z_ in np.arange(z_b - 0.2, z_t + 0.31, 0.2))), flush=True)
+        D = D + Due
     mv = np.linalg.norm(D, axis=1)
     print("%s: %d vertices moved, up to %.1f mm (carve up to %.1f mm before smoothing)" % (
         sex, int((mv > 1e-4).sum()), mv.max() * 10, -dr.min() * 10), flush=True)
